@@ -14,7 +14,7 @@ namespace {
 thread_local std::string message;
 int64_t start(const Tree& t,int p){return t.codes?t.at[p]:t.dir[p].at;} // of a panel, in the file
 constexpr float ALPHA=0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
-constexpr int SEGMENT=512;                 // prompt rows in flight; bounds the workspace, cannot change a result
+constexpr int SEGMENT=512;                 // prompt rows in flight, half of it with a memory limit; bounds the workspace, cannot change a result
 int fast_cores(){
 #if defined(__APPLE__)
     static const int n=[]{int v=0;size_t s=sizeof v;return sysctlbyname("hw.perflevel0.logicalcpu",&v,&s,nullptr,0)||v<1?4:v;}();return n;
@@ -282,11 +282,11 @@ struct Decoder{
         need(!broken,"cannot read the weight file");need(!stop,cancelled()?"cancelled":"interrupted");
     }
     void space(int rows,int extra){const size_t n=size_t(rows)*size_t(2*D+extra)*4;if(z.work.n<n)z.work=Map(n);}
-    void tidy(int n){if(n<=2&&z.big){z.ring=Map();z.work=Map();z.big=false;}} // single tokens need little memory
+    void tidy(int n){if(n<=2&&z.big){z.ring=Map();z.work=Map();for(auto& a:z.arena)a.raw.clear();z.big=false;}} // single tokens need little memory
     void rows(zd_session& s,const int64_t* ids,int n,float* hidden,const int32_t* cancel){
-        tidy(n);space(std::min(n,SEGMENT),0);std::vector<Block> v;float* x=reinterpret_cast<float*>(z.work.p);
+        tidy(n);const int segment=m.feed?SEGMENT/2:SEGMENT;space(std::min(n,segment),0);std::vector<Block> v;float* x=reinterpret_cast<float*>(z.work.p);
         for(int at=0,c;at<n;at+=c){ // blocks end where a panel of 32 cache rows ends, so no two threads touch the same panel
-            const int skip=(s.n+at)%R;c=std::min(SEGMENT-skip,n-at);v.assign(size_t(skip+c+R-1)/R,Block{});
+            const int skip=(s.n+at)%R;c=std::min(segment-skip,n-at);v.assign(size_t(skip+c+R-1)/R,Block{});
             for(int i=0;i<c;i++){Block& k=v[size_t((skip+i)/R)];if(!k.c){k.x=x+size_t(i)*D;k.b=x+size_t(c+i)*D;}
                 k.s[k.c]=&s;k.pos[k.c]=s.n+at+i;k.token[k.c]=ids[at+i];k.hidden[k.c++]=at+i==n-1?hidden:nullptr;}
             flow(v,cancel);
@@ -335,8 +335,8 @@ void zd_model::column(int spot,int16_t* row)const{
     }
     tree_row(t,p,spot%R,row);
 }
-// memory: bytes of weights that the process may hold, 0 for no limit. Without a limit the file is mapped, so its pages belong to
-// the system and all processes share them. Otherwise some layers stay in memory and the others are read in every pass.
+// memory: limit for weights and working space in bytes, 0 for none. Without a limit the file is mapped, so its pages belong to
+// the system and all processes share them. Otherwise some weights stay in memory and the others are read in every pass.
 void zd_model::open(const char* path,int64_t memory){
     struct Handle{int n;~Handle(){if(n>=0)::close(n);}} f{::open(path,O_RDONLY|O_CLOEXEC)};struct stat s;need(f.n>=0,"cannot open the weight file");
     alignas(64) uint8_t top[HEAD];need(!fstat(f.n,&s)&&S_ISREG(s.st_mode)&&s.st_size>=HEAD&&pread(f.n,top,HEAD,0)==HEAD,"cannot read the weight file");std::memcpy(&h,top,sizeof h);
@@ -344,7 +344,10 @@ void zd_model::open(const char* path,int64_t memory){
     need(h.bytes==s.st_size&&h.small>=HEAD&&h.small%64==0&&h.small<=h.bytes-SPARE,"the weight file is not complete");
     need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads<=8*h.kv&&h.heads<=h.dim&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
-    const bool whole=memory<=0||memory>=h.bytes;const Piece rest{h.small,h.bytes};
+    // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads, rows of a prompt, one unfolded layer.
+    const int64_t W=(h.heads+2*h.kv)*HD,longest=std::min<int64_t>((h.positions+R-1)/R*R,2048);
+    least=threads*(R*(4*W+7*std::max(h.dim,h.hidden))+longest*328+65536)+SEGMENT*h.dim*4+h.dim*(W+h.dim+3*h.hidden)*5/4;
+    const bool whole=memory<=0||memory>=h.bytes+least;const Piece rest{h.small,h.bytes};
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}
     else{
 #if defined(__APPLE__)
@@ -370,15 +373,13 @@ void zd_model::open(const char* path,int64_t memory){
     }else{floats(h.tnorm,h.vocab);floats(h.inv,h.vocab);need(!h.order&&!h.place&&!h.input,DAMAGED);}
     if(h.text){inside(h.text,sizeof(TextFile),8);const int64_t n=at<TextFile>(h.text)->bytes;inside(h.text,n,8);text.open(at<uint8_t>(h.text),n,h.vocab);}
     if(h.note){inside(h.note,4,8);const uint32_t n=*at<uint32_t>(h.note);inside(h.note,int64_t(n)+4,8);note.assign(at<char>(h.note)+4,n);}
-    const int64_t W=(h.heads+2*h.kv)*HD;
     for(int64_t i=0;i<h.layers;i++){
         const LayerFile& y=at<LayerFile>(h.layer)[i];auto full=[&](int64_t p,int64_t n){return compact?nullptr:floats(p,n);};auto half=[&](int64_t p,int64_t n){return compact?halves(p,n):nullptr;};
         Layer o{{},{matrix(y.m[0],h.dim,W,0),matrix(y.m[1],h.dim,h.dim,0),matrix(y.m[2],h.dim,2*h.hidden,0),matrix(y.m[3],h.hidden,h.dim,0)},full(y.n1,h.dim),full(y.n2,h.dim),
             half(y.n1,h.dim),half(y.z1,h.dim),half(y.n2,h.dim),half(y.z2,h.dim),half(y.ao,h.dim),half(y.zo,h.dim),half(y.zd,h.hidden),y.q,y.k,y.v,y.so,y.g,y.u,y.d};
         if(compact){
             inside(y.cache,h.kv*32,16);const uint8_t* b=at<uint8_t>(y.cache);
-            auto stream=[&]{Stream c;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);c.bits[g]=*b;c.at[g]=uint16_t(c.bytes);c.bytes+=16**b;
-                for(int d=4*g;d<4*g+4;d++){c.limit[d]=1.f/float(((1<<(*b-1))-1)<<(8-*b));c.fine[d]=1.f/float(1<<(8-*b));c.up[d]=int8_t(8-*b);}}return c;};
+            auto stream=[&]{Stream c;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);c.bits[g]=*b;c.at[g]=uint16_t(c.bytes);c.bytes+=16**b;c.limit[g]=1.f/float(((1<<(*b-1))-1)<<(8-*b));c.fine[g]=1.f/float(1<<(8-*b));c.up[g]=(8-*b)*0x01010101;}return c;};
             place.push_back(segment);for(int g=0;g<h.kv;g++){Slot c{stream(),{},segment,int(i)};c.v=stream();segment+=Slot::scales+size_t(c.k.bytes+c.v.bytes);o.slot.push_back(c);}
         }
         l.push_back(std::move(o));
@@ -396,7 +397,8 @@ void zd_model::open(const char* path,int64_t memory){
     std::vector<bool> keep(piece.size());size_t kept=0;
     if(!whole){
         double sum=0,seen=0;for(auto& p:piece)sum+=double(room(p));
-        const double share=std::max(0.,(double(memory)-double(file.n)-double(most*Feed::SLOTS))/sum);
+        least+=int64_t(file.n+most*Feed::SLOTS)+(flags&ZD_DISK?talks*2*int64_t(size_t(longest/R)*widest+segment):0);
+        const double share=std::max(0.,double(memory-least)/sum);
         for(size_t i=0;i<piece.size();i++){const size_t n=room(piece[i]);seen+=double(n);if(double(kept+n)<=share*seen){keep[i]=true;kept+=n;}} // evenly spread, so reading overlaps with computing
         if(kept)held=Map(kept);}
     Sha sha;std::memset(top+offsetof(Header,digest),0,sizeof h.digest);sha.add(top,HEAD);int64_t at=HEAD;Map one(whole?0:most);kept=0;
@@ -420,14 +422,17 @@ void zd_model::open(const char* path,int64_t memory){
 }
 extern "C" {
 const char* zd_error(void){return message.c_str();}
-zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){
+}
+zd_model* open_model(const char* path,int threads,int flags,int64_t memory,int talks){
     zd_model* out=nullptr;
-    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~15)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;m->fault=flags&ZD_FAULT;
+    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~15)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;m->talks=talks;m->fault=flags&ZD_FAULT;
         m->isa=flags&ZD_SCALAR?scalar_isa():flags&ZD_NEON||!sme_isa()?neon_isa():sme_isa();m->open(path,memory);
         if(flags&ZD_DISK){need(m->compact,"only compact models can keep conversations on the disk");need(Cipher::usable(),"conversations on the disk need a CPU with AES instructions");m->spill.reset(new Spill(*m));}
         out=m.release();});
     return out;
 }
+extern "C" {
+zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){return open_model(path,threads,flags,memory,1);}
 void zd_close(zd_model* m){if(m&&m->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete m;}
 int zd_info(const zd_model* m,int64_t* o){const auto& h=m->h;const int64_t v[]={h.layers,h.dim,h.hidden,h.kv,h.heads,h.vocab,h.positions,h.bytes,h.kind,int64_t(m->compact?m->segment:size_t(h.layers*h.kv)*R*2*HD*4)};std::copy_n(v,10,o);return 0;}
 const char* zd_tier(const zd_model* m){return m->isa->name;}
@@ -500,6 +505,6 @@ int64_t zd_chat(const zd_model* m,const char* const* roles,const char* const* te
 const char* zd_note(const zd_model* m){return m->note.c_str();}
 int zd_stats(zd_model* m,int64_t* o){
     std::fill_n(o,8,0);std::lock_guard<std::mutex> g(m->lock);o[0]=m->h.bytes;for(auto& s:m->idle){o[1]+=int64_t(s->ring.n+s->work.n);for(auto& a:s->arena)o[1]+=int64_t(a.raw.n);}
-    o[2]=m->sets;o[3]=m->selections;o[4]=m->exact;o[5]=m->feed?int64_t(m->file.n+m->held.n+m->feed->bytes()):0;o[6]=m->spill?int64_t(m->spill->bytes()):0;return 0;
+    o[2]=m->sets;o[3]=m->selections;o[4]=m->exact;o[5]=m->feed?int64_t(m->file.n+m->held.n+m->feed->bytes()):0;o[6]=m->spill?int64_t(m->spill->bytes()):0;o[7]=m->feed?m->least:0;return 0;
 }
 }

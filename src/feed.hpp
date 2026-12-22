@@ -27,11 +27,11 @@ inline const uint8_t* load(int file,const Piece& p,uint8_t* to){ // room(p) byte
     const int64_t at=first_page(p.from);transfer(file,false,to,size_t((p.to-at+PAGE-1)/PAGE*PAGE),at,"cannot read the weight file");return to-at;}
 class Feed{
 public:
-    static constexpr int SLOTS=3;
+    static constexpr int SLOTS=4;
     Feed(int fd,const std::vector<Piece>& all):file(fd),piece(all),place(all.size()){ // takes the file over
         size_t width=0;for(size_t i=0;i<all.size();i++){place[i]=turn.size();if(!all[i].base){turn.push_back(int(i));width=std::max(width,room(all[i]));}}
         slot.resize(std::min<size_t>(SLOTS,turn.size()));ring=Map(width*slot.size());for(size_t i=0;i<slot.size();i++)slot[i].p=ring.p+i*width;
-        for(size_t i=0;i<std::min<size_t>(2,slot.size());i++)reader.emplace_back([this]{read();});
+        for(size_t i=0;i<std::min<size_t>(3,slot.size());i++)reader.emplace_back([this]{read();});
     }
     ~Feed(){{std::lock_guard<std::mutex> g(lock);stop=true;}work.notify_all();for(auto& t:reader)t.join();close(file);}
     Feed(const Feed&)=delete;Feed& operator=(const Feed&)=delete;

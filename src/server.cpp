@@ -140,16 +140,17 @@ private:
     zd_model* m;Scheduler& scheduler;const Site& site;Line& line;
 };
 }
-int64_t footprint(){
+int64_t footprint(bool peak){
 #if defined(__APPLE__)
-    task_vm_info_data_t v;mach_msg_type_number_t n=TASK_VM_INFO_COUNT;return task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&v),&n)==KERN_SUCCESS?int64_t(v.phys_footprint):-1;
+    task_vm_info_data_t v;mach_msg_type_number_t n=TASK_VM_INFO_COUNT;return task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&v),&n)==KERN_SUCCESS?peak?v.ledger_phys_footprint_peak:int64_t(v.phys_footprint):-1;
 #else
+    if(peak)return -1;
     std::ifstream f("/proc/self/status");std::string k;int64_t sum=-1,v;while(f>>k){if(k=="RssAnon:"&&f>>v)sum=v*1024;f.ignore(1000,'\n');}return sum;
 #endif
 }
 std::string report(zd_model* m,Scheduler& s){
     int64_t v[8];zd_stats(m,v);const auto t=s.totals();const auto n=[](const char* k,int64_t x){return std::string("\"")+k+"\":"+std::to_string(x);};
-    return "{\"status\":\"ok\",\"memory\":{"+n("process",footprint())+","+n("weights_file",v[0])+","+n("weights_held",v[5])+","+n("conversations",t.cache)+","+n("scratch",v[1])+"},\"sessions\":{"+n("open",t.sessions)+","+n("active",t.active)+","+n("waiting",t.waiting)
+    return "{\"status\":\"ok\",\"memory\":{"+n("process",footprint())+","+n("process_peak",footprint(true))+","+n("weights_file",v[0])+","+n("weights_held",v[5])+","+n("conversations",t.cache)+",\"conversations_on_disk\":"+(m->spill?"true":"false")+","+n("scratch_reserved",v[1])+"},\"sessions\":{"+n("open",t.sessions)+","+n("active",t.active)+","+n("waiting",t.waiting)
         +"},\"work\":{"+n("answers",t.answers)+","+n("tokens",t.written)+","+n("passes",t.passes)+","+n("guessed",t.guessed)+","+n("right",t.right)+","+n("reused",t.reused)+"}}";}
 void serve(zd_model* m,Scheduler& scheduler,const Site& site,const std::atomic<bool>& stop){
     need(m->text.ready(),"the weight file has no tokenizer");signal(SIGPIPE,SIG_IGN);

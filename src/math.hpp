@@ -107,10 +107,10 @@ inline void rope(const float* in,float* o,const float* c,const float* s,int half
 }
 // Compressed cache: a row of keys or values becomes bytes that are multiples of 2^up, and one half precision scale.
 inline float16_t bytes(const float* x,const Stream& s,int8_t* y){
-    F m=vdupq_n_f32(0);for(int i=0;i<HD;i+=4)m=vmaxq_f32(m,vmulq_f32(vabsq_f32(vld1q_f32(x+i)),vld1q_f32(s.limit+i)));
+    F m=vdupq_n_f32(0);for(int i=0;i<HD;i+=4)m=vmaxq_f32(m,vmulq_n_f32(vabsq_f32(vld1q_f32(x+i)),s.limit[i/4]));
     const float peak=vmaxvq_f32(m);const float16_t h=vgetq_lane_f16(vcombine_f16(vcvt_f16_f32(vdupq_n_f32(peak>1e-4f?std::min(peak,65504.f):1.f)),vdup_n_f16(0)),0);const F u=vdupq_n_f32(1.f/float(h));
-    auto f=[&](int i){return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(x+i),u),vld1q_f32(s.fine+i))));};
-    for(int i=0;i<HD;i+=16)vst1q_s8(y+i,vqshlq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(f(i),f(i+4))),vqmovn_s16(vcombine_s16(f(i+8),f(i+12)))),vld1q_s8(s.up+i)));
+    auto f=[&](int i){return vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(vmulq_f32(vld1q_f32(x+i),u),s.fine[i/4])));};
+    for(int i=0;i<HD;i+=16)vst1q_s8(y+i,vqshlq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(f(i),f(i+4))),vqmovn_s16(vcombine_s16(f(i+8),f(i+12)))),vreinterpretq_s8_s32(vld1q_s32(s.up+i/4))));
     return h;
 }
 // A query as 14-bit integers in two signed digits, 128*hi+lo.

@@ -65,7 +65,7 @@ void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y);
 // Compressed cache. A record holds 32 positions of one key/value head: 16 blocks of 4 dimensions x 32 positions. A block has
 // a fixed width, packed like the weights, for every position. Decoded bytes are aligned to the top: multiples of 2^(8-bits).
 // Lane j of a block holds positions 4j..4j+3, [position][dimension] for keys and [dimension][position] for values.
-struct Stream{uint8_t bits[16];uint16_t at[16];int bytes=0;float limit[HD],fine[HD];int8_t up[HD];}; // limit: 1/largest byte, fine: 2^(bits-8), up: 8-bits
+struct Stream{uint8_t bits[16];uint16_t at[16];int bytes=0;float limit[16],fine[16];int32_t up[16];}; // of every block. limit: 1/largest byte, fine: 2^(bits-8), up: 8-bits, in all four bytes
 struct Strides{size_t half,group,lane;};                                                       // of decoded lanes, for groups (8*half+group)
 void cache_read(const Stream&,const uint8_t* record,int8_t* out,Strides);
 void cache_write(const Stream&,uint8_t* record,int first,int count,const int8_t* rows,bool value); // rows: [count][64]

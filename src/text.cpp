@@ -28,13 +28,15 @@ void Text::open(const uint8_t* p,int64_t bytes,int64_t vocab){
     const auto text=[&]{need(at+2<=bytes);uint16_t n;std::memcpy(&n,p+at,2);at+=2;need(at+n<=bytes);at+=n;return std::string(reinterpret_cast<const char*>(p)+at-n,n);};
     names.clear();for(int i=0;i<f->specials;i++){names.push_back(text());need(!names.back().empty());}
     prompt=text();need(at==bytes);
-    size_t size=1024;while(size<size_t(f->merges)*2)size*=2;table.assign(size,0);
+    size_t size=1024;while(size/4*3<size_t(f->merges))size*=2;
+    need(f->merges<1<<24);table.assign(size,0);high.assign(f->merges<65535?0:size,0);
     for(int64_t t=first;t<vocab;t++){
         const uint32_t a=part(t,0),b=part(t,1);need(a>=uint32_t(f->specials)&&b>=uint32_t(f->specials)&&a<t&&b<t);
-        size_t h=(uint64_t(a)<<32|b)*0x9E3779B97F4A7C15ull>>40&(size-1);while(table[h])h=(h+1)&(size-1);table[h]=uint32_t(t);}
+        size_t h=slot(a,b);while(entry(h))h=(h+1)&(size-1);
+        const uint32_t v=uint32_t(t-first)+1;table[h]=uint16_t(v);if(!high.empty())high[h]=uint8_t(v>>16);}
 }
 uint32_t Text::join(uint32_t a,uint32_t b)const{
-    const size_t m=table.size()-1;for(size_t h=(uint64_t(a)<<32|b)*0x9E3779B97F4A7C15ull>>40&m;table[h];h=(h+1)&m)if(part(table[h],0)==a&&part(table[h],1)==b)return table[h];
+    for(size_t h=slot(a,b);const uint32_t v=entry(h);h=(h+1)&(table.size()-1)){const uint32_t t=uint32_t(first)+v-1;if(part(t,0)==a&&part(t,1)==b)return t;}
     return 0;}
 // Merges the pair of lowest rank first, the leftmost one of equals, until no pair of neighbours has a token.
 void Text::word(std::string_view s,std::vector<int64_t>& out)const{

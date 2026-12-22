@@ -17,8 +17,9 @@ enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
    ZD_PROMPT: one scale for the whole prompt, as in the original ONNX graph. Only for an empty session. */
 enum { ZD_ROW = 0, ZD_PROMPT = 1 };
 const char* zd_error(void);
-/* threads: used by one call. memory: 0 maps the file, so the system manages and shares its pages. Otherwise the process holds at
-   most about this many bytes of weights (never less than three layers) and reads the rest again in every pass. Same results. */
+/* threads: used by one call. memory: 0 maps the file, so the system manages and shares its pages. Otherwise a limit in bytes for
+   weights and working space, with one conversation of up to 2048 tokens at a time: weights that do not fit are read again in
+   every pass. Same results. Below the smallest possible limit, see zd_stats, that one is used. Caches count only with ZD_DISK. */
 zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 void zd_close(zd_model*);                                    /* sessions keep the weights alive */
 int zd_info(const zd_model*, int64_t out[10]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind, cache bytes of 32 tokens */
@@ -51,7 +52,8 @@ int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
 int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, int64_t base, uint8_t* out, void* dir, int64_t* counts);
-/* file, scratch bytes, scratch sets, selections, exact scores, bytes of weights held by the process, workspace of ZD_DISK */
+/* file, reserved scratch bytes, scratch sets, selections, exact scores, and with a memory limit: weights in memory, workspace of
+   ZD_DISK, the smallest possible limit */
 int zd_stats(zd_model*, int64_t out[8]);
 #ifdef __cplusplus
 }

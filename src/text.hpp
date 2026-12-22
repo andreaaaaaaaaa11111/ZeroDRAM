@@ -35,6 +35,9 @@ private:
     uint32_t join(uint32_t a,uint32_t b)const; // token of a pair, 0 if there is none
     void word(std::string_view,std::vector<int64_t>& out)const;
     const TextFile* file=nullptr;const uint8_t *singles=nullptr,*pairs=nullptr;int64_t first=0;bool wide=false; // first: number of the first merge
-    std::vector<uint32_t> table;uint32_t byte[256]={};std::vector<std::string> names;std::string prompt;
+    // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many merges.
+    uint32_t entry(size_t i)const{return table[i]|(high.empty()?0u:uint32_t(high[i])<<16);}
+    size_t slot(uint32_t a,uint32_t b)const{return (uint64_t(a)<<32|b)*0x9E3779B97F4A7C15ull>>40&(table.size()-1);}
+    std::vector<uint16_t> table;std::vector<uint8_t> high;uint32_t byte[256]={};std::vector<std::string> names;std::string prompt;
 };
 }

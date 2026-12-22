@@ -3,6 +3,7 @@
 #include "server.hpp"
 #include <csignal>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -14,8 +15,10 @@ zerodram serve MODEL [options]          OpenAI-style server and a chat page, for
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 
---memory MB       weights that may stay in memory; the rest is read from the file again and again,
-                  with the same results. Without it the system keeps the file in its cache
+--memory MB       limit for the whole program, with the same results: weights that do not fit are read from
+                  the file again and again, conversations stay in a temporary file, encrypted with a key
+                  that exists only in memory. Without it the system keeps the weight file in its cache
+--ram-only        with --memory: conversations stay in memory, on top of the limit
 --threads N       threads that work on a pass (4)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -30,7 +33,7 @@ std::atomic<bool> stopped{false};
 void on_signal(int){stopped=true;}
 struct Usage{std::string text;};
 struct Arguments{
-    std::string command,model,system,text;Options o;Scheduler::Limits limits;Site site;int threads=4;int64_t memory=0;bool raw=false,json=false,seeded=false;
+    std::string command,model,system,text;Options o;Scheduler::Limits limits;Site site;int threads=4;int64_t memory=0;bool raw=false,json=false,seeded=false,ram=false;
     Arguments(int n,char** v){
         std::vector<std::string> free;bool options=true;
         const auto number=[](const std::string& k,const std::string& s,double low,double high){char* e=nullptr;const double x=std::strtod(s.c_str(),&e);if(s.empty()||*e||!(x>=low&&x<=high))throw Usage{k+" needs a number from "+std::to_string(int64_t(low))+" to "+std::to_string(int64_t(high))};return x;};
@@ -40,6 +43,7 @@ struct Arguments{
             if(k=="--help"){command="help";return;}
             if(k=="--raw"){raw=true;continue;}
             if(k=="--json"){json=true;continue;}
+            if(k=="--ram-only"){ram=true;continue;}
             std::string x;if(const size_t e=k.find('=');e!=std::string::npos){x=k.substr(e+1);k.resize(e);}else if(i+1<n)x=v[++i];else throw Usage{k+" needs a value"};
             if(k=="--memory")memory=int64_t(number(k,x,1,1e6)*1e6);else if(k=="--threads")threads=int(number(k,x,1,64));else if(k=="--context")limits.context=int(number(k,x,16,1<<20));
             else if(k=="--system")system=x;else if(k=="--temperature")o.temperature=number(k,x,0,2);else if(k=="--top-p")o.top_p=number(k,x,0,1);else if(k=="--top-k")o.top_k=int(number(k,x,0,1024));
@@ -61,9 +65,10 @@ Answer::State write(Answer& a,std::string* all){ // to standard output, until th
         const auto state=a.read(s,100);if(stopped.exchange(false))a.cancel();
         const std::string t=valid(s);std::fwrite(t.data(),1,t.size(),stdout);std::fflush(stdout);if(all)*all+=s;if(state!=Answer::OPEN)return state;}}
 void memory(zd_model* m,Scheduler& s,FILE* f){
-    int64_t v[8];zd_stats(m,v);const auto t=s.totals();std::fprintf(f,"memory of this program %s: weights %s, conversations %s, working space %s\n",size(footprint()).c_str(),v[5]?size(v[5]).c_str():"none (in the file cache of the system)",size(t.cache).c_str(),size(v[1]).c_str());}
+    int64_t v[8];zd_stats(m,v);const auto t=s.totals();const int64_t most=footprint(true);
+    std::fprintf(f,"memory of this program: %s now, %s at most so far. Weights: %s. Conversations: %s%s\n",size(footprint()).c_str(),most<0?"unknown":size(most).c_str(),v[5]?(size(v[5])+" of "+size(v[0])).c_str():("the file of "+size(v[0])+" is in the cache of the system").c_str(),size(t.cache).c_str(),m->spill?" in an encrypted temporary file":"");}
 int chat(zd_model* m,Arguments& a){
-    Scheduler::Limits l=a.limits;l.sessions=2;Scheduler s(m,l);std::vector<Message> talk;const bool person=isatty(0);
+    Scheduler::Limits l=a.limits;l.sessions=1;Scheduler s(m,l);std::vector<Message> talk;const bool person=isatty(0);
     if(person)std::fprintf(stderr,"%s\nCtrl-C stops an answer. /reset starts again, /memory shows the memory, /exit leaves.\n",a.site.name.c_str());
     for(std::string line;;){
         if(person){std::fputs("\n> ",stderr);}
@@ -101,8 +106,8 @@ int bench(zd_model* m,const Arguments& a,double opening){
     const auto best=[&](int rounds,auto&& f){double b=1e9;for(int i=0;i<rounds&&!stopped;i++){const double t0=now();f();b=std::min(b,now()-t0);}return b*1e3;};
     const auto step=[&](int at){ok(zd_truncate(s,0));ok(zd_append(s,t.data(),at,ZD_ROW,h.data(),nullptr));std::vector<double> d;uint32_t id;float score;for(int i=0;i<40&&at+i<context;i++){const double t0=now();ok(zd_append(s,&t[size_t(at+i)],1,ZD_ROW,h.data(),nullptr));ok(zd_select(m,h.data(),1,1,1,&id,&score));d.push_back(now()-t0);}std::sort(d.begin(),d.end());return d[d.size()/2]*1e3;};
     const int n=std::min(1024,context-40);const double prompt=best(3,[&]{ok(zd_truncate(s,0));ok(zd_append(s,t.data(),n,ZD_ROW,h.data(),nullptr));});const double early=step(32),late=step(n);int64_t v[8],i[10];zd_stats(m,v);zd_info(m,i);const int64_t cache=(int64_t(n)+40+31)/32*i[9];
-    if(a.json)std::printf("{\"file\":%s,\"tier\":\"%s\",\"threads\":%d,\"open_ms\":%.1f,\"prompt_tokens\":%d,\"prompt_ms\":%.2f,\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"weights_file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"scratch_reserved\":%lld}\n",quote(a.model).c_str(),m->isa->name,a.threads,opening*1e3,n,prompt,early,n,late,(long long)footprint(),(long long)v[0],(long long)v[5],(long long)cache,(long long)v[1]);
-    else std::printf("%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, of which conversation %s, weights %s\n",a.site.name.c_str(),a.threads,m->isa->name,opening*1e3,n,prompt,n/prompt*1e3,32,early,1e3/early,n,late,1e3/late,size(footprint()).c_str(),size(cache).c_str(),v[5]?size(v[5]).c_str():("none (file of "+size(v[0])+" in the system's cache)").c_str());
+    if(a.json)std::printf("{\"file\":%s,\"tier\":\"%s\",\"threads\":%d,\"open_ms\":%.1f,\"prompt_tokens\":%d,\"prompt_ms\":%.2f,\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s}\n",quote(a.model).c_str(),m->isa->name,a.threads,opening*1e3,n,prompt,early,n,late,(long long)footprint(),(long long)footprint(true),(long long)v[0],(long long)v[5],(long long)cache,m->spill?"true":"false");
+    else std::printf("%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, at most %s\nweights in memory %s, conversation %s%s\n",a.site.name.c_str(),a.threads,m->isa->name,opening*1e3,n,prompt,n/prompt*1e3,32,early,1e3/early,n,late,1e3/late,size(footprint()).c_str(),footprint(true)<0?"unknown":size(footprint(true)).c_str(),v[5]?(size(v[5])+" of "+size(v[0])).c_str():("none (the file of "+size(v[0])+" is in the cache of the system)").c_str(),size(cache).c_str(),m->spill?" in an encrypted temporary file":"");
     return 0;}
 }
 int main(int n,char** v){
@@ -110,7 +115,9 @@ int main(int n,char** v){
         Arguments a(n,v);if(a.command=="help"){std::fputs(HELP,stdout);return 0;}
         int (*f)(zd_model*,Arguments&)=nullptr;if(a.command=="chat")f=chat;else if(a.command=="run")f=run;else if(a.command=="serve")f=server;else if(a.command!="info"&&a.command!="bench")throw Usage{"unknown command "+a.command};
         struct sigaction act{};act.sa_handler=on_signal;sigaction(SIGINT,&act,nullptr);sigaction(SIGTERM,&act,nullptr);
-        const double start=now();std::unique_ptr<zd_model,void(*)(zd_model*)> m(zd_open(a.model.c_str(),a.threads,0,a.memory),zd_close);need(m!=nullptr,zd_error());const double opening=now()-start;
+        constexpr int64_t OWN=3000000;const int talks=a.command=="serve"?a.limits.sessions:1;int64_t head[3]={};std::ifstream(a.model,std::ios::binary).read(reinterpret_cast<char*>(head),sizeof head); // OWN: code, stacks, heap. head[2]: 1 for compact files
+        const double start=now();std::unique_ptr<zd_model,void(*)(zd_model*)> m(open_model(a.model.c_str(),a.threads,a.memory&&!a.ram&&head[2]==1?ZD_DISK:0,a.memory?std::max<int64_t>(1,a.memory-OWN):0,talks),zd_close);need(m!=nullptr,zd_error());const double opening=now()-start;
+        if(a.memory&&m->feed&&m->least+OWN>a.memory)std::fprintf(stderr,"zerodram: %s is the smallest possible limit here and is used. Fewer --threads%s need less\n",size(m->least+OWN).c_str(),talks>1?" and --sessions":"");
         const size_t slash=a.model.rfind('/');a.site.name=slash==std::string::npos?a.model:a.model.substr(slash+1);if(const size_t e=a.site.name.rfind(".zdram");e!=std::string::npos&&e)a.site.name.resize(e);
         if(a.command=="info")return info(m.get(),a);if(a.command=="bench")return bench(m.get(),a,opening);
         need(m->text.ready(),"the weight file has no tokenizer");return f(m.get(),a);

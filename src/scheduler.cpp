@@ -25,7 +25,7 @@ Scheduler::Scheduler(zd_model* model,Limits l):m(model),limits(l){
 Scheduler::~Scheduler(){{std::lock_guard<std::mutex> g(lock);stop=true;}wake.notify_all();thread.join();}
 void Scheduler::measure(){ // how much longer a pass takes with a guess
     zd_session* s=zd_session_open(m,64);need(s,zd_error());std::vector<float> h(size_t(m->h.dim));
-    for(int round=0;round<3;round++)for(int n=1;n<=3;n++){zd_lane v[3];for(int i=0;i<n;i++)v[i]={s,m->text.ready()?m->text.end():0,i==n-1?h.data():nullptr};const double t=now();if(zd_run(v,n))break;const double d=now()-t;cost[n-1]=round?std::min(cost[n-1],d):d;}
+    for(int round=0;round<3;round++)for(int n=3;n;n--){zd_lane v[3];for(int i=0;i<n;i++)v[i]={s,m->text.ready()?m->text.end():0,i==n-1?h.data():nullptr};const double t=now();if(zd_run(v,n))break;const double d=now()-t;cost[n-1]=round?std::min(cost[n-1],d):d;}
     zd_session_close(s);}
 std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt,Options o,std::string owner){
     if(prompt.empty())throw std::invalid_argument("empty prompt");if(prompt.size()>=size_t(limits.context))throw std::invalid_argument("the prompt has "+std::to_string(prompt.size())+" tokens, the context holds "+std::to_string(limits.context));

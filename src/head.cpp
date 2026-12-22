@@ -36,7 +36,7 @@ Query split(const float* x,int n,float scale,int8_t* q0,int8_t* q1){
 struct Candidate{float upper,score;uint32_t id;};
 struct Track{
     std::vector<Candidate> v;std::vector<float> low;size_t k;float bar=-std::numeric_limits<float>::infinity(); // low: min-heap of the k best lower bounds
-    explicit Track(size_t n):k(n){v.reserve(1024);low.reserve(n+1);}
+    explicit Track(size_t n):k(n){v.reserve(256);low.reserve(n+1);}
     void lower(float l){
         if(low.size()==k){if(l<=low.front())return;std::pop_heap(low.begin(),low.end(),std::greater<>());low.pop_back();}
         low.push_back(l);std::push_heap(low.begin(),low.end(),std::greater<>());if(low.size()==k)bar=low.front();}

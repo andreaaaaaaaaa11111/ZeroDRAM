@@ -33,8 +33,7 @@ public:
     void begin(zd_session* s,int first,int count){ // this pass appends positions to the session
         const int full=(first+count)/R;need(first==s->stored,"unexpected position");if(s->stamp.size()<size_t(full))s->stamp.resize(size_t(full));
         for(int p=first/R;p<full;p++)s->stamp[size_t(p)]=++number;
-        s->sealed=first/R;Guest g{s,first,first+count,0,{}};if(!spare.empty()){g.tail=std::move(spare.back());spare.pop_back();}else g.tail=Map(m.segment);
-        guests.push_back(std::move(g));}
+        s->sealed=first/R;guests.push_back({s,first,first+count,0,first/R!=full&&(first+count)%R?Map(m.segment):Map()});}
     void run(){ // the pass starts
         size_t size=0,used=0;for(auto& g:guests){g.at=size;size+=size_t(g.s->region(1));used+=size_t((g.after+R-1)/R)*m.widest;}
         if(window.n<2*size||used*4<peak){window=Map(2*size);peak=0;}
@@ -45,12 +44,12 @@ public:
     void release(int l){{std::lock_guard<std::mutex> g(lock);freed=l+1;}wake.notify_all();} // no thread uses the panels of layer l any more
     void end(bool good){ // waits for the file. Without success the sessions stay as they were
         {std::unique_lock<std::mutex> g(lock);if(!good){skip=true;freed=int(m.h.layers);wake.notify_all();}done.wait(g,[&]{return !busy;});good&=!failed;}
-        for(auto& g:guests){if(good){std::swap(g.s->kv,g.tail);g.s->stored=g.after;}if(spare.size()<4)spare.push_back(std::move(g.tail));}
+        if(good)for(auto& g:guests){if(g.tail.p)std::swap(g.s->kv,g.tail);g.s->stored=g.after;}
         guests.clear();need(!failed,NO_FILE);}
-    size_t bytes()const{return 2*peak+spare.size()*m.segment;}
+    size_t bytes()const{return 2*peak;}
     Cipher cipher;
 private:
-    struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished panel after this pass
+    struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished panel after this pass, if it is another one. Until the end nothing in the session is lost
     uint8_t* panels(const Guest& g,int l)const{return window.p+size_t(l&1)*half+g.at;}
     void load(int l){
         const size_t w=m.width(l);
@@ -61,7 +60,7 @@ private:
     void store(int l){
         const size_t w=m.width(l);
         for(auto& g:guests){
-            uint8_t* p=panels(g,l);const int first=g.before/R,full=g.after/R;if(g.after%R)std::memcpy(g.tail.p+m.place[size_t(l)],p+size_t(full)*w,w);
+            uint8_t* p=panels(g,l);const int first=g.before/R,full=g.after/R;if(g.after%R)std::memcpy((g.tail.p?g.tail:g.s->kv).p+m.place[size_t(l)],p+size_t(full)*w,w);
             for(int i=first;i<full;i++)cipher.apply(g.s->stamp[size_t(i)],uint64_t(l)<<32,p+size_t(i)*w,p+size_t(i)*w,w);
             if(full>first)transfer(g.s->file,true,p+size_t(first)*w,size_t(full-first)*w,g.s->region(l)+int64_t(size_t(first)*w),NO_FILE);}}
     void work(){
@@ -77,7 +76,7 @@ private:
             }
             busy=false;done.notify_all();}
     }
-    zd_model& m;std::vector<Guest> guests;std::vector<Map> spare;Map window;size_t half=0,peak=0;uint64_t number=0;
+    zd_model& m;std::vector<Guest> guests;Map window;size_t half=0,peak=0;uint64_t number=0;
     std::mutex lock;std::condition_variable wake,done;std::atomic<int> loaded{0};std::atomic<bool> failed{false};int freed=0;bool stop=false,busy=false,skip=false;std::thread helper;
 };
 }

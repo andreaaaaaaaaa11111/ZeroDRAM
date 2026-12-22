@@ -19,5 +19,6 @@ struct Map{ // anonymous pages, touched on demand, or a file
     Map(Map&& o)noexcept:p(o.p),n(o.n){o.p=nullptr;o.n=0;}
     Map& operator=(Map&& o)noexcept{std::swap(p,o.p);std::swap(n,o.n);return *this;}
     ~Map(){if(p)munmap(p,n);}
+    void clear(){if(p&&mmap(p,n,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_FIXED,-1,0)==MAP_FAILED)throw std::bad_alloc();} // zeros again, without memory
 };
 }

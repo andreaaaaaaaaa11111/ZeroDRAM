@@ -55,7 +55,7 @@ struct zd_model{
     zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,where;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0,widest=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
     std::vector<size_t> place;size_t width(int layer)const{return place[size_t(layer)+1]-place[size_t(layer)];} // of the layers in a segment. widest: the largest width
     std::unique_ptr<zd::Feed> feed;std::unique_ptr<zd::Spill> spill;std::mutex pass;zd::Text text;std::string note; // feed: with a memory limit. spill: with conversations in files. With one of them a single pass runs at a time
-    const zd::Isa* isa=nullptr;int threads=1,flags=0;
+    const zd::Isa* isa=nullptr;int threads=1,flags=0,talks=1;int64_t least=0; // talks: conversations at once that a memory limit allows for. least: the smallest limit that can be kept
     std::atomic<int> refs{1};std::atomic<bool> fault{false};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
     template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(base+o):nullptr;}
@@ -65,6 +65,7 @@ struct zd_model{
     zd_model();
     ~zd_model();
 };
+zd_model* open_model(const char* path,int threads,int flags,int64_t memory,int talks); // zd_open is this for one conversation at a time
 namespace zd {
 class Lease{ // scratch memory for one pass over the weights
     zd_model* m;std::unique_lock<std::mutex> turn;std::unique_ptr<Scratch> s;

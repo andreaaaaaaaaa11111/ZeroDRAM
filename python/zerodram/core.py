@@ -29,7 +29,8 @@ class Cancel:
 class Model:
     """Read-only weights, shared by all sessions. threads: used by one call; the result never depends on it."""
     def __init__(self,path,threads=None,flags=0,memory=0):
-        """memory: 0, or the bytes of weights that the process may hold; the rest is read from the file in every pass."""
+        """memory: 0, or a limit in bytes for weights and working space; the other weights are read from the file in every pass.
+        flags=DISK: conversations stay in an encrypted temporary file (compact models)."""
         self.path=Path(path);self.dll=library();self.threads=threads or min(4,os.cpu_count() or 1);self.h=self.dll.zd_open(str(path).encode(),self.threads,flags,int(memory))
         if not self.h:raise Error(self.dll.zd_error().decode())
         a=np.zeros(10,'i8');self.dll.zd_info(self.h,a.ctypes.data)
@@ -58,7 +59,7 @@ class Model:
         k=len(messages);r=(C.c_char_p*k)(*[m['role'].encode() for m in messages]);t=(C.c_char_p*k)(*[m['content'].encode() for m in messages]);return self._text(lambda p,n:self.dll.zd_chat(self.h,r,t,k,p,n),'i8',256+sum(len(x) for x in t))
     def note(self):return json.loads(self.dll.zd_note(self.h) or b'{}')
     def stats(self):
-        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held','disk_workspace'),a.tolist()))
+        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held','disk_workspace','least'),a.tolist()))
     def close(self):
         if self.h:self.dll.zd_close(self.h);self.h=None
     def __enter__(self):return self
