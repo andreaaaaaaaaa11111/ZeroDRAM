@@ -3,21 +3,23 @@ import json,hashlib
 from pathlib import Path
 import numpy as np
 from zerodram import convert as cv
-from zerodram.tree import pack
 def seal(path,info=None):Path(str(path)+'.json').write_text(json.dumps(dict(info or {},sha256=cv.digest(path))))
-def odd(rng,k,n,zeros=.1,wide=.02):
-    """Blocks of 4 inputs x 32 columns with widths 0 to 13."""
-    w=rng.integers(1,8,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;w[(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10)]=rng.integers(8,14)
-    b=np.repeat(np.repeat(w,4,0),32,1);top=2.**b;q=2*np.floor(rng.random((k,n))*top/1)-top+1;q[b==0]=0;return q.astype('i4')
-def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,calm=False):
+PATH=np.array([4*(i%8)+i//8 for i in range(32)]) # columns of a panel in the order of the trellis
+def trellis(rng,k,n,zeros=.1,wide=.02):
+    """Trellis integers in blocks of 4 inputs x 32 columns with widths 0 to 12."""
+    w=rng.integers(2,9,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;hit=(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10);w[hit]=rng.integers(9,13,hit.sum())
+    b=np.repeat(np.repeat(w,4,0),32,1);q=np.floor((rng.random((k,n))+rng.random((k,n))-1)*2.**(b-1)).astype('i4');q[b==0]=0
+    x=q.reshape(k,n//32,32)[:,:,PATH];o=x&1;x=x&~2|(np.roll(o,1,2)^np.roll(o,-2,2)^np.roll(o,-3,2))<<1;q=np.empty((k,n//32,32),'i4');q[:,:,PATH]=x;return q.reshape(k,n)
+def half(x):u=np.float32(np.abs(x).max());return (np.asarray(x,'d')/float(u)).astype('f2').astype('f')*u # as the file keeps it
+def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,calm=False,small=True):
     """calm: no wide blocks and small layer outputs, so one flipped rounding stays small."""
     rng=np.random.default_rng(seed);H=dim//64;W=(H+2*kv)*64;f=lambda *s:rng.normal(size=s).astype('f')
-    def matrix(k,n,size):q=odd(rng,k,n,wide=0 if calm else .02);return q,(size*(.3 if calm else 1)*np.exp(.3*f(n))/np.sqrt((q.astype('d')**2).sum(0)+1)).astype('f'),(.1*f(n)).astype('f')
-    L=[dict(m=[matrix(dim,W,2),matrix(dim,dim,1),matrix(dim,2*hidden,2),matrix(hidden,dim,1)],n1=np.exp(.2*f(dim)),z1=.1*f(dim),n2=np.exp(.2*f(dim)),z2=.1*f(dim),ao=np.exp(.2*f(dim)),zo=.1*f(dim),zd=.1*f(hidden),
+    def matrix(k,n,size):q=trellis(rng,k,n,wide=0 if calm else .02);return q,half(size*(.3 if calm else 1)*np.exp(.3*f(n))/np.sqrt((q.astype('d')**2).sum(0)+1)),half(.1*f(n))
+    L=[dict(m=[matrix(dim,W,2),matrix(dim,dim,1),matrix(dim,2*hidden,2),matrix(hidden,dim,1)],**{i:(np.exp(.2*f(dim)) if i in ('n1','n2','ao') else .1*f(hidden if i=='zd' else dim)).astype('f2').astype('f') for i in ('n1','z1','n2','z2','ao','zo','zd')},
         cache=rng.integers(2,9,(kv,2,16))) for _ in range(layers)]
-    q=odd(rng,dim,vocab);m=dict(table=(q,(np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1)).astype('f'),rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
-    cv.write_compact(path,m,positions);seal(path);return m
-def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1):
+    q=trellis(rng,dim,vocab);m=dict(table=(q,half(np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1)),rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
+    cv.write_compact(path,m,positions,small=small);seal(path);return m
+def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,small=False):
     """A lossless file with random INT8 matrices, written through the same code as real exports."""
     rng=np.random.default_rng(seed);H=dim//64;f=lambda *s:rng.normal(size=s).astype('f')
     def w(k,n):
@@ -25,7 +27,7 @@ def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1)
     src=dict(layers=[dict(q_proj=w(dim,dim),k_proj=w(dim,kv*64),v_proj=w(dim,kv*64),o_proj=w(dim,dim),gate_proj=w(dim,hidden),up_proj=w(dim,hidden),down_proj=w(hidden,dim),n1=np.exp(.2*f(dim)),n2=np.exp(.2*f(dim))) for _ in range(layers)],
         norm=np.exp(.2*f(dim)),table=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1'),scale=np.float32(.01),zero=121)
     old=cv.source;cv.source=lambda _:src
-    try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,log=lambda s:None)
+    try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,small=small,log=lambda s:None)
     finally:cv.source=old
     return src
 class Reference:

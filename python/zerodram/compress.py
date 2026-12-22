@@ -11,6 +11,7 @@ import numpy as np
 from .convert import need,write_compact
 from .core import library
 from .teacher import Net,gated,rms
+from .tree import Coder,pack
 PARTS=('a','o','m','d')
 FAST=np.r_[0:16,32:48,16:32,48:64] # rotation pairs (d, d+32): fast ones first, each half keeps its cosine part first
 def threads(f,items,n):
@@ -80,15 +81,14 @@ def widths(m,S,P,bits,low=2):
 def upper(A,damp=.01):
     """Upper Cholesky factor of the damped inverse, in row-major order for the solver."""
     k=len(A);A=A.astype('d');return np.ascontiguousarray(np.linalg.cholesky(np.linalg.inv(A+np.eye(k)*(damp*np.trace(A)/k+1e-30))).T,'f')
-def rounded(W,A,g,delta,mu=14.8,top=13):
-    """W ~ q*a*c/2 with odd integers q. A: covariance of the inputs. g: importance of the outputs. Also returns the real
-    values before rounding, with the feedback of earlier rows, in steps."""
-    k,n=W.shape;U=upper(A);c=(1/np.sqrt(g)).astype('f');a=np.maximum(delta*np.diag(U),np.abs(W/c).max(1)/(2.**(top-1)-1)).astype('f');W=np.array(W,'f',order='C');q=np.empty((k,n),'i2');b=np.empty((k//4,n//32),'u1')
-    library().zd_round(ptr(W),k,n,ptr(U),ptr(a),ptr(c),mu,(8 if k<=1024 else 16)/128,top,ptr(q),ptr(b));return q,a,c/2,b,W/a[:,None]/c
-def size(b,k):return int(b.sum())*16+(1 if k<=1024 else 2)*int((b>0).sum()+(b>7).sum()) # bytes of a packed matrix
+def rounded(W,A,g,delta,jobs=6):
+    """W ~ q*a*c with trellis integers q. A: covariance of the inputs. g: importance of the outputs. Also returns the size and
+    the real values before rounding, with the feedback of earlier rows, in units a*c."""
+    k,n=W.shape;U=upper(A);c=(.5/np.sqrt(g)).astype('f');a=np.maximum(delta*np.diag(U),np.abs(W/c).max(1)/3800).astype('f');W=np.array(W,'f',order='C');q=np.empty((k,n),'i2')
+    library().zd_round(ptr(W),k,n,ptr(U),ptr(a),ptr(c),jobs,ptr(q));return q,a,c,pack(q,True,coder=Coder('compact'),size=True),W/a[:,None]/c
 def token_table(m,S,P,delta,floor):
     E=m['table'];r=P['resid'];A=(S['head']+S['emb'])[np.ix_(r,r)];g=np.maximum(S['p'],0)+floor;W=E.T[r];a=np.diag(upper(A));o=np.argsort((W*W*(a*a)[:,None]**-1).sum(0)*g,kind='stable')
-    q,a,c,b,_=rounded(W[:,o],A,g[o],delta);T=np.empty_like(E);T[np.ix_(o,r)]=(q*a[:,None]*c).T;return dict(q=q,a=a,c=c,order=o,float=T,bytes=size(b,len(r)))
+    q,a,c,size,_=rounded(W[:,o],A,g[o],delta);T=np.empty_like(E);T[np.ix_(o,r)]=(q*a[:,None]*c).T;return dict(q=q,a=a,c=c,order=o,float=T,bytes=size)
 def codes(x):
     """UINT8 activations with one range per row, as the engine makes them."""
     lo=np.minimum(x.min(1,keepdims=True),0);hi=np.maximum(x.max(1,keepdims=True),0);s=(hi-lo)/255+1e-30;z=np.round(-lo/s);return (np.clip(np.round(x/s)+z,0,255)-z)*s
@@ -113,7 +113,7 @@ def layers(m,S,P,ids,table,delta,lam=.01,jobs=4,rows=16,log=print):
             Z=X*s[:,None];return X.T@Z,Z.T@Y,Z.sum(0,dtype='d'),s@Y,float(s.sum())
         for u in pool.map(one,parts):a+=u[0];b+=u[1];sx+=u[2];sy+=u[3];w+=u[4]
         mx=sx/w;my=sy/w;a=a/w-np.outer(mx,mx);b=b/w-np.outer(mx,my);t=lam*np.trace(a)/k;W=np.linalg.solve(a+np.eye(k)*t,b+t*W0).astype('f')
-        ip,op=place(m,P,l,i);q,u,c,bits,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],fisher(S,l,i)[op],delta);total+=size(bits,k)
+        ip,op=place(m,P,l,i);q,u,c,size,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],fisher(S,l,i)[op],delta);total+=size
         R=np.empty_like(W);R[np.ix_(ip,op)]=q*(c*u[:,None]);mx=mx.astype('f');my=my.astype('f');out[-1][i]=dict(q=q,a=u,c=c,mean=mx[ip],bias=my[op],real=real);bias=my-mx@R
         return lambda X:X@R+bias
     flat=lambda x:x.reshape(-1,D);norm=lambda x,n:x/rms(x)*n
@@ -143,7 +143,7 @@ def place(m,P,l,i):
     if i=='o':return np.concatenate([val(j,j*G//H) for j in range(H)]),r
     if i=='d':return h,r
     n=len(h);return r,np.stack([h.reshape(-1,16),n+h.reshape(-1,16)],1).ravel()    # 16 gate and the 16 matching up columns
-def export(path,m,S,P,L,table,w,positions=8192):
+def export(path,m,S,P,L,table,w,positions=8192,small=True):
     """Input scales and means go into the normalisation weights, the units of the cache into the columns around it."""
     H,G=m['heads'],m['kv'];r=P['resid'];rec=[]
     for l,x in enumerate(L):
@@ -151,7 +151,7 @@ def export(path,m,S,P,L,table,w,positions=8192):
         up=np.ones(2*len(d['a']));up.reshape(-1,2,16)[:,1]=d['a'].reshape(-1,16);t=m['layers'][l]
         rec.append(dict(m=[(a['q'],a['c']*unit,a['bias']*unit),(o['q'],o['c'],o['bias']),(g['q'],g['c']*up,g['bias']*up),(d['q'],d['c'],d['bias'])],n1=t['n1'][r]*a['a'],z1=a['mean']*a['a'],n2=t['n2'][r]*g['a'],z2=g['mean']*g['a'],
             ao=o['a']*np.concatenate([uv[j*G//H] for j in range(H)]),zo=o['mean']*o['a'],zd=d['mean']*d['a'],cache=w[l]))
-    return write_compact(path,dict(table=(table['q'],table['c'],table['order']),input=table['a'],norm=m['norm'][r]*table['a'],layers=rec),positions,m['theta'])
+    return write_compact(path,dict(table=(table['q'],table['c'],table['order']),input=table['a'],norm=m['norm'][r]*table['a'],layers=rec),positions,m['theta'],small)
 def simulate(m,S,P,L,table,w,ids,exact=()):
     """Hidden states of the compressed model in floating point. exact: parts to leave unrounded, among codes, cache."""
     N,T=ids.shape;net=Net(m,T);G=m['kv'];x=table[ids.ravel()]

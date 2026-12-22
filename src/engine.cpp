@@ -56,12 +56,12 @@ struct Decoder{
     zd_model& m;Scratch& z;int D,M,H,G,group,width;
     Decoder(zd_model& model,Scratch& s):m(model),z(s),D(int(m.h.dim)),M(int(m.h.hidden)),H(int(m.h.heads)),G(int(m.h.kv)),group(H/G),width((H+2*G)*HD){}
     void embed(Block& k){
-        const F sc=vdupq_n_f32(m.h.scale);const float *w=m.l[0].n1,*inv=m.at<float>(m.h.inv),*in=m.at<float>(m.h.input);const uint32_t* place=m.at<uint32_t>(m.h.place);alignas(16) int16_t e[8192];
+        const F sc=vdupq_n_f32(m.h.scale);const float *w=m.l[0].n1,*inv=m.at<float>(m.h.inv),*in=m.at<float>(m.h.input);alignas(16) int16_t e[8192];
         for(int r=0;r<k.c;r++){
-            const int64_t id=k.token[r],t=place?place[id]:id;tree_row(m.table.t,int(t/R),int(t%R),e);float *x=k.x+size_t(r)*D,*b=k.b+size_t(r)*D;
+            const int64_t id=k.token[r],t=m.compact?m.place[id]:id;tree_row(m.table.t,int(t/R),int(t%R),e);float *x=k.x+size_t(r)*D,*b=k.b+size_t(r)*D;
             if(m.compact){
-                const F c=vdupq_n_f32(m.table.scale[t]);for(int d=0;d<D;d+=4)vst1q_f32(x+d,vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(e+d))),vmulq_f32(vld1q_f32(in+d),c)));
-                norm(x,w,m.l[0].z1,b,1,D,m.h.eps,k.range+r);continue;}
+                const F c=vdupq_n_f32(float(m.table.scale[t])*m.table.unit);for(int d=0;d<D;d+=4)vst1q_f32(x+d,vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(e+d))),vmulq_f32(vld1q_f32(in+d),c)));
+                norm(x,m.l[0].h1,m.l[0].z1,b,1,D,m.h.eps,k.range+r);continue;}
             const F q=vdupq_n_f32(inv[t]);const int16x8_t off=vdupq_n_s16(int16_t(m.table.t.top));
             for(int d=0;d<D;d+=8){
                 const int16x8_t v=vsubq_s16(vld1q_s16(e+d),off);const F f[2]={vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))),sc),vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(v)),sc)};
@@ -70,22 +70,30 @@ struct Decoder{
             k.range[r]=span(b,D);
         }
     }
-    void project(int l,Block& k,const Quant* q,Arena& a,const int8_t* ring,float* queries){ // Q, K, V and the cache rows
-        const Layer& f=m.l[l];const int qp=H*HD/R,kp=G*HD/R;const float *ct=m.at<float>(m.h.cos),*st=m.at<float>(m.h.sin);
+    void normed(int l,bool second,const float* x,float* b,int c,Range* range){ // input of the first or second half of a layer
+        const Layer& f=m.l[size_t(l)];if(m.compact)norm(x,second?f.h2:f.h1,second?f.z2:f.z1,b,c,D,m.h.eps,range);else norm<float>(x,second?f.n2:f.n1,nullptr,b,c,D,m.h.eps,range);}
+    void project(int l,Block& k,const Quant* q,Scratch* team,Arena& a,const int8_t* ring,float* queries){ // Q, K, V and the cache rows
+        const Layer& f=m.l[l];const int qp=H*HD/R,kp=G*HD/R;const float *ct=m.at<float>(m.h.cos),*st=m.at<float>(m.h.sin),*co[R],*si[R];float turn[R][2][32];
         encode(m,a,k.b,q,k.c,f.m[0]);const float scale[]={f.q,f.k,f.v};const int half=m.compact?16:32;const int cut[]={0,qp,qp+kp,qp+2*kp};
-        for(int i=0;i<3;i++)product(m,a,q,k.c,f.m[0],ring,cut[i],cut[i+1]-cut[i],scale[i],scale[i],a.row+cut[i]*R,size_t(width),false);
+        if(m.compact)product(m,team,a,a,q,k.c,f.m[0],ring,0,cut[3],1,1,a.row,size_t(width),false);
+        else for(int i=0;i<3;i++)product(m,team,a,a,q,k.c,f.m[0],ring,cut[i],cut[i+1]-cut[i],scale[i],scale[i],a.row+cut[i]*R,size_t(width),false);
         for(int r=0;r<k.c;r++){
-            const int pos=k.pos[r];const float *u=a.row+size_t(r)*width,*co=ct+size_t(pos)*32,*si=st+size_t(pos)*32;
-            for(int j=0;j<H;j++)rope(u+j*HD,queries+size_t(r)*D+j*HD,co,si,half);
+            const size_t pos=size_t(k.pos[r]);co[r]=ct+pos*32;si[r]=st+pos*32;if(!m.compact)continue;
+            const float *c0=ct+pos%128*32,*s0=st+pos%128*32,*c1=ct+(128+pos/128)*32,*s1=st+(128+pos/128)*32;co[r]=turn[r][0];si[r]=turn[r][1]; // sum of two angles
+            for(int d=0;d<32;d+=4){const F a0=vld1q_f32(c0+d),b0=vld1q_f32(s0+d),a1=vld1q_f32(c1+d),b1=vld1q_f32(s1+d);vst1q_f32(turn[r][0]+d,vsubq_f32(vmulq_f32(a0,a1),vmulq_f32(b0,b1)));vst1q_f32(turn[r][1]+d,vaddq_f32(vmulq_f32(b0,a1),vmulq_f32(a0,b1)));}
+        }
+        for(int r=0;r<k.c;r++){
+            const int pos=k.pos[r];const float* u=a.row+size_t(r)*width;
+            for(int j=0;j<H;j++)rope(u+j*HD,queries+size_t(r)*D+j*HD,co[r],si[r],half);
             if(!m.compact)for(int j=0;j<G;j++){
-                float t[HD],*o=k.s[r]->keys(l,j)+size_t(pos&~15)*HD+(pos&15);rope(u+(H+j)*HD,t,co,si,half);for(int d=0;d<HD;d++)o[d*16]=t[d];
+                float t[HD],*o=k.s[r]->keys(l,j)+size_t(pos&~15)*HD+(pos&15);rope(u+(H+j)*HD,t,co[r],si[r],half);for(int d=0;d<HD;d++)o[d*16]=t[d];
                 std::memcpy(k.s[r]->values(l,j)+size_t(pos)*HD,u+(H+G+j)*HD,HD*4);}
         }
         if(m.compact)for(int r=0,e;r<k.c;r=e){ // rows of one session inside one record
             const int first=k.pos[r]%R;for(e=r+1;e<k.c&&k.s[e]==k.s[r]&&k.pos[e]%R;)e++;
             for(int j=0;j<G;j++){
                 const Slot& c=f.slot[size_t(j)];uint8_t *o=k.s[r]->record(c,k.pos[r]/R);float16_t* sc=reinterpret_cast<float16_t*>(o);alignas(16) int8_t kb[R*HD],vb[R*HD];
-                for(int i=0;i<e-r;i++){float t[HD];const float* u=a.row+size_t(r+i)*width;const size_t pos=size_t(k.pos[r+i])*32;rope(u+(H+j)*HD,t,ct+pos,st+pos,half);
+                for(int i=0;i<e-r;i++){float t[HD];const float* u=a.row+size_t(r+i)*width;rope(u+(H+j)*HD,t,co[r+i],si[r+i],half);
                     sc[first+i]=bytes(t,c.k,kb+i*HD);sc[R+first+i]=bytes(u+(H+G+j)*HD,c.v,vb+i*HD);}
                 cache_write(c.k,o+Slot::scales,first,e-r,kb,false);cache_write(c.v,o+Slot::scales+c.k.bytes,first,e-r,vb,true);
             }
@@ -120,14 +128,13 @@ struct Decoder{
     // The same with the compressed cache. Scores and weighted sums are exact integers, so the path for few rows on the
     // core and the tiles of the matrix unit cannot differ. Queries and attention weights have 14 bits in two digits.
     // Decoded keys act as a weight matrix with one column per position, values as one with one input per position.
-    void attend(int l,Block& k,int from,Arena& a,const float* queries){
-        int8_t *codes=reinterpret_cast<int8_t*>(a.codes);const Layer& f=m.l[size_t(l)];
+    void attend(int l,Block& k,int from,Scratch* team,Arena& main,const float* queries){
+        const Layer& f=m.l[size_t(l)];
         for(int r=from,e;r<k.c;r=e){
             zd_session* s=k.s[r];e=r;while(e<k.c&&k.s[e]==s)e++;
             const int n=e-r,end=k.pos[e-1]+1,panels=(end+R-1)/R;const size_t stride=size_t(panels)*R,part=stride*R;const auto last=[&](int i){return k.pos[r+i]+1;};
-            int8_t *key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;
-            for(int j=0;j<G;j++){
-                const Slot& c=f.slot[size_t(j)];
+            split(team,main,G,[&](int j,Arena& a){
+                int8_t *codes=reinterpret_cast<int8_t*>(a.codes),*key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;const Slot& c=f.slot[size_t(j)];
                 for(int p=0;p<panels;p++){
                     const uint8_t* o=s->record(c,p);const float16_t* sc=reinterpret_cast<const float16_t*>(o);for(int i=0;i<R;i+=4){vst1q_f32(ks+p*R+i,vcvt_f32_f16(vld1_f16(sc+i)));vst1q_f32(vs+p*R+i,vcvt_f32_f16(vld1_f16(sc+R+i)));}
                     cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{part,16,4*R});}
@@ -149,46 +156,47 @@ struct Decoder{
                     for(int d=0;d<2;d++){m.isa->scores(a.packed,2*u,size_t(w),val+size_t(d)*part,1,a.acc);
                         for(int b=0;b<u;b++)merge(a.acc+2*b*R,a.acc+(2*b+1)*R,qs[b],k.b+size_t(r+i+b)*D+h*HD+d*R,R);}
                 }
-            }
+            });
         }
-        for(int r=from;r<k.c;r++){float* b=k.b+size_t(r)*D;for(int d=0;d<D;d+=4)vst1q_f32(b+d,vsubq_f32(vmulq_f32(vld1q_f32(b+d),vld1q_f32(f.ao+d)),vld1q_f32(f.zo+d)));}
+        for(int r=from;r<k.c;r++){float* b=k.b+size_t(r)*D;for(int d=0;d<D;d+=4)vst1q_f32(b+d,vsubq_f32(vmulq_f32(vld1q_f32(b+d),load(f.ao+d)),load(f.zo+d)));}
     }
-    void add(int l,int i,const float* in,const Quant* q,int c,Arena& a,const int8_t* ring,float scale,float* x){ // x += in * matrix i
-        const Matrix& w=m.l[size_t(l)].m[i];encode(m,a,in,q,c,w);product(m,a,q,c,w,ring,0,w.t.panels,scale,scale,x,size_t(D),true);}
-    void gate(int l,const float* b,float* w,const Quant* q,int c,Arena& a,const int8_t* ring,Range* range){
-        const Layer& f=m.l[size_t(l)];const Matrix& t=f.m[2];encode(m,a,b,q,c,t);std::fill_n(range,c,Range{});
-        for(int p=0;p<t.t.panels;p+=8){ // a panel holds 16 gate columns and the 16 matching up columns
-            const int n=std::min(8,t.t.panels-p);product(m,a,q,c,t,ring,p,n,f.g,f.u,a.row,8*R,false);
+    void add(int l,int i,const float* in,const Quant* q,int c,Scratch* team,Arena& a,const int8_t* ring,float scale,float* x){ // x += in * matrix i
+        const Matrix& w=m.l[size_t(l)].m[i];encode(m,a,in,q,c,w);product(m,team,a,a,q,c,w,ring,0,w.t.panels,scale,scale,x,size_t(D),true);}
+    void gate(int l,const float* b,float* w,const Quant* q,int c,Scratch* team,Arena& a,const int8_t* ring,Range* range){
+        const Layer& f=m.l[size_t(l)];const Matrix& t=f.m[2];encode(m,a,b,q,c,t);const int step=team?2:8,parts=(t.t.panels+step-1)/step;Range part[8192/16][2];
+        split(team,a,parts,[&](int s,Arena& own){ // a panel holds 16 gate columns and the 16 matching up columns
+            const int p=s*step,n=std::min(step,t.t.panels-p);product(m,nullptr,a,own,q,c,t,ring,p,n,f.g,f.u,own.row,8*R,false);
             for(int r=0;r<c;r++){
-                const float* i=a.row+size_t(r)*8*R;float* o=w+size_t(r)*M+p*16;const float* mean=f.zd?f.zd+p*16:nullptr;F lo=vdupq_n_f32(range[r].lo),hi=vdupq_n_f32(range[r].hi);
-                for(int j=0;j<n;j++,i+=R,o+=16)for(int g=0;g<16;g+=4){const F u=vld1q_f32(i+g);F v=vmulq_f32(vmulq_f32(u,sigmoid(u)),vld1q_f32(i+16+g));if(mean)v=vsubq_f32(v,vld1q_f32(mean+j*16+g));vst1q_f32(o+g,v);lo=vminq_f32(lo,v);hi=vmaxq_f32(hi,v);}
-                range[r]={vminvq_f32(lo),vmaxvq_f32(hi)};
+                const float* i=own.row+size_t(r)*8*R;float* o=w+size_t(r)*M+p*16;const float16_t* mean=f.zd?f.zd+p*16:nullptr;F lo=vdupq_n_f32(team||!s?0.f:range[r].lo),hi=vdupq_n_f32(team||!s?0.f:range[r].hi);
+                for(int j=0;j<n;j++,i+=R,o+=16)for(int g=0;g<16;g+=4){const F u=vld1q_f32(i+g);F v=vmulq_f32(vmulq_f32(u,sigmoid(u)),vld1q_f32(i+16+g));if(mean)v=vsubq_f32(v,load(mean+j*16+g));vst1q_f32(o+g,v);lo=vminq_f32(lo,v);hi=vmaxq_f32(hi,v);}
+                (team?part[s][r]:range[r])={vminvq_f32(lo),vmaxvq_f32(hi)};
             }
-        }
+        });
+        if(team)for(int r=0;r<c;r++){range[r]={};for(int s=0;s<parts;s++){range[r].lo=std::min(range[r].lo,part[s][r].lo);range[r].hi=std::max(range[r].hi,part[s][r].hi);}}
     }
     void unfold(int l,int j,int parts,int8_t* ring){
         const Layer& f=m.l[l];
         for(const auto& w:f.m)for(int p=w.t.panels*j/parts,e=w.t.panels*(j+1)/parts;p<e;p++){
-            tree_unfold(w.t,p,ring+w.at+size_t(p)*R*w.t.k);
+            tree_unfold(w.t,p,ring+w.at+size_t(p)*R*w.t.k,w.sum?nullptr:reinterpret_cast<int32_t*>(ring+w.sums)+p*R);
             if(w.extra()&&w.rank[size_t(p)]>=0)tree_second(w.t,p,w.slot.data(),int(w.wide.size()),ring+w.second+size_t(w.rank[size_t(p)])*R*w.extra());}
     }
     // Row domain, one layer of one block. ready() runs after the cache rows are written and returns false to stop.
-    template<class Fn> bool layer(int l,Block& k,Arena& a,const int8_t* ring,Fn&& ready){
+    template<class Fn> bool layer(int l,Block& k,Scratch* team,Arena& a,const int8_t* ring,Fn&& ready){
         const Layer& f=m.l[l];const bool last=l+1==m.h.layers;Quant q[R];
         auto scale=[&](int from){for(int r=from;r<k.c;r++)q[r]=quant(k.range[r]);};
         if(l==1&&(m.flags&ZD_FAULT)){m.flags&=~ZD_FAULT;return false;}
         if(!l)embed(k);
-        scale(0);project(l,k,q,a,ring,a.w);if(!ready())return false;
+        scale(0);project(l,k,q,team,a,ring,a.w);if(!ready())return false;
         int from=0;if(last)while(from<k.c&&!k.hidden[from])from++; // later layers do not exist, so other rows end here
         const int c=k.c-from;if(!c)return true;
         float *x=k.x+size_t(from)*D,*b=k.b+size_t(from)*D;
-        if(m.compact)attend(l,k,from,a,a.w);else attention(l,k,from,a,a.w);
+        if(m.compact)attend(l,k,from,team,a,a.w);else attention(l,k,from,a,a.w);
         for(int r=from;r<k.c;r++)k.range[r]=span(k.b+size_t(r)*D,D);
-        scale(from);add(l,1,b,q+from,c,a,ring,f.so,x);norm(x,f.n2,f.z2,b,c,D,m.h.eps,k.range+from);
-        scale(from);gate(l,b,a.w,q+from,c,a,ring,k.range+from);
-        scale(from);add(l,3,a.w,q+from,c,a,ring,f.d,x);
-        if(!last)norm(x,m.l[l+1].n1,m.l[l+1].z1,b,c,D,m.h.eps,k.range+from);
-        else for(int r=0;r<c;r++)if(k.hidden[from+r])norm(x+size_t(r)*D,m.at<float>(m.h.norm),nullptr,k.hidden[from+r],1,D,m.h.eps,k.range+from+r);
+        scale(from);add(l,1,b,q+from,c,team,a,ring,f.so,x);normed(l,true,x,b,c,k.range+from);
+        scale(from);gate(l,b,a.w,q+from,c,team,a,ring,k.range+from);
+        scale(from);add(l,3,a.w,q+from,c,team,a,ring,f.d,x);
+        if(!last)normed(l+1,false,x,b,c,k.range+from);
+        else for(int r=0;r<c;r++)if(k.hidden[from+r])norm<float>(x+size_t(r)*D,m.at<float>(m.h.norm),nullptr,k.hidden[from+r],1,D,m.h.eps,k.range+from+r);
         return true;
     }
     // All layers of several blocks without a barrier. Tasks are numbered layer by layer: first the pieces of the
@@ -198,7 +206,7 @@ struct Decoder{
         const int B=int(v.size()),L=int(m.h.layers);
         auto cancelled=[&]{return cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED);};
         if(B==1&&v[0].c<=2&&!(m.flags&ZD_SCALAR)){ // straight from the packed weights
-            for(int l=0;l<L;l++){need(!cancelled(),"cancelled");need(layer(l,v[0],z.arena[0],nullptr,[]{return true;}),"interrupted");}
+            Scratch* team=m.codes&&z.pool.size()>1?&z:nullptr;for(int l=0;l<L;l++){need(!cancelled(),"cancelled");need(layer(l,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");}
             return;
         }
         if(!z.ring.p)z.ring=Map(m.fold*SLOTS);
@@ -216,7 +224,7 @@ struct Decoder{
                 }
                 const size_t i=size_t(j-U);
                 if(!wait([&]{return !fold[size_t(l)].v.load(std::memory_order_acquire)&&done[i].v.load(std::memory_order_acquire)==l;}))return;
-                if(!layer(l,v[i],z.arena[size_t(id)],ring,[&]{
+                if(!layer(l,v[i],nullptr,z.arena[size_t(id)],ring,[&]{
                     if(i&&!wait([&]{return cache[i-1].v.load(std::memory_order_acquire)>l;}))return false;
                     cache[i].v.store(l+1,std::memory_order_release);return true;})){stop=true;return;}
                 done[i].v.store(l+1,std::memory_order_release);left[size_t(l)].v.fetch_sub(1,std::memory_order_acq_rel);
@@ -255,15 +263,15 @@ struct Decoder{
         for(int l=0;l<L;l++){
             need(!(cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED)),"cancelled");if(l==1&&(m.flags&ZD_FAULT)){m.flags&=~ZD_FAULT;fail("interrupted");}
             const Layer& f=m.l[l];const bool last=l+1==L;pool.run(U,[&](int j,int){unfold(l,j,U,reinterpret_cast<int8_t*>(z.ring.p));});
-            merge();each([&](Block& k,size_t r,Arena& a){project(l,k,q,a,ring,w+r*D);});
+            merge();each([&](Block& k,size_t r,Arena& a){project(l,k,q,nullptr,a,ring,w+r*D);});
             each([&](Block& k,size_t r,Arena& a){attention(l,k,0,a,w+r*D,t);for(int i=0;i<k.c;i++)k.range[i]=span(k.b+size_t(i)*D,D);});
-            merge();each([&](Block& k,size_t,Arena& a){add(l,1,k.b,q,k.c,a,ring,f.so,k.x);norm(k.x,f.n2,nullptr,k.b,k.c,D,m.h.eps,k.range);});
-            merge();each([&](Block& k,size_t r,Arena& a){gate(l,k.b,w+r*M,q,k.c,a,ring,k.range);});
+            merge();each([&](Block& k,size_t,Arena& a){add(l,1,k.b,q,k.c,nullptr,a,ring,f.so,k.x);normed(l,true,k.x,k.b,k.c,k.range);});
+            merge();each([&](Block& k,size_t r,Arena& a){gate(l,k.b,w+r*M,q,k.c,nullptr,a,ring,k.range);});
             merge();
-            if(!last)each([&](Block& k,size_t r,Arena& a){add(l,3,w+r*M,q,k.c,a,ring,f.d,k.x);norm(k.x,m.l[size_t(l)+1].n1,nullptr,k.b,k.c,D,m.h.eps,k.range);});
-            else add(l,3,w+size_t(t-1)*M,q,1,z.arena[0],ring,f.d,x+size_t(t-1)*D);
+            if(!last)each([&](Block& k,size_t r,Arena& a){add(l,3,w+r*M,q,k.c,nullptr,a,ring,f.d,k.x);normed(l+1,false,k.x,k.b,k.c,k.range);});
+            else add(l,3,w+size_t(t-1)*M,q,1,nullptr,z.arena[0],ring,f.d,x+size_t(t-1)*D);
         }
-        Range r;norm(x+size_t(t-1)*D,m.at<float>(m.h.norm),nullptr,hidden,1,D,m.h.eps,&r);
+        Range r;norm<float>(x+size_t(t-1)*D,m.at<float>(m.h.norm),nullptr,hidden,1,D,m.h.eps,&r);
     }
 };
 void finite(const float* x,int64_t n){for(int64_t i=0;i<n;i++)need(std::isfinite(x[i]),"nonfinite result");}
@@ -273,40 +281,38 @@ void zd_model::open(const char* path){
     struct stat s;const bool ok=!fstat(fd,&s)&&S_ISREG(s.st_mode)&&size_t(s.st_size)>=sizeof(Header);
     void* p=ok?mmap(nullptr,size_t(s.st_size),PROT_READ,MAP_SHARED,fd,0):MAP_FAILED;::close(fd);need(p!=MAP_FAILED,"cannot map the weight file");
     file.p=static_cast<uint8_t*>(p);file.n=size_t(s.st_size);std::memcpy(&h,p,sizeof h);
-    need(!std::memcmp(h.magic,"ZDARBOR",8)&&h.version==2&&(h.kind==0||h.kind==1)&&h.bytes==s.st_size,"not a ZeroDRAM weight file of this version");compact=h.kind==1;
-    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=32768&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads*HD==h.dim&&
+    need(!std::memcmp(h.magic,"ZDARBOR",8)&&h.version==3&&(h.kind==0||h.kind==1)&&(h.storage==0||h.storage==1)&&h.bytes==s.st_size,"not a ZeroDRAM weight file of this version");compact=h.kind==1;
+    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
     auto inside=[&](int64_t o,int64_t n,int64_t align){need(n>=0&&o>=int64_t(sizeof(Header))&&o%align==0&&n<=h.bytes&&o<=h.bytes-n,DAMAGED);};
     auto floats=[&](int64_t o,int64_t n){inside(o,n*4,64);const float* f=at<float>(o);for(int64_t i=0;i<n;i++)need(std::fabs(f[i])<1e12f,DAMAGED);return f;};
+    auto halves=[&](int64_t o,int64_t n){inside(o,n*2,64);const float16_t* f=at<float16_t>(o);for(int64_t i=0;i<n;i++)need(std::fabs(float(f[i]))<65505.f,DAMAGED);return f;};
+    if(h.storage){inside(h.codes,SHAPES*256+16,64);codes.reset(new Codes);need(tree_codes(at<uint8_t>(h.codes),at<uint8_t>(h.codes)+SHAPES*256,compact,*codes),DAMAGED);}
     // Every offset, count and group number is checked here once, so the kernels never leave the mapping.
     auto matrix=[&](const MatrixFile& f,int64_t k,int64_t n,int top){
-        inside(f.tree,n/R*int64_t(sizeof(Panel)),8);inside(f.sum,n*4,64);Matrix w;w.t={file.p,at<Panel>(f.tree),int(k),int(n/R),top,compact,k<=1024};w.sum=at<int32_t>(f.sum);
-        if(compact){w.scale=floats(f.scale,n);w.bias=f.bias?floats(f.bias,n):nullptr;}
-        w.slot.assign(size_t(k/4),-1);w.rank.assign(size_t(w.t.panels),-1);int ranks=0;std::vector<uint8_t> seen(size_t(k/4));
+        Matrix w;w.t.base=file.p;w.t.codes=codes.get();w.t.k=int(k);w.t.panels=int(n/R);w.t.top=top;w.t.compact=compact;w.t.narrow=k<=1024;
+        inside(f.tree,n/R*int64_t(codes?8:sizeof(Panel)),8);if(codes)w.t.at=at<int64_t>(f.tree);else{w.t.dir=at<Panel>(f.tree);inside(f.sum,n*4,64);w.sum=at<int32_t>(f.sum);}
+        if(compact){w.scale=halves(f.scale,n);w.bias=f.bias?halves(f.bias,n):nullptr;w.unit=f.unit;w.base=f.base;need(std::fabs(w.unit)<1e12f&&std::fabs(w.base)<1e12f,DAMAGED);}
+        std::vector<uint8_t> all(size_t(k/4)),one(size_t(k/4));std::vector<int32_t> rank(size_t(w.t.panels),-1);int ranks=0;
         for(int i=0;i<w.t.panels;i++){
-            const Panel& q=w.t.dir[i];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1);}
-            need(c[0]<=k/4&&c[1]<=k/4&&(compact?!q.count[0][7]&&!q.count[1][7]:c[0]==k/4&&!c[1]),DAMAGED);
-            const int64_t bytes=((c[0]+c[1])*(w.t.narrow?1:2)+15)/16*16;inside(q.at,bytes+b,16);
-            for(int64_t j=0;j<c[0]+c[1];j++){
-                const int64_t g=w.t.narrow?at<uint8_t>(q.at)[j]:at<uint16_t>(q.at)[j];const uint8_t bit=j<c[0]?1:2;if(!j)std::fill(seen.begin(),seen.end(),uint8_t(0));
-                need(g<k/4&&!(seen[size_t(g)]&bit),DAMAGED);seen[size_t(g)]|=bit;if(bit==2)w.slot[size_t(g)]=0;}
-            if(c[1])w.rank[size_t(i)]=ranks++;
-        }
-        for(size_t g=0;g<w.slot.size();g++)if(!w.slot[g]){w.slot[g]=int16_t(w.wide.size());w.wide.push_back(uint16_t(g));}
-        if(w.wide.empty()){w.slot={};w.rank={};}
+            std::fill(one.begin(),one.end(),uint8_t(0));need(tree_check(w.t,i,h.bytes,one.data()),DAMAGED);bool any=false;
+            for(size_t g=0;g<one.size();g++)if(one[g])any=all[g]=1;
+            if(any)rank[size_t(i)]=ranks++;}
+        if(ranks){w.rank=std::move(rank);w.slot.assign(all.size(),-1);for(size_t g=0;g<all.size();g++)if(all[g]){w.slot[g]=int16_t(w.wide.size());w.wide.push_back(uint16_t(g));}}
         return w;};
-    table=matrix(h.table,h.dim,h.vocab,compact?0:h.zero-128);floats(h.tnorm,h.vocab);floats(h.cos,h.positions*32);floats(h.sin,h.positions*32);floats(h.norm,h.dim);inside(h.layer,h.layers*int64_t(sizeof(LayerFile)),64);
+    const int64_t turns=compact?128+(h.positions+127)/128:h.positions;
+    table=matrix(h.table,h.dim,h.vocab,compact?0:h.zero-128);floats(h.cos,turns*32);floats(h.sin,turns*32);floats(h.norm,h.dim);inside(h.layer,h.layers*int64_t(sizeof(LayerFile)),64);
     if(compact){
-        floats(h.input,h.dim);inside(h.order,h.vocab*4,64);inside(h.place,h.vocab*4,64);const uint32_t *order=at<uint32_t>(h.order),*place=at<uint32_t>(h.place);
-        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&table.scale[i]>1e-12f,DAMAGED); // two permutations that undo each other
-    }else{floats(h.inv,h.vocab);need(!h.order&&!h.place,DAMAGED);}
+        halves(h.tnorm,h.vocab);floats(h.input,h.dim);const bool wide=h.vocab>65536;inside(h.order,h.vocab*(wide?4:2),64);inside(h.place,h.vocab*(wide?4:2),64);order={file.p+h.order,wide};place={file.p+h.place,wide};need(table.unit>0,DAMAGED);
+        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&float(table.scale[i])>0,DAMAGED); // two permutations that undo each other
+    }else{floats(h.tnorm,h.vocab);floats(h.inv,h.vocab);need(!h.order&&!h.place,DAMAGED);}
     const int64_t W=(h.heads+2*h.kv)*HD;
     for(int64_t i=0;i<h.layers;i++){
-        const LayerFile& f=at<LayerFile>(h.layer)[i];auto shift=[&](int64_t o,int64_t n){return compact?floats(o,n):nullptr;};
-        Layer o{{},{matrix(f.m[0],h.dim,W,0),matrix(f.m[1],h.dim,h.dim,0),matrix(f.m[2],h.dim,2*h.hidden,0),matrix(f.m[3],h.hidden,h.dim,0)},
-            floats(f.n1,h.dim),shift(f.z1,h.dim),floats(f.n2,h.dim),shift(f.z2,h.dim),shift(f.ao,h.dim),shift(f.zo,h.dim),shift(f.zd,h.hidden),f.q,f.k,f.v,f.so,f.g,f.u,f.d};
+        const LayerFile& f=at<LayerFile>(h.layer)[i];auto full=[&](int64_t p,int64_t n){return compact?nullptr:floats(p,n);};auto half=[&](int64_t p,int64_t n){return compact?halves(p,n):nullptr;};
+        Layer o{{},{matrix(f.m[0],h.dim,W,0),matrix(f.m[1],h.dim,h.dim,0),matrix(f.m[2],h.dim,2*h.hidden,0),matrix(f.m[3],h.hidden,h.dim,0)},full(f.n1,h.dim),full(f.n2,h.dim),
+            half(f.n1,h.dim),half(f.z1,h.dim),half(f.n2,h.dim),half(f.z2,h.dim),half(f.ao,h.dim),half(f.zo,h.dim),half(f.zd,h.hidden),f.q,f.k,f.v,f.so,f.g,f.u,f.d};
         size_t n=0;for(auto& w:o.m){need(!compact||w.bias,DAMAGED);w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);
-            int ranks=0;for(int v:w.rank)ranks=std::max(ranks,v+1);w.second=n;n+=size_t(ranks)*R*size_t(w.extra());}
+            int ranks=0;for(int v:w.rank)ranks=std::max(ranks,v+1);w.second=n;n+=size_t(ranks)*R*size_t(w.extra());w.sums=n=(n+63)/64*64;n+=codes?size_t(w.t.panels)*R*4:0;n=(n+63)/64*64;}
         if(compact){
             inside(f.cache,h.kv*32,16);const uint8_t* b=at<uint8_t>(f.cache);
             auto stream=[&]{Stream s;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);s.bits[g]=*b;s.at[g]=uint16_t(s.bytes);s.bytes+=16**b;
@@ -376,7 +382,7 @@ int zd_export_kv(const zd_session* s,int l,int value,float* o){
 int zd_unfold(const zd_model* m,int l,int i,int16_t* o){
     return guard([&]{need(l>=-1&&l<m->h.layers&&i>=0&&i<4,"invalid matrix");const Matrix& w=l<0?m->table:m->l[size_t(l)].m[i];const size_t n=size_t(w.t.k)*R;std::vector<int8_t> a(n),b(size_t(w.extra())*R);
         for(int p=0;p<w.t.panels;p++,o+=n){
-            tree_unfold(w.t,p,a.data());for(size_t j=0;j<n;j++)o[j]=a[j];if(b.empty()||w.rank[size_t(p)]<0)continue;
+            tree_unfold(w.t,p,a.data(),nullptr);for(size_t j=0;j<n;j++)o[j]=a[j];if(b.empty()||w.rank[size_t(p)]<0)continue;
             tree_second(w.t,p,w.slot.data(),int(w.wide.size()),b.data());for(size_t j=0;j<b.size();j++){int16_t& v=o[size_t(w.wide[j/128])*128+j%128];v=int16_t(v+128*b[j]);}}});
 }
 int zd_stats(zd_model* m,int64_t* o){

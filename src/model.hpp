@@ -28,21 +28,24 @@ struct Map{ // anonymous pages, touched on demand, or a file
     Map& operator=(Map&& o)noexcept{std::swap(p,o.p);std::swap(n,o.n);return *this;}
     ~Map(){if(p)munmap(p,n);}
 };
-// File layout. kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine.
-struct MatrixFile{int64_t tree,sum,scale,bias;};
-struct Header{char magic[8];int64_t version,kind,layers,dim,hidden,kv,heads,vocab,positions,bytes;MatrixFile table;int64_t tnorm,order,place,inv,cos,sin,norm,input,layer;float scale,eps;int32_t zero,pad;};
+// File layout. kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. storage 0: plain,
+// 1: coded. Compact files keep numbers per column, dimension and token in half precision (order and place in 16 bits if the
+// vocabulary allows it), and sines and cosines of the positions 0..127 followed by those of 0, 128, 256 and so on.
+struct MatrixFile{int64_t tree,sum,scale,bias;float unit,base;}; // scale and bias of the columns are in these units
+struct Header{char magic[8];int64_t version,kind,storage,layers,dim,hidden,kv,heads,vocab,positions,bytes;MatrixFile table;int64_t codes,tnorm,order,place,inv,cos,sin,norm,input,layer;float scale,eps;int32_t zero,pad;};
 struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
-static_assert(sizeof(Header)==208&&sizeof(LayerFile)==224);
+static_assert(sizeof(Header)==232&&sizeof(LayerFile)==256);
 struct Matrix{
-    Tree t;const int32_t* sum=nullptr;const float *scale=nullptr,*bias=nullptr;
+    Tree t;const int32_t* sum=nullptr;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1; // sum: null in coded storage
     std::vector<uint16_t> wide;std::vector<int16_t> slot;std::vector<int32_t> rank; // input groups and panels that have second digits
-    size_t at=0,second=0;                                                           // position in an unfolded layer
-    Columns columns(int p)const{return {sum+p*R,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr};}
+    size_t at=0,second=0,sums=0;                                                    // position in an unfolded layer
+    Columns columns(int p,const int32_t* own)const{return {sum?sum+p*R:own,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr,unit,base};}
     int extra()const{return int(wide.size())*4;}
 };
 // Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
 struct Slot{Stream k,v;size_t at;static constexpr size_t scales=2*R*sizeof(float16_t);}; // record of one head: scales of keys and values, keys, values
-struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*z1,*n2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down
+struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*n2;const float16_t *h1,*z1,*h2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down; n for kind 0, h for kind 1
+struct Index{const void* p=nullptr;bool wide=false;uint32_t operator[](int64_t i)const{return wide?static_cast<const uint32_t*>(p)[i]:static_cast<const uint16_t*>(p)[i];}};
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
     Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t *fold,*open;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
     explicit Arena(const Header&);
@@ -53,12 +56,12 @@ struct Scratch{
 };
 }
 struct zd_model{
-    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
+    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,place;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
     const zd::Isa* isa=nullptr;int threads=1,flags=0;
     std::atomic<int> refs{1};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
     template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(file.p+o):nullptr;}
-    float score(const int16_t* row,const float* x,int place)const; // reference score of the token at a place of the table
+    float score(const int16_t* row,const float* x,int spot)const; // reference score of the token at a place of the table
     void open(const char* path);
 };
 namespace zd {
@@ -88,14 +91,15 @@ inline void encode(const zd_model& m,Arena& a,const float* in,const Quant* q,int
 // out[r][..] = or += product of the encoded rows with panels first..first+count, in units of q[r].scale*s
 // (t for the upper half of every panel) or of q[r].scale times the column scales.
 // One or two rows are multiplied straight from the packed weights, more rows need the unfolded layer (ring).
-inline void product(const zd_model& m,Arena& a,const Quant* q,int c,const Matrix& w,const int8_t* ring,int first,int count,float s,float t,float* out,size_t stride,bool add){
+// Coded weights are slow to read, so a single row is shared among the threads (team). a holds the codes, own the results.
+template<class Fn> void split(Scratch* team,Arena& own,int parts,Fn&& f){
+    if(team)team->pool.run(parts,[&](int i,int id){f(i,team->arena[size_t(id)]);});else for(int i=0;i<parts;i++)f(i,own);}
+inline void product(const zd_model& m,Scratch* team,Arena& a,Arena& own,const Quant* q,int c,const Matrix& w,const int8_t* ring,int first,int count,float s,float t,float* out,size_t stride,bool add){
     const int k=w.t.k,e=w.extra();int32_t shift[2][R];float scale[R],high[R];const bool shared=m.isa==sme_isa();
     for(int r=0;r<c;r++){shift[0][r]=(a.tree?128:m.isa->bias)-q[r].zero;shift[1][r]=128-q[r].zero;scale[r]=q[r].scale*s;high[r]=q[r].scale*t;}
     if(a.tree){
-        const int8_t* x=reinterpret_cast<int8_t*>(a.codes);
-        for(int p=first;p<first+count;p++){
-            if(c==1)tree_dot1(w.t,p,x,a.xs,a.acc);else tree_dot2(w.t,p,x,x+k,a.xs,a.xs+k/4,a.acc);
-            neon_floats(a.acc,c,w.columns(p),shift[0],scale,high,out+(p-first)*R,stride,add);}
+        const int8_t *u=reinterpret_cast<int8_t*>(a.codes),*x[]={u,u+k};const int32_t* xs[]={a.xs,a.xs+k/4};
+        split(team,own,count,[&](int i,Arena& b){const int p=first+i;alignas(64) int32_t sum[R];tree_dot(w.t,p,c,x,xs,b.acc,w.sum?nullptr:sum);neon_floats(b.acc,c,w.columns(p,sum),shift[0],scale,high,out+i*R,stride,add);});
         return;
     }
     for(int p=first;p<first+count;){
@@ -103,11 +107,11 @@ inline void product(const zd_model& m,Arena& a,const Quant* q,int c,const Matrix
         // its own core instead. The integers are the same, so the choice cannot be observed in the result.
         const bool crowded=shared&&a.crowd->fetch_add(1,std::memory_order_relaxed)>=a.seats;if(crowded)a.crowd->fetch_sub(1,std::memory_order_relaxed);
         const Isa& u=crowded?*neon_isa():*m.isa;const int n=crowded?1:std::min(8,first+count-p);
-        u.tiles(crowded?a.codes:a.packed,c,size_t(k),ring+w.at+size_t(p)*R*k,size_t(n),a.acc);
+        u.tiles(crowded?a.codes:a.packed,c,size_t(k),ring+w.at+size_t(p)*R*k,size_t(n),own.acc);
         for(int j=0;j<n;j++,p++){
-            int32_t* acc=a.acc+j*R*R;
+            int32_t* acc=own.acc+j*R*R;
             if(e&&w.rank[size_t(p)]>=0){alignas(64) int32_t b[R*R];u.tiles(crowded?a.codes2:a.packed2,c,size_t(e),ring+w.second+size_t(w.rank[size_t(p)])*R*e,1,b);for(int i=0;i<c*R;i+=4)vst1q_s32(acc+i,vmlaq_n_s32(vld1q_s32(acc+i),vld1q_s32(b+i),128));}
-            neon_floats(acc,c,w.columns(p),shift[crowded],scale,high,out+(p-first)*R,stride,add);}
+            neon_floats(acc,c,w.columns(p,reinterpret_cast<const int32_t*>(ring+w.sums)+p*R),shift[crowded],scale,high,out+(p-first)*R,stride,add);}
         if(shared&&!crowded)a.crowd->fetch_sub(1,std::memory_order_relaxed);
     }
 }

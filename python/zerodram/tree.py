@@ -1,46 +1,42 @@
-"""Weight tree: every block of 4 inputs x 32 columns is stored with the 1 to 8 bits per weight that it needs."""
+"""Weight trees: blocks of 4 inputs x 32 columns, each with the bits per weight that it needs. The formats are described
+in src/kernels.hpp, the packer is src/pack.cpp. This file makes the prefix codes of the coded storage."""
 import numpy as np
+from .core import library
+CODE,SHAPES=11,4
 PANEL=np.dtype([('at','<i8'),('count','<u2',(2,8))])
-def pack_blocks(b,o):
-    """o: [n,8 lanes,16] unsigned values below 2^b -> [n,b,16]. Low bits hold lane i, spare bits hold the other lanes."""
-    if b==8:return o.astype('u1')
-    o=o.astype('u2');v=o[:,:b].copy()
-    if b==7:
-        for i in range(7):v[:,i]|=(o[:,7]>>(6-i)&1)<<7
-    elif b==6:
-        for k in range(2):
-            for i in range(3):v[:,3*k+i]|=(o[:,6+k]>>(4-2*i)&3)<<6
-    elif b==5:
-        for k in range(2):v[:,2*k]|=(o[:,5+k]>>2)<<5;v[:,2*k+1]|=(o[:,5+k]&3)<<6
-        v[:,4]|=(o[:,7]>>2)<<5;v[:,1]|=(o[:,7]>>1&1)<<5;v[:,3]|=(o[:,7]&1)<<5
-    elif b==4:
-        for i in range(4):v[:,i]|=o[:,4+i]<<4
-    elif b==3:
-        for i in range(3):v[:,i]|=o[:,3+i]<<3
-        v[:,0]|=(o[:,6]>>1)<<6;v[:,1]|=(o[:,7]>>1)<<6;v[:,2]|=(o[:,6]&1)<<7|(o[:,7]&1)<<6
-    elif b==2:
-        for i in range(2):
-            for j in range(1,4):v[:,i]|=o[:,2*j+i]<<(2*j)
-    else:
-        for j in range(1,8):v[:,0]|=o[:,j]<<j
-    return v.astype('u1')
-def pack(w,put,top=0,odd=False):
-    """w: [k inputs, n columns] integers. Lossless files (odd=False) hold centred integers; top brings their 8-bit
-    blocks into the int8 range. Compact files hold odd integers, or blocks of zeros, which take no space. Odd
-    integers beyond 7 bits become two odd digits, w = lo + 128*hi. put(array, alignment) returns a file offset."""
-    k,n=w.shape;out=np.zeros(n//32,PANEL);small=np.uint8 if k<=1024 else np.dtype('<u2')
-    for p in range(n//32):
-        b=w[:,32*p:32*p+32].reshape(k//4,4,32).transpose(0,2,1).reshape(k//4,128).astype('i4')   # [group][32 columns][4 inputs]
-        if odd:
-            peak=np.abs(b).max(1);full=np.flatnonzero(peak);wide=np.flatnonzero(peak>127);hi=2*(b[wide]>>8)+1;lo=b.copy();lo[wide]-=128*hi;digits=((full,lo[full]),(wide,hi))
-            bits=[np.ceil(np.log2(np.abs(d).max(1)+1)).astype(int) if len(d) else np.zeros(0,int) for _,d in digits]
-        else:
-            digits=((np.arange(k//4),b),);bits=[np.clip(np.ceil(np.log2(np.where(b<0,-b,b+1).max(1))).astype(int)+1,1,8)]
-        index=[];parts=[]
-        for d,((g,v),c) in enumerate(zip(digits,bits)):
-            o=np.argsort(c,kind='stable');index.append(g[o]);out[p]['count'][d]=np.bincount(c,minlength=9)[1:9]
-            for x in range(1,9):
-                e=v[c==x]
-                if len(e):parts.append(pack_blocks(x,((e+(1<<x)-1)>>1 if odd else (e+top).astype('i1').view('u1') if x==8 else e+(1<<(x-1))).reshape(-1,8,16)).ravel())
-        i=np.concatenate(index).astype(small).view('u1');out[p]['at']=put(np.concatenate([i,np.zeros(-len(i)%16,'u1')]+parts),16)
-    return out
+# The 15 classes of a block: plain bits, number of the code. Compact files use 7 and more for blocks with two digits.
+CLASSES=dict(compact=[(2,0),(2,1),(2,2),(2,3),(3,0),(3,1),(3,2),(4,0),(4,1),(4,2),(5,0),(5,1),(7,3),(8,3),(10,3)],exact=[(b,s) for b in range(2,7) for s in range(3)])
+def lengths(count,top=CODE):
+    """Best prefix code with at most `top` bits (package-merge)."""
+    n=len(count);f=np.asarray(count,'d')+1e-3*(sum(count)+1)/n;item=sorted((x,(i,)) for i,x in enumerate(f));q=item
+    for _ in range(top-1):q=sorted(item+[(q[i][0]+q[i+1][0],q[i][1]+q[i+1][1]) for i in range(0,len(q)-1,2)])
+    l=np.zeros(n,'u1')
+    for _,s in q[:2*n-2]:
+        for i in s:l[i]+=1
+    return l
+def guess(p):
+    p=np.asarray(p);v=np.arange(256);return lengths(1e6*p[v&3]*p[v>>2&3]*p[v>>4&3]*p[v>>6])
+class Coder:
+    """Codes and classes of one file. Without training they suit bell-shaped weights."""
+    first=None
+    def __init__(self,kind):
+        self.classes=np.array([0]+[b|s<<4 for b,s in CLASSES[kind]],'u1')
+        if Coder.first is None:Coder.first=np.stack([guess(p) for p in ([.5,.33,.13,.04],[.65,.28,.06,.01],[.85,.13,.018,.002],[.95,.04,.008,.002])])
+        self.lengths=Coder.first.copy()
+    def train(self,trees,each=map,rounds=4):
+        """trees: arguments of pack without the coder. Every block takes its cheapest class, then every code fits its blocks."""
+        for _ in range(rounds):
+            count=sum(each(lambda t:pack(*t,coder=self,count=True),trees));f=np.zeros((SHAPES,256))
+            for v in range(1,16):f[self.classes[v]>>4]+=count[v]
+            self.lengths=np.stack([lengths(x) if x.sum() else l for x,l in zip(f,self.lengths)])
+        return self
+def pack(w,compact,top=0,base=0,coder=None,count=False,size=False):
+    """w [inputs, columns]: integers. Returns the bytes for file offset `base` and the directory, or the symbol counts, or the size."""
+    w=np.ascontiguousarray(w,'<i2');k,n=w.shape;f=library().zd_pack;p=lambda a:None if a is None else a.ctypes.data
+    arg=(p(w),k,n,(coder is not None)|2*compact,top,p(coder.lengths) if coder else None,p(coder.classes) if coder else None)
+    c=np.zeros((16,256),'i8') if count else None;b=f(*arg,0,None,None,p(c))
+    if b<0:raise ValueError('weights out of range')
+    if count or size:return c if count else b
+    o=np.empty(b,'u1');d=np.zeros(n//32,'<i8' if coder else PANEL)
+    if f(*arg,base,p(o),p(d),None)!=b:raise ValueError('packing failed')
+    return o,d

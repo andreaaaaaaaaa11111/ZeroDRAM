@@ -68,9 +68,11 @@ inline void softmax(float* x,int n,int total,float alpha){
     for(;i<pad;i+=4)vst1q_f32(x+i,vmulq_f32(vld1q_f32(x+i),k));
     for(i=n;i<pad;i++)x[i]=0;
 }
+inline F load(const float* p){return vld1q_f32(p);}
+inline F load(const float16_t* p){return vcvt_f32_f16(vld1_f16(p));}
 // y = x/rms(x)*w - z (z may be null). Every row keeps the strictly sequential fused sum of the reference; rows are
 // transposed so that independent chains fill the pipelines. range[r] is the range of row r.
-inline void norm(const float* x,const float* w,const float* z,float* y,int rows,int d,float eps,Range* range){
+template<class W> void norm(const float* x,const W* w,const W* z,float* y,int rows,int d,float eps,Range* range){
     for(int r=0;r<rows;r+=16){
         const int c=std::min(16,rows-r),v=(c+3)/4;F s[4];for(F& u:s)u=vdupq_n_f32(0);
         for(int j=0;j<d;j+=4)for(int g=0;g<v;g++){
@@ -84,7 +86,7 @@ inline void norm(const float* x,const float* w,const float* z,float* y,int rows,
         for(int i=0;i<c;i++){
             const F q=vdupq_n_f32(rms[i]);const float* a=x+size_t(r+i)*d;float* o=y+size_t(r+i)*d;F lo[2]={vdupq_n_f32(0),vdupq_n_f32(0)},hi[2]={lo[0],lo[0]};
             for(int j=0;j<d;j+=8)for(int k=0;k<2;k++){
-                F t=vmulq_f32(vdivq_f32(vld1q_f32(a+j+4*k),q),vld1q_f32(w+j+4*k));if(z)t=vsubq_f32(t,vld1q_f32(z+j+4*k));
+                F t=vmulq_f32(vdivq_f32(vld1q_f32(a+j+4*k),q),load(w+j+4*k));if(z)t=vsubq_f32(t,load(z+j+4*k));
                 vst1q_f32(o+j+4*k,t);lo[k]=vminq_f32(lo[k],t);hi[k]=vmaxq_f32(hi[k],t);}
             range[r+i]={vminvq_f32(vminq_f32(lo[0],lo[1])),vmaxvq_f32(vmaxq_f32(hi[0],hi[1]))};
         }

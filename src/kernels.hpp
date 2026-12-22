@@ -3,25 +3,43 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <arm_neon.h>
 namespace zd {
 constexpr int R=32;         // rows per block and columns per weight panel
 constexpr int HD=64;        // attention head dimension
 constexpr size_t CHUNK=256; // inner block of the reference SGEMM, used by the prompt domain
 constexpr size_t WHOLE=size_t(1)<<40;
-// Weight tree. A panel holds 32 columns. Its blocks (4 inputs x 32 columns) are sorted by width, 1 to 8 bits, so no
-// branch depends on the data. count[0]: blocks of every width; count[1]: second digits, worth 128 times the first.
-// At file offset `at`: the group number of every block, then (16-byte aligned) the blocks, 16 bytes per bit of width.
+// Weight tree. A panel holds 32 columns. Its blocks (4 inputs x 32 columns) are visited sorted by width, so no branch
+// depends on the data. Integer addition commutes, so this is exact. A block of b bits holds unsigned lanes v; the weight is
+// v-2^(b-1), and the constant leaves through one product per width.
+// Compact files hold trellis integers: with the columns of a panel in the order 0 4 .. 28 1 5 .. 31, bit 1 of a weight is the
+// sum of bit 0 of its neighbours -1, +2 and +3 (a circle), so it is not stored. Blocks of zeros are not stored either. Weights
+// beyond 8 bits are lo+128*hi: a block of 7 bits and a second one without a trellis.
+//
+// Plain storage. count[0]: blocks of every width, count[1]: second digits. At file offset `at`: the group number of every
+// block, then (16-byte aligned) the blocks, 16 bytes per stored bit.
 struct Panel{int64_t at;uint16_t count[2][8];};
 static_assert(sizeof(Panel)==40);
-struct Tree{ // how to read a panel: group numbers have 1 or 2 bytes. odd: values are 2v-(2^b-1), otherwise v-2^(b-1)
-    const uint8_t* base=nullptr;const Panel* dir=nullptr;int k=0,panels=0,top=0;bool odd=false,narrow=false; // top: offset of 8-bit blocks
+// Coded storage. The two highest magnitude bits of four weights (the inputs of one column) share a prefix code of at most
+// 11 bits; the sign and the bits below stay plain. One of 15 classes per block tells the number of plain bits and the code; 0
+// is a block of zeros. At the panel: this header, the classes (4 bits, 16 low halves, then 16 high halves), the plain bits,
+// then one stream of codes for every 4 columns. raw: plain bits, in units of 16 bytes. size: bytes of the first streams.
+struct Coded{uint16_t raw,size[7];};
+static_assert(sizeof(Coded)==16);
+constexpr int CODE=11,SHAPES=4,GROUPS=4095; // longest code, number of codes, most groups in a panel
+struct Codes{uint32_t table[SHAPES<<CODE];uint64_t unit[16];uint16_t tag[16];uint8_t shift[16],low[16];};
+struct Tree{ // narrow: group numbers of the plain storage have 1 byte. top: offset of 8-bit blocks
+    const uint8_t* base=nullptr;const Panel* dir=nullptr;const int64_t* at=nullptr;const Codes* codes=nullptr;int k=0,panels=0,top=0;bool compact=false,narrow=false;
 };
-// Packed panel -> 32 dot products per row. x: codes-128, xs: their sums over groups of four.
-void tree_dot1(const Tree&,int panel,const int8_t* x,const int32_t* xs,int32_t* acc);
-void tree_dot2(const Tree&,int panel,const int8_t* x,const int8_t* y,const int32_t* xs,const int32_t* ys,int32_t* acc);
-void tree_unfold(const Tree&,int panel,int8_t* out);                                     // first digits, [k/4][32][4]
-void tree_second(const Tree&,int panel,const int16_t* slot,int slots,int8_t* out);       // second digits, [slots][32][4]
+// Packed panel -> 32 dot products per row, 1 to 3 rows. x: signed codes, xs: their sums over groups of four.
+// Coded storage also returns the sum of every column; plain storage has these sums in the file.
+void tree_dot(const Tree&,int panel,int rows,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* sum);
+void tree_unfold(const Tree&,int panel,int8_t* out,int32_t* sum);                  // first digits, [k/4][32][4], and the sums of all columns
+void tree_second(const Tree&,int panel,const int16_t* slot,int slots,int8_t* out); // second digits, [slots][32][4]
 void tree_row(const Tree&,int panel,int column,int16_t* out);
+bool tree_table(const uint8_t* lengths,uint32_t* table);                           // code lengths [SHAPES][256]; false: not prefix codes
+bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes&);
+bool tree_check(const Tree&,int panel,int64_t bytes,uint8_t* second);              // everything stays inside the file; marks groups with second digits
 struct Isa{
     const char* name;int bias;                             // constant already subtracted from the codes: 0 or 128
     void (*pack)(const uint8_t* x,int rows,size_t k,uint8_t* xp);
@@ -32,9 +50,9 @@ struct Isa{
     // p: [16][stride]. v: [n][64]. y: [16][64]. tmp: 16*(n+16) floats.
     void (*pv)(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,size_t chunk);
 };
-struct Columns{const int32_t* sum;const float *scale,*bias;}; // of one panel. scale null: use the two row scales
+struct Columns{const int32_t* sum;const float16_t *scale,*bias;float unit,base;}; // of one panel. scale null: use the two row scales
 // out = (or +=) float(acc + sum*shift[r]) * scale[r], high[r] for the upper 16 columns; with column scales c and biases b:
-// b + float(..) * (scale[r]*c).
+// base*b + float(..) * (scale[r]*unit*c).
 void neon_floats(const int32_t* acc,int rows,Columns,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add);
 const Isa* scalar_isa();
 const Isa* neon_isa();

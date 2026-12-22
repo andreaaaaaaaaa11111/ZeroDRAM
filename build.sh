@@ -9,7 +9,7 @@ obj=$(mktemp -d); trap 'rm -rf "$obj"' EXIT; mkdir -p "$out"
 flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC -march=armv8.2-a+dotprod "$@")
 sme=(); [[ $(uname) = Darwin ]] && sme=(-march=armv8.6-a+sme2) # elsewhere this file compiles to an empty tier
 pids=()
-for f in engine head neon round; do "${CXX:-c++}" "${flags[@]}" -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in engine head neon round pack; do "${CXX:-c++}" "${flags[@]}" -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
 "${CXX:-c++}" "${flags[@]}" ${sme[@]+"${sme[@]}"} -c src/sme.cpp -o "$obj/sme.o" & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 if [[ $(uname) = Darwin ]]; then kind=-dynamiclib; ext=dylib; else kind=-shared; ext=so; fi

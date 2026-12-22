@@ -54,38 +54,41 @@ struct Track{
     }
 };
 }
-float zd_model::score(const int16_t* row,const float* x,int place)const{return compact? ::score(row,x,int(h.dim),1.f,0,table.scale[place]): ::score(row,x,int(h.dim),h.scale,128-h.zero,1.f);}
+float zd_model::score(const int16_t* row,const float* x,int spot)const{return compact? ::score(row,x,int(h.dim),1.f,0,float(table.scale[spot])*table.unit): ::score(row,x,int(h.dim),h.scale,128-h.zero,1.f);}
 extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids,float* scores){
     try{
         const auto& h=m->h;const int D=int(h.dim),V=int(h.vocab),top=m->table.t.top;need(x&&ids&&scores&&rows>0&&rows<=256&&k>0&&k<=1024&&k<=V,"invalid selection");need(strict_environment(),"unexpected floating point mode");
-        Lease z(m);const float* near=m->at<float>(h.tnorm);const Matrix& w=m->table;const uint32_t* order=m->at<uint32_t>(h.order);const int T=z->pool.size(),X=w.extra();
+        Lease z(m);const Matrix& w=m->table;const int T=z->pool.size(),X=w.extra();
         for(int at=0;at<rows;at+=R/2){
             const int c=std::min(R/2,rows-at);std::vector<Query> q(static_cast<size_t>(c));Arena& a0=z->arena[0];int8_t* s=reinterpret_cast<int8_t*>(a0.codes);
             for(int r=0;r<c;r++){q[size_t(r)]=split(x+size_t(at+r)*D,D,m->compact?1.f:h.scale,s+size_t(r)*D,s+size_t(c+r)*D);}
             // One digit leaves up to thousands of candidates when a few coordinates are large. Two leave one or two, and
             // the second one shares the decoding of the table with the first.
-            const int n=2*c,parts=c<2?std::min(T,2):T;const bool tree=c==1&&!(m->flags&ZD_SCALAR);
+            const int n=2*c,parts=c<2&&!m->codes?std::min(T,2):c<2?std::max(T,std::min(4*T,w.t.panels)):T;const bool tree=c==1&&!(m->flags&ZD_SCALAR);
             if(tree)for(int r=0;r<n;r++)for(int i=0;i<D;i+=16)vst1q_s32(a0.xs+r*(D/4)+i/4,vpaddlq_s16(vpaddlq_s8(vld1q_s8(s+size_t(r)*D+i))));
             else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);
                 if(X){for(int r=0;r<n;r++)for(int i=0;i<X;i+=4)std::memcpy(a0.codes2+r*X+i,a0.codes+r*D+4*w.wide[size_t(i/4)],4);m->isa->pack(a0.codes2,n,size_t(X),a0.packed2);}}
             std::vector<Track> t(size_t(parts*c),Track(size_t(k)));
             z->pool.run(parts,[&](int part,int id){
-                Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];
+                Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];alignas(64) int32_t sums[4*R];
                 // The array multiplies codes+128 with entries that carry the offset top. shift and factor remove both.
                 const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int e=w.t.panels*(part+1)/parts;
                 for(int p=w.t.panels*part/parts,u;p<e;p+=u){
                     u=tree?1:std::min(4,e-p);
-                    if(tree)tree_dot2(w.t,p,s,s+D,a0.xs,a0.xs+D/4,a.acc);
+                    if(tree){const int8_t* x2[]={s,s+D};const int32_t* xs[]={a0.xs,a0.xs+D/4};tree_dot(w.t,p,2,x2,xs,a.acc,w.sum?nullptr:sums);}
                     else{
-                        for(int j=0;j<u;j++)tree_unfold(w.t,p+j,a.fold+size_t(j)*R*size_t(D));
+                        for(int j=0;j<u;j++)tree_unfold(w.t,p+j,a.fold+size_t(j)*R*size_t(D),w.sum?nullptr:sums+j*R);
                         m->isa->tiles(a0.packed,n,size_t(D),a.fold,size_t(u),a.acc);
                         for(int j=0;X&&j<u;j++)if(w.rank[size_t(p+j)]>=0){
                             int8_t* f=a.fold+size_t(4)*R*size_t(D);int32_t *o=a.acc+j*R*R,*b=a.acc+4*R*R;tree_second(w.t,p+j,w.slot.data(),X/4,f);
                             m->isa->tiles(a0.packed2,n,size_t(X),f,1,b);for(int i=0;i<n*R;i+=4)vst1q_s32(o+i,vmlaq_n_s32(vld1q_s32(o+i),vld1q_s32(b+i),128));}
                     }
-                    for(int j=0;j<u;j++)for(int r=0;r<c;r++){
+                    for(int j=0;j<u;j++){
+                        const int64_t v=(p+j)*R;alignas(16) float fine[R],scale[R];const float* near=fine;
+                        if(m->compact)for(int i=0;i<R;i+=4){vst1q_f32(fine+i,load(m->at<float16_t>(h.tnorm)+v+i));vst1q_f32(scale+i,vmulq_n_f32(load(w.scale+v+i),w.unit));}else near=m->at<float>(h.tnorm)+v;
+                        for(int r=0;r<c;r++){
                         const Query& y=q[size_t(r)];const int32_t shift[]={factor*off*D-off*y.sum[0],factor*off*D-off*y.sum[1]},*d=a.acc+j*R*R;
-                        mine[r].panel(d+r*R,d+(c+r)*R,shift,w.sum+(p+j)*R,factor,near+(p+j)*R,w.scale?w.scale+(p+j)*R:nullptr,uint32_t((p+j)*R),y);}
+                        mine[r].panel(d+r*R,d+(c+r)*R,shift,w.sum?w.sum+v:sums+j*R,factor,near,m->compact?scale:nullptr,uint32_t(v),y);}}
                 }});
             alignas(16) int16_t row[8192];int64_t exact=0;
             for(int r=0;r<c;r++){
@@ -94,7 +97,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
                 uint32_t* id=ids+size_t(at+r)*k;float* best=scores+size_t(at+r)*k;int got=0;const float* v=x+size_t(at+r)*D;
                 for(const auto& o:all.v){
                     const double u=double(o.upper)*q[size_t(r)].unit;if(got==k&&u+std::fabs(u)*0x1p-50<double(best[k-1]))break;
-                    tree_row(w.t,int(o.id/R),int(o.id%R),row);const float f=m->score(row,v,int(o.id));exact++;const uint32_t token=order?order[o.id]:o.id;
+                    tree_row(w.t,int(o.id/R),int(o.id%R),row);const float f=m->score(row,v,int(o.id));exact++;const uint32_t token=m->compact?m->order[o.id]:o.id;
                     int i=got<k?got++:f>best[k-1]||(f==best[k-1]&&token<id[k-1])?k-1:-1;if(i<0)continue;
                     for(;i&&(f>best[i-1]||(f==best[i-1]&&token<id[i-1]));i--){best[i]=best[i-1];id[i]=id[i-1];}
                     best[i]=f;id[i]=token;
@@ -106,7 +109,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
     }catch(const std::exception& e){zd::report(e.what());return 1;}
 }
 extern "C" int zd_scores(zd_model* m,const float* x,float* out){
-    alignas(16) int16_t row[8192];const uint32_t* order=m->at<uint32_t>(m->h.order);
-    for(int t=0;t<m->h.vocab;t++){tree_row(m->table.t,t/R,t%R,row);out[order?order[t]:uint32_t(t)]=m->score(row,x,t);}
+    alignas(16) int16_t row[8192];
+    for(int t=0;t<m->h.vocab;t++){tree_row(m->table.t,t/R,t%R,row);out[m->compact?m->order[t]:uint32_t(t)]=m->score(row,x,t);}
     return 0;
 }

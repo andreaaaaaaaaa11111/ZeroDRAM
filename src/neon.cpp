@@ -1,102 +1,118 @@
 // NEON tier (Armv8.2 dot product) and the scalar integer reference.
 #include "kernels.hpp"
+#include "lanes.hpp"
 #include <algorithm>
-#include <arm_neon.h>
 #include <cmath>
 #include <cstring>
+#include <vector>
 namespace zd {
 namespace {
-// A b-bit block is b vectors: vector i keeps lane i in its low bits, the spare high bits hold the other lanes.
-// Integer addition commutes, so visiting the blocks by width instead of by position is exact. Lanes hold unsigned
-// values; the constant between them and the weights leaves through one product per width.
-template<int B> inline void unpack(const uint8_t* p,uint8x16_t* o){
-    uint8x16_t v[B];for(int i=0;i<B;i++)v[i]=vld1q_u8(p+16*i);
-    const uint8x16_t m=vdupq_n_u8(uint8_t((1<<B)-1));
-    if constexpr(B==8){for(int i=0;i<8;i++)o[i]=v[i];}
-    else if constexpr(B==1){
-        o[0]=vandq_u8(v[0],m);o[1]=vandq_u8(vshrq_n_u8(v[0],1),m);o[2]=vandq_u8(vshrq_n_u8(v[0],2),m);o[3]=vandq_u8(vshrq_n_u8(v[0],3),m);
-        o[4]=vandq_u8(vshrq_n_u8(v[0],4),m);o[5]=vandq_u8(vshrq_n_u8(v[0],5),m);o[6]=vandq_u8(vshrq_n_u8(v[0],6),m);o[7]=vshrq_n_u8(v[0],7);
-    }else{ // The spare lanes are split most significant part first. Each SRI inserts the next part, one final shift aligns.
-        for(int i=0;i<B;i++)o[i]=vandq_u8(v[i],m);
-        if constexpr(B==7)o[7]=vshrq_n_u8(vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(v[0],v[1],1),v[2],2),v[3],3),v[4],4),v[5],5),v[6],6),1);
-        else if constexpr(B==6)for(int k=0;k<2;k++)o[6+k]=vshrq_n_u8(vsriq_n_u8(vsriq_n_u8(v[3*k],v[3*k+1],2),v[3*k+2],4),2);
-        else if constexpr(B==5){
-            o[5]=vshrq_n_u8(vsriq_n_u8(v[0],v[1],3),3);o[6]=vshrq_n_u8(vsriq_n_u8(v[2],v[3],3),3);
-            o[7]=vshrq_n_u8(vsriq_n_u8(vsriq_n_u8(v[4],vshlq_n_u8(v[1],2),3),vshlq_n_u8(v[3],2),4),3);
-        }else if constexpr(B==4){for(int i=0;i<4;i++)o[4+i]=vshrq_n_u8(v[i],4);}
-        else if constexpr(B==3){
-            for(int i=0;i<3;i++)o[3+i]=vandq_u8(vshrq_n_u8(v[i],3),m);
-            o[6]=vshrq_n_u8(vsriq_n_u8(v[0],v[2],2),5);o[7]=vshrq_n_u8(vsriq_n_u8(v[1],vshlq_n_u8(v[2],1),2),5);
-        }else for(int i=0;i<2;i++){o[2+i]=vandq_u8(vshrq_n_u8(v[i],2),m);o[4+i]=vandq_u8(vshrq_n_u8(v[i],4),m);o[6+i]=vshrq_n_u8(v[i],6);}
-    }
-}
-template<int B> inline void pack(const uint8x16_t* o,uint8_t* p){ // the inverse
-    uint8x16_t v[B];for(int i=0;i<B;i++)v[i]=o[i];
-#define OR(i,...) v[i]=vorrq_u8(v[i],__VA_ARGS__);
-    if constexpr(B==7){
-        OR(0,vshlq_n_u8(vshrq_n_u8(o[7],6),7)) OR(1,vshlq_n_u8(vshrq_n_u8(o[7],5),7)) OR(2,vshlq_n_u8(vshrq_n_u8(o[7],4),7)) OR(3,vshlq_n_u8(vshrq_n_u8(o[7],3),7))
-        OR(4,vshlq_n_u8(vshrq_n_u8(o[7],2),7)) OR(5,vshlq_n_u8(vshrq_n_u8(o[7],1),7)) OR(6,vshlq_n_u8(o[7],7))
-    }else if constexpr(B==6)for(int k=0;k<2;k++){OR(3*k,vshlq_n_u8(vshrq_n_u8(o[6+k],4),6)) OR(3*k+1,vshlq_n_u8(vshrq_n_u8(o[6+k],2),6)) OR(3*k+2,vshlq_n_u8(o[6+k],6))}
-    else if constexpr(B==5){
-        for(int k=0;k<2;k++){OR(2*k,vshlq_n_u8(vshrq_n_u8(o[5+k],2),5)) OR(2*k+1,vshlq_n_u8(o[5+k],6))}
-        const uint8x16_t bit=vdupq_n_u8(32);OR(4,vshlq_n_u8(vshrq_n_u8(o[7],2),5)) OR(1,vandq_u8(vshlq_n_u8(o[7],4),bit)) OR(3,vandq_u8(vshlq_n_u8(o[7],5),bit))
-    }else if constexpr(B==4){for(int i=0;i<4;i++)OR(i,vshlq_n_u8(o[4+i],4))}
-    else if constexpr(B==3){
-        for(int i=0;i<3;i++)OR(i,vshlq_n_u8(o[3+i],3))
-        OR(0,vshlq_n_u8(vshrq_n_u8(o[6],1),6)) OR(1,vshlq_n_u8(vshrq_n_u8(o[7],1),6)) OR(2,vshlq_n_u8(o[6],7)) OR(2,vandq_u8(vshlq_n_u8(o[7],6),vdupq_n_u8(64)))
-    }else if constexpr(B==2){for(int i=0;i<2;i++){OR(i,vshlq_n_u8(o[2+i],2)) OR(i,vshlq_n_u8(o[4+i],4)) OR(i,vshlq_n_u8(o[6+i],6))}}
-    else if constexpr(B==1){OR(0,vshlq_n_u8(o[1],1)) OR(0,vshlq_n_u8(o[2],2)) OR(0,vshlq_n_u8(o[3],3)) OR(0,vshlq_n_u8(o[4],4)) OR(0,vshlq_n_u8(o[5],5)) OR(0,vshlq_n_u8(o[6],6)) OR(0,vshlq_n_u8(o[7],7))}
-#undef OR
-    for(int i=0;i<B;i++)vst1q_u8(p+16*i,v[i]);
-}
-template<class Fn> inline void width(int b,Fn&& f){ // f<b>()
-    switch(b){case 1:f.template operator()<1>();break;case 2:f.template operator()<2>();break;case 3:f.template operator()<3>();break;case 4:f.template operator()<4>();break;
-        case 5:f.template operator()<5>();break;case 6:f.template operator()<6>();break;case 7:f.template operator()<7>();break;default:f.template operator()<8>();}
-}
-inline int offset(const Tree& t,int b){return t.odd?(1<<b)-1:b==8?t.top:1<<(b-1);}
-template<int B,int N,class I> inline const uint8_t* klass(const Tree& t,const uint8_t* p,const I*& ix,int n,const int8_t* const* x,const int32_t* const* xs,int32x4_t (*a)[8],int64_t* fix){
-    int64_t s[N]={};
-    for(int b=0;b<n;b++,p+=16*B){
-        const size_t g=*ix++;uint8x16_t o[8];unpack<B>(p,o);
-        for(int r=0;r<N;r++){
-            const int8x16_t q=vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(x[r]+4*g)));
+inline int offset(const Tree& t,int b){return b==8?t.top:1<<(b-1);} // 8-bit lanes are signed already
+struct Run{int digit,n;const uint16_t* group;const uint8_t *data,*classes;}; // blocks of one width. The low 12 bits of group count
+// B: width. C: coded, the class byte has the two top magnitude bits in bits 6 and 7. T: trellis.
+template<int B,bool C,bool T> inline __attribute__((always_inline)) void lanes(const Run& r,int i,uint8x16_t* o){
+    constexpr int L=B-(C?2:0)-(T?1:0),E=L+T;unpack<L>(r.data+16*L*i,o);
+    if constexpr(T){
+        const uint8x16_t f[12]={vextq_u8(o[7],o[7],12),o[0],o[1],o[2],o[3],o[4],o[5],o[6],o[7],vextq_u8(o[0],o[0],4),vextq_u8(o[1],o[1],4),vextq_u8(o[2],o[2],4)},one=vdupq_n_u8(1);
 #pragma clang loop unroll(full)
-            for(int j=0;j<8;j++)a[r][j]=vdotq_s32(a[r][j],vreinterpretq_s8_u8(o[j]),q);
-            s[r]+=xs[r][g];
+        for(int j=0;j<8;j++){
+#if defined(__ARM_FEATURE_SHA3)
+            const uint8x16_t p=veor3q_u8(f[j],f[j+3],f[j+4]);
+#else
+            const uint8x16_t p=veorq_u8(veorq_u8(f[j],f[j+3]),f[j+4]);
+#endif
+            o[j]=vsliq_n_u8(f[j+1],vbslq_u8(one,p,f[j+1]),1);} // bits: the rest, p, bit 0
+    }
+    if constexpr(C){ // [sign | low bits] plus 3 above the low bits is 011.. or 100.., the class flips the zeros and ones between
+        const uint8x16_t m=vdupq_n_u8(uint8_t(3<<(E-1)));
+#pragma clang loop unroll(full)
+        for(int j=0;j<8;j++){
+            const uint8x16_t c=vshrq_n_u8(vld1q_u8(r.classes+128*i+16*j),7-E);
+#if defined(__ARM_FEATURE_SHA3)
+            o[j]=vbcaxq_u8(vaddq_u8(o[j],m),c,vmvnq_u8(m));
+#else
+            o[j]=veorq_u8(vaddq_u8(o[j],m),vandq_u8(c,m));
+#endif
         }
     }
-    for(int r=0;r<N;r++)fix[r]+=s[r]*offset(t,B);
-    return p;
+    if constexpr(B==8&&(C||T))for(int j=0;j<8;j++)o[j]=veorq_u8(o[j],vdupq_n_u8(128));
 }
-template<int N,class I> inline const uint8_t* digit(const Tree& t,const uint8_t* p,const I*& ix,const uint16_t* n,const int8_t* const* x,const int32_t* const* xs,int32x4_t (*a)[8],int64_t* fix){
-    p=klass<1,N>(t,p,ix,n[0],x,xs,a,fix);p=klass<2,N>(t,p,ix,n[1],x,xs,a,fix);p=klass<3,N>(t,p,ix,n[2],x,xs,a,fix);p=klass<4,N>(t,p,ix,n[3],x,xs,a,fix);
-    p=klass<5,N>(t,p,ix,n[4],x,xs,a,fix);p=klass<6,N>(t,p,ix,n[5],x,xs,a,fix);p=klass<7,N>(t,p,ix,n[6],x,xs,a,fix);return klass<8,N>(t,p,ix,n[7],x,xs,a,fix);
-}
-inline int blocks(const Panel& q,int d){int n=0;for(int v:q.count[d])n+=v;return n;}
-template<class I> inline const uint8_t* body(const Tree& t,const Panel& q){return t.base+((size_t(q.at)+size_t(blocks(q,0)+blocks(q,1))*sizeof(I)+15)&~size_t(15));}
-template<int N,class I> void dot(const Tree& t,const Panel& q,const int8_t* const* x,const int32_t* const* xs,int32_t* acc){
-    int32x4_t a[N][8]={};int64_t fix[N]={};const I* ix=reinterpret_cast<const I*>(t.base+q.at);
-    const uint8_t* p=digit<N>(t,body<I>(t,q),ix,q.count[0],x,xs,a,fix);
-    if(blocks(q,1)){
-        int32x4_t h[N][8]={};int64_t g[N]={};digit<N>(t,p,ix,q.count[1],x,xs,h,g);
-        for(int r=0;r<N;r++){fix[r]+=128*g[r];for(int j=0;j<8;j++)a[r][j]=vaddq_s32(a[r][j],vshlq_n_s32(h[r][j],7));}
+// Bit streams, least significant bit first. x holds the unread bits of a stream below a mark in the top bit, so the
+// number of used bits is the number of leading zeros. One refill serves four codes: 7+4*11 < 63.
+struct Reader{
+    static constexpr uint64_t TOP=1ull<<63;const uint8_t* p[8];uint64_t x[8];
+    Reader(const uint8_t* data,const uint16_t* size){for(int j=0;j<8;j++){p[j]=data;x[j]=TOP;if(j<7)data+=size[j];}}
+    static inline __attribute__((always_inline)) void four(uint64_t& v,const uint8_t*& q,const uint32_t* t,uint8_t* o){
+        const uint64_t used=uint64_t(__builtin_clzll(v));q+=used>>3;uint64_t w;std::memcpy(&w,q,8);v=(w|TOP)>>(used&7);
+#pragma clang loop unroll(full)
+        for(int i=0;i<4;i++){const uint32_t e=t[v&((1u<<CODE)-1)];v>>=(e&63);std::memcpy(o+4*i,&e,4);}
     }
-    for(int r=0;r<N;r++)for(int j=0;j<8;j++)vst1q_s32(acc+R*r+4*j,vsubq_s32(t.odd?vaddq_s32(a[r][j],a[r][j]):a[r][j],vdupq_n_s32(int32_t(fix[r]))));
-}
-template<int N> void dot(const Tree& t,int p,const int8_t* const* x,const int32_t* const* xs,int32_t* acc){
-    if(t.narrow)dot<N,uint8_t>(t,t.dir[p],x,xs,acc);else dot<N,uint16_t>(t,t.dir[p],x,xs,acc);}
-template<class I,class Fn> void walk(const Tree& t,const Panel& q,Fn&& f){ // f(digit, group, lanes, width)
-    const I* ix=reinterpret_cast<const I*>(t.base+q.at);const uint8_t* p=body<I>(t,q);uint8x16_t o[8];
-    for(int d=0;d<2;d++){
-#define WIDTH(B) for(int b=0;b<q.count[d][B-1];b++,p+=16*B){unpack<B>(p,o);f(d,int(*ix++),o,B);}
-        WIDTH(1) WIDTH(2) WIDTH(3) WIDTH(4) WIDTH(5) WIDTH(6) WIDTH(7) WIDTH(8)
-#undef WIDTH
+    void next(const uint32_t* code,const uint16_t* block,int n,uint8_t* o){ // class bytes of n blocks, 128 each
+        const uint8_t *p0=p[0],*p1=p[1],*p2=p[2],*p3=p[3],*p4=p[4],*p5=p[5],*p6=p[6],*p7=p[7];uint64_t x0=x[0],x1=x[1],x2=x[2],x3=x[3],x4=x[4],x5=x[5],x6=x[6],x7=x[7];
+        for(int i=0;i<n;i++,o+=128){const uint32_t* t=code+(size_t(block[i]>>12&3)<<CODE);
+            four(x0,p0,t,o);four(x1,p1,t,o+16);four(x2,p2,t,o+32);four(x3,p3,t,o+48);four(x4,p4,t,o+64);four(x5,p5,t,o+80);four(x6,p6,t,o+96);four(x7,p7,t,o+112);}
+        p[0]=p0;p[1]=p1;p[2]=p2;p[3]=p3;p[4]=p4;p[5]=p5;p[6]=p6;p[7]=p7;x[0]=x0;x[1]=x1;x[2]=x2;x[3]=x3;x[4]=x4;x[5]=x5;x[6]=x6;x[7]=x7;
+    }
+    const uint8_t* end(int j)const{return p[j]+(__builtin_clzll(x[j])+7)/8;} // first byte that is not used
+};
+struct Order{ // blocks of a coded panel sorted by width: group | tag. n: five counters of 12 bits, the last one for blocks with two digits
+    uint64_t n=0;uint16_t list[GROUPS+1];const uint8_t *data,*stream;const uint16_t* size;
+    Order(const Tree& t,int panel){
+        const Codes& c=*t.codes;const uint8_t* h=t.base+t.at[panel];const Coded& q=*reinterpret_cast<const Coded*>(h);const int groups=t.k/4;alignas(16) uint8_t v[GROUPS+33];h+=sizeof(Coded);
+        for(int g=0;g<groups;g+=32,h+=16){const uint8x16_t x=vld1q_u8(h);vst1q_u8(v+g,vandq_u8(x,vdupq_n_u8(15)));vst1q_u8(v+g+16,vshrq_n_u8(x,4));}
+        for(int g=0;g<groups;g++)n+=c.unit[v[g]];
+        uint64_t at=(n*0x1001001001ull)<<12; // running sums of the counters
+        for(int g=0;g<groups;g++){const int k=v[g];list[k?(at>>c.shift[k])&4095:GROUPS]=uint16_t(g|c.tag[k]);at+=c.unit[k];}
+        data=h;stream=data+size_t(q.raw)*16;size=q.size;
+    }
+    int count(int width)const{return int(n>>(12*width))&4095;}
+};
+template<class Fn> inline void visit(const Tree& t,int p,Fn&& f){ // f.operator()<width,coded,trellis>(run) for all blocks of a panel
+    if(!t.codes){
+        const Panel& q=t.dir[p];int n=0;for(auto& d:q.count)for(int v:d)n+=v;const uint8_t *ix=t.base+q.at,*o=t.base+((size_t(q.at)+size_t(n)*(t.narrow?1:2)+15)&~size_t(15));
+        auto run=[&]<int B,bool T>(int d){
+            for(int left=q.count[d][B-1];left>0;){ // group numbers of one byte are widened
+                alignas(16) uint16_t w[256];const int m=t.narrow?std::min(left,256):left;if(t.narrow)for(int i=0;i<m;i++)w[i]=ix[i];
+                f.template operator()<B,false,T>(Run{d,m,t.narrow?w:reinterpret_cast<const uint16_t*>(ix),o,nullptr});ix+=m*(t.narrow?1:2);o+=16*(B-T)*m;left-=m;}};
+        auto all=[&]<bool T>(int d){if constexpr(!T)run.template operator()<1,T>(d);run.template operator()<2,T>(d);run.template operator()<3,T>(d);run.template operator()<4,T>(d);
+            run.template operator()<5,T>(d);run.template operator()<6,T>(d);run.template operator()<7,T>(d);run.template operator()<8,T>(d);};
+        if(t.compact){all.template operator()<true>(0);all.template operator()<false>(1);}else all.template operator()<false>(0);
+        return;
+    }
+    const Order o(t,p);Reader r(o.stream,o.size);const uint8_t* data=o.data;const uint16_t* g=o.list;alignas(64) uint8_t classes[64*128]; // half a first level cache
+    auto run=[&]<int L,bool T>(){for(int left=o.count(L-2);left>0;){const int m=std::min(left,64);r.next(t.codes->table,g,m,classes);f.template operator()<L+2+T,true,T>(Run{0,m,g,data,classes});g+=m;data+=16*L*m;left-=m;}};
+    if(!t.compact){run.template operator()<2,false>();run.template operator()<3,false>();run.template operator()<4,false>();run.template operator()<5,false>();run.template operator()<6,false>();return;}
+    run.template operator()<2,true>();run.template operator()<3,true>();run.template operator()<4,true>();run.template operator()<5,true>();
+    for(int left=o.count(4);left>0;){
+        const int m=std::min(left,64);r.next(t.codes->table,g,m,classes);
+        for(int i=0;i<m;i++,g++){
+            f.template operator()<7,false,true>(Run{0,1,g,data,nullptr});data+=96;const Run h{1,1,g,data,classes+128*i};
+            switch(*g>>14){case 0:f.template operator()<3,true,false>(h);data+=16;break;case 1:f.template operator()<4,true,false>(h);data+=32;break;case 2:f.template operator()<5,true,false>(h);data+=48;break;default:f.template operator()<6,true,false>(h);data+=64;}}
+        left-=m;
     }
 }
-template<class Fn> void walk(const Tree& t,int p,Fn&& f){if(t.narrow)walk<uint8_t>(t,t.dir[p],f);else walk<uint16_t>(t,t.dir[p],f);}
-// Lanes to weights. 8-bit blocks of the token table carry the offset top, so every output has it.
-inline int8x16_t value(const Tree& t,uint8x16_t v,int b){
-    return vreinterpretq_s8_u8(t.odd?vsubq_u8(vaddq_u8(v,v),vdupq_n_u8(uint8_t((1<<b)-1))):vaddq_u8(v,vdupq_n_u8(uint8_t(b==8?0:t.top-(1<<(b-1))))));}
+template<int N,bool S> void dot(const Tree& t,int p,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* total){ // S: sums of the columns
+    constexpr int M=N+S;int32x4_t sum[2][M][8]={};int64_t fix[M]={};bool two=false;const int8x16_t ones=vdupq_n_s8(1);
+    visit(t,p,[&]<int B,bool C,bool T>(const Run& q){
+        int32x4_t a[M][8];int64_t s[M]={};std::memcpy(a,sum[q.digit],sizeof a);
+        for(int b=0;b<q.n;b++){
+            const size_t g=q.group[b]&4095;uint8x16_t o[8];lanes<B,C,T>(q,b,o);
+#pragma clang loop unroll(full)
+            for(int r=0;r<M;r++){
+                const int8x16_t v=r<N?vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(x[r]+4*g))):ones;
+#pragma clang loop unroll(full)
+                for(int j=0;j<8;j++)a[r][j]=vdotq_s32(a[r][j],vreinterpretq_s8_u8(o[j]),v);
+                s[r]+=r<N?xs[r][g]:4;
+            }
+        }
+        std::memcpy(sum[q.digit],a,sizeof a);two|=q.digit;for(int r=0;r<M;r++)fix[r]+=s[r]*offset(t,B)*(q.digit?128:1);});
+    for(int r=0;r<M;r++)for(int j=0;j<8;j++){
+        const int32x4_t v=two?vaddq_s32(sum[0][r][j],vshlq_n_s32(sum[1][r][j],7)):sum[0][r][j];vst1q_s32((r<N?acc+R*r:total)+4*j,vsubq_s32(v,vdupq_n_s32(int32_t(fix[r]))));}
+}
+template<class Fn> void walk(const Tree& t,int p,Fn&& f){ // f(digit, group, lanes, width) for every block
+    visit(t,p,[&]<int B,bool C,bool T>(const Run& q){for(int b=0;b<q.n;b++){uint8x16_t o[8];lanes<B,C,T>(q,b,o);f(q.digit,int(q.group[b]&4095),o,B);}});}
+// Lanes to weights. 8-bit blocks of the token table of exact files carry the offset top, so every output has it.
+inline int8x16_t value(const Tree& t,uint8x16_t v,int b){return vreinterpretq_s8_u8(vaddq_u8(v,vdupq_n_u8(uint8_t(b==8?0:t.top-(1<<(b-1))))));}
 void copy(const uint8_t* x,int rows,size_t k,uint8_t* xp){std::memcpy(xp,x,rows*k);}
 // SDOT needs signed operands. x-128 is x with its top bit flipped. The caller adds 128*sum(w) back.
 template<bool Signed> void tiles(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
@@ -188,12 +204,13 @@ void cache_write(const Stream& s,uint8_t* record,int first,int count,const int8_
             pack<B>(v,p);});
     }
 }
-void tree_dot1(const Tree& t,int p,const int8_t* x,const int32_t* xs,int32_t* acc){dot<1>(t,p,&x,&xs,acc);}
-void tree_dot2(const Tree& t,int p,const int8_t* x,const int8_t* y,const int32_t* xs,const int32_t* ys,int32_t* acc){
-    const int8_t* v[]={x,y};const int32_t* s[]={xs,ys};dot<2>(t,p,v,s,acc);}
-void tree_unfold(const Tree& t,int p,int8_t* out){
-    if(blocks(t.dir[p],0)<t.k/4)std::memset(out,0,size_t(t.k)*R); // blocks of zeros are not stored
-    walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){if(!d)for(int j=0;j<8;j++)vst1q_s8(out+g*128+16*j,value(t,o[j],b));});
+void tree_dot(const Tree& t,int p,int rows,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* sum){
+    if(sum)(rows==1?dot<1,true>:rows==2?dot<2,true>:dot<3,true>)(t,p,x,xs,acc,sum);else (rows==1?dot<1,false>:rows==2?dot<2,false>:dot<3,false>)(t,p,x,xs,acc,sum);}
+void tree_unfold(const Tree& t,int p,int8_t* out,int32_t* sum){
+    if(t.compact)std::memset(out,0,size_t(t.k)*R); // blocks of zeros are not stored
+    int32x4_t s[2][8]={};const int8x16_t one=vdupq_n_s8(1);
+    walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){for(int j=0;j<8;j++){const int8x16_t v=value(t,o[j],b);if(!d)vst1q_s8(out+g*128+16*j,v);if(sum)s[d][j]=vdotq_s32(s[d][j],v,one);}});
+    if(sum)for(int j=0;j<8;j++)vst1q_s32(sum+4*j,vaddq_s32(s[0][j],vshlq_n_s32(s[1][j],7)));
 }
 void tree_second(const Tree& t,int p,const int16_t* slot,int slots,int8_t* out){
     std::memset(out,0,size_t(slots)*128);
@@ -204,14 +221,52 @@ void tree_row(const Tree& t,int p,int column,int16_t* out){
     walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){int8_t v[16];vst1q_s8(v,value(t,o[column/4],b));for(int j=0;j<4;j++)out[4*g+j]=int16_t(out[4*g+j]+v[4*(column&3)+j]*(d?128:1));});
 }
 void neon_floats(const int32_t* acc,int rows,Columns c,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add){
-    int32x4_t t[8];for(int g=0;g<8;g++)t[g]=vld1q_s32(c.sum+4*g);
+    int32x4_t t[8];float32x4_t w[8],b[8];for(int g=0;g<8;g++)t[g]=vld1q_s32(c.sum+4*g);if(c.scale)for(int g=0;g<8;g++){w[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.scale+4*g)),c.unit);b[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.bias+4*g)),c.base);}
     for(int r=0;r<rows;r++,acc+=R,out+=stride){
         const int32x4_t z=vdupq_n_s32(shift[r]);const float32x4_t s[2]={vdupq_n_f32(scale[r]),vdupq_n_f32(high[r])};
 #pragma clang loop unroll(full)
         for(int g=0;g<8;g++){
-            const float32x4_t n=vcvtq_f32_s32(vmlaq_s32(vld1q_s32(acc+4*g),t[g],z)),v=c.scale?vfmaq_f32(vld1q_f32(c.bias+4*g),n,vmulq_f32(s[0],vld1q_f32(c.scale+4*g))):vmulq_f32(n,s[g/4]);
+            const float32x4_t n=vcvtq_f32_s32(vmlaq_s32(vld1q_s32(acc+4*g),t[g],z)),v=c.scale?vfmaq_f32(b[g],n,vmulq_f32(s[0],w[g])):vmulq_f32(n,s[g/4]);
             vst1q_f32(out+4*g,add?vaddq_f32(vld1q_f32(out+4*g),v):v);}
     }
+}
+bool tree_table(const uint8_t* lengths,uint32_t* table){
+    for(int s=0;s<SHAPES;s++,lengths+=256,table+=1<<CODE){ // canonical codes: ordered by length, then by symbol. Entry: length, class of weight i in the top bits of byte i
+        uint32_t next=0;for(int v=0;v<256;v++)if(!lengths[v]||lengths[v]>CODE)return false;
+        for(int l=1;l<=CODE;l++)for(int v=0;v<256;v++)if(lengths[v]==l){
+            const uint32_t first=next;next+=1u<<(CODE-l);if(next>1u<<CODE)return false;
+            uint32_t c=0,e=uint32_t(l);for(int i=0;i<l;i++)c|=(first>>(CODE-1-i)&1)<<i;for(int i=0;i<4;i++)e|=uint32_t(v>>(2*i)&3)<<(6+8*i);
+            for(;c<1u<<CODE;c+=1u<<l)table[c]=e;}
+        if(next!=1u<<CODE)return false;
+    }
+    return true;
+}
+bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes& c){
+    if(!tree_table(lengths,c.table))return false;
+    c.unit[0]=0;c.tag[0]=0;c.shift[0]=c.low[0]=0;
+    for(int v=1;v<16;v++){const int low=classes[v]&15,shape=classes[v]>>4;const bool wide=compact&&low>6;if(shape>=SHAPES||low<2||(compact?low==6||low>10:low>6))return false;
+        c.low[v]=uint8_t(low);c.shift[v]=uint8_t(12*(wide?4:low-2));c.unit[v]=1ull<<c.shift[v];c.tag[v]=uint16_t(shape<<12|(wide?low-7:0)<<14);}
+    return true;
+}
+bool tree_check(const Tree& t,int p,int64_t bytes,uint8_t* second){
+    const int64_t groups=t.k/4;
+    if(!t.codes){
+        const Panel& q=t.dir[p];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1-(t.compact&&!d));}
+        if(c[0]>groups||c[1]>groups||(t.compact?q.count[0][0]||q.count[1][7]:c[0]!=groups||c[1]))return false;
+        const int64_t head=((c[0]+c[1])*(t.narrow?1:2)+15)/16*16;if(q.at<0||q.at%16||q.at>bytes-head-b)return false;
+        std::vector<uint8_t> seen(static_cast<size_t>(groups));
+        for(int64_t j=0;j<c[0]+c[1];j++){const int64_t g=t.narrow?t.base[q.at+j]:reinterpret_cast<const uint16_t*>(t.base+q.at)[j];const uint8_t bit=j<c[0]?1:2;if(g>=groups||(seen[size_t(g)]&bit))return false;seen[size_t(g)]|=bit;if(bit==2)second[g]=1;}
+        return true;
+    }
+    constexpr int64_t slack=64*6+16;const int64_t at=t.at[p],head=int64_t(sizeof(Coded))+(groups+31)/32*16;if(at<0||at%16||at>bytes-head)return false; // a batch reads less than 6 bytes per block
+    const Order o(t,p);const uint8_t *classes=t.base+at+sizeof(Coded),*limit=t.base+bytes-slack;int64_t raw=0,used=0;
+    for(int64_t g=0;g<(groups+31)/32*32;g++){const int v=classes[g/32*16+g%16]>>(g&16?4:0)&15;if(!v)continue;if(g>=groups)return false;raw+=t.codes->low[v];used++;if(t.compact&&t.codes->low[v]>6)second[g]=1;}
+    if(raw!=(o.stream-o.data)/16||o.data>limit||o.stream-o.data>limit-o.data)return false;
+    int64_t total=0;for(int j=0;j<7;j++)total+=o.size[j];if(total>limit-o.stream)return false;
+    Reader r(o.stream,o.size);const uint8_t* start[9];for(int j=0;j<8;j++)start[j]=r.p[j];start[8]=limit;alignas(64) uint8_t buffer[64*128];
+    for(const uint16_t* g=o.list;used>0;used-=64,g+=64){r.next(t.codes->table,g,int(std::min<int64_t>(used,64)),buffer);for(int j=0;j<8;j++)if(r.end(j)>start[j+1])return false;}
+    for(int j=0;j<7;j++)if(r.end(j)!=start[j+1])return false;
+    return true;
 }
 void neon_qk1(const float* q,const float* keys,size_t panels,float* s){
     size_t n=0;
