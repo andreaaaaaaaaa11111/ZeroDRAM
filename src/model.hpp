@@ -31,15 +31,15 @@ struct Map{ // anonymous pages, touched on demand, or a file
 // File layout. kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. storage 0: plain,
 // 1: coded. Compact files keep numbers per column, dimension and token in half precision (order and place in 16 bits if the
 // vocabulary allows it), and sines and cosines of the positions 0..127 followed by those of 0, 128, 256 and so on.
-struct MatrixFile{int64_t tree,sum,scale,bias;float unit,base;}; // scale and bias of the columns are in these units
+struct MatrixFile{int64_t tree,scale,bias;float unit,base;}; // scale and bias of the columns are in these units
 struct Header{char magic[8];int64_t version,kind,storage,layers,dim,hidden,kv,heads,vocab,positions,bytes;MatrixFile table;int64_t codes,tnorm,order,place,inv,cos,sin,norm,input,layer;float scale,eps;int32_t zero,pad;};
 struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
-static_assert(sizeof(Header)==232&&sizeof(LayerFile)==256);
+static_assert(sizeof(Header)==224&&sizeof(LayerFile)==224);
 struct Matrix{
-    Tree t;const int32_t* sum=nullptr;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1; // sum: null in coded storage
+    Tree t;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1;
     std::vector<uint16_t> wide;std::vector<int16_t> slot;std::vector<int32_t> rank; // input groups and panels that have second digits
     size_t at=0,second=0,sums=0;                                                    // position in an unfolded layer
-    Columns columns(int p,const int32_t* own)const{return {sum?sum+p*R:own,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr,unit,base};}
+    Columns columns(int p,const int32_t* sum)const{return {sum,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr,unit,base};}
     int extra()const{return int(wide.size())*4;}
 };
 // Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
@@ -47,7 +47,7 @@ struct Slot{Stream k,v;size_t at;static constexpr size_t scales=2*R*sizeof(float
 struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*n2;const float16_t *h1,*z1,*h2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down; n for kind 0, h for kind 1
 struct Index{const void* p=nullptr;bool wide=false;uint32_t operator[](int64_t i)const{return wide?static_cast<const uint32_t*>(p)[i]:static_cast<const uint16_t*>(p)[i];}};
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
-    Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t *fold,*open;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
+    Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t *fold,*open,*rest;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
     explicit Arena(const Header&);
 };
 struct Scratch{
@@ -85,21 +85,23 @@ inline void encode(const zd_model& m,Arena& a,const float* in,const Quant* q,int
         for(int r=0;r<c;r++)for(int i=0;i<e;i+=4)std::memcpy(a.codes2+size_t(r)*e+i,a.codes+size_t(r)*k+4*w.wide[size_t(i/4)],4);
         m.isa->pack(a.codes2,c,size_t(e),a.packed2);return;
     }
-    for(int r=0;r<c;r++)for(int i=0;i<k;i+=16){uint8_t* x=a.codes+size_t(r)*k+i;
-        const int8x16_t v=vreinterpretq_s8_u8(veorq_u8(vld1q_u8(x),vdupq_n_u8(128)));vst1q_s8(reinterpret_cast<int8_t*>(x),v);vst1q_s32(a.xs+size_t(r)*(k/4)+i/4,vpaddlq_s16(vpaddlq_s8(v)));}
+    for(int r=0;r<c;r++){const uint8x8_t z=vdup_n_u8(uint8_t(q[r].zero));for(int i=0;i<k;i+=16){ // code - zero as a sum of two signed bytes
+        uint8_t* x=a.codes+size_t(r)*k+i;const uint8x16_t v=vld1q_u8(x);const int16x8_t u=vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(v),z)),d=vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(v),z));
+        const int8x8_t s=vqmovn_s16(u),t=vqmovn_s16(d);vst1q_s8(reinterpret_cast<int8_t*>(x),vcombine_s8(s,t));vst1q_s8(a.rest+size_t(r)*k+i,vcombine_s8(vqmovn_s16(vsubw_s8(u,s)),vqmovn_s16(vsubw_s8(d,t))));
+        vst1q_s32(a.xs+size_t(r)*(k/4)+i/4,vpaddlq_s16(vpaddq_s16(u,d)));}}
 }
 // out[r][..] = or += product of the encoded rows with panels first..first+count, in units of q[r].scale*s
 // (t for the upper half of every panel) or of q[r].scale times the column scales.
 // One or two rows are multiplied straight from the packed weights, more rows need the unfolded layer (ring).
-// Coded weights are slow to read, so a single row is shared among the threads (team). a holds the codes, own the results.
+// A single row is shared among the threads (team). a holds the codes, own the results.
 template<class Fn> void split(Scratch* team,Arena& own,int parts,Fn&& f){
     if(team)team->pool.run(parts,[&](int i,int id){f(i,team->arena[size_t(id)]);});else for(int i=0;i<parts;i++)f(i,own);}
 inline void product(const zd_model& m,Scratch* team,Arena& a,Arena& own,const Quant* q,int c,const Matrix& w,const int8_t* ring,int first,int count,float s,float t,float* out,size_t stride,bool add){
     const int k=w.t.k,e=w.extra();int32_t shift[2][R];float scale[R],high[R];const bool shared=m.isa==sme_isa();
-    for(int r=0;r<c;r++){shift[0][r]=(a.tree?128:m.isa->bias)-q[r].zero;shift[1][r]=128-q[r].zero;scale[r]=q[r].scale*s;high[r]=q[r].scale*t;}
+    for(int r=0;r<c;r++){shift[0][r]=a.tree?0:m.isa->bias-q[r].zero;shift[1][r]=128-q[r].zero;scale[r]=q[r].scale*s;high[r]=q[r].scale*t;}
     if(a.tree){
-        const int8_t *u=reinterpret_cast<int8_t*>(a.codes),*x[]={u,u+k};const int32_t* xs[]={a.xs,a.xs+k/4};
-        split(team,own,count,[&](int i,Arena& b){const int p=first+i;alignas(64) int32_t sum[R];tree_dot(w.t,p,c,x,xs,b.acc,w.sum?nullptr:sum);neon_floats(b.acc,c,w.columns(p,sum),shift[0],scale,high,out+i*R,stride,add);});
+        const int8_t* x=reinterpret_cast<int8_t*>(a.codes);const Row rows[]={{x,a.rest,a.xs},{x+k,a.rest+k,a.xs+k/4}};
+        split(team,own,count,[&](int i,Arena& b){const int p=first+i;tree_dot(w.t,p,c,rows,b.acc);neon_floats(b.acc,c,w.columns(p,nullptr),shift[0],scale,high,out+i*R,stride,add);});
         return;
     }
     for(int p=first;p<first+count;){

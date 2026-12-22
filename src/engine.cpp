@@ -31,9 +31,9 @@ void zd::report(const char* s)noexcept{try{message=s;}catch(...){}}
 Arena::Arena(const Header& h){
     const size_t D=size_t(h.dim),K=size_t(std::max(h.dim,h.hidden)),P=size_t(h.positions+63)/32*32,W=size_t(h.heads+2*h.kv)*HD;size_t n=0;
     auto take=[&](size_t b){const size_t at=n;n+=(b+127)/64*64;return at;};
-    const size_t o[]={take(R*std::max(K,P)),take(R*(std::max(K,P)+64)),take(8*R*K),take(std::max<size_t>(8*R*R,6*P)*4),take(2*K),take(R*std::max(W,D)*4),take(HD*R*4),take(R*P*4),take(R*HD*4),take(16*(P+32)*4),take(R*K*4),take(R*K),take(R*(K+64)),take(2*P*(HD+4))};
+    const size_t o[]={take(R*std::max(K,P)),take(R*(std::max(K,P)+64)),take(8*R*K),take(std::max<size_t>(8*R*R,6*P)*4),take(2*K),take(R*std::max(W,D)*4),take(HD*R*4),take(R*P*4),take(R*HD*4),take(16*(P+32)*4),take(R*K*4),take(R*K),take(R*(K+64)),take(2*P*(HD+4)),take(2*K)};
     raw=Map(n);uint8_t* p=raw.p;auto f=[&](int i){return reinterpret_cast<float*>(p+o[i]);};codes=p+o[0];packed=p+o[1];fold=reinterpret_cast<int8_t*>(p+o[2]);acc=reinterpret_cast<int32_t*>(p+o[3]);xs=reinterpret_cast<int32_t*>(p+o[4]);
-    row=f(5);q=f(6);score=f(7);y=f(8);tmp=f(9);w=f(10);codes2=p+o[11];packed2=p+o[12];open=reinterpret_cast<int8_t*>(p+o[13]);
+    row=f(5);q=f(6);score=f(7);y=f(8);tmp=f(9);w=f(10);codes2=p+o[11];packed2=p+o[12];open=reinterpret_cast<int8_t*>(p+o[13]);rest=reinterpret_cast<int8_t*>(p+o[14]);
 }
 Scratch::Scratch(const Header& h,int threads):pool(threads){for(int i=0;i<threads;i++){arena.emplace_back(h);arena.back().crowd=&crowd;arena.back().seats=std::max(1,threads/2);}}
 struct zd_session{
@@ -177,7 +177,7 @@ struct Decoder{
     void unfold(int l,int j,int parts,int8_t* ring){
         const Layer& f=m.l[l];
         for(const auto& w:f.m)for(int p=w.t.panels*j/parts,e=w.t.panels*(j+1)/parts;p<e;p++){
-            tree_unfold(w.t,p,ring+w.at+size_t(p)*R*w.t.k,w.sum?nullptr:reinterpret_cast<int32_t*>(ring+w.sums)+p*R);
+            tree_unfold(w.t,p,ring+w.at+size_t(p)*R*w.t.k,reinterpret_cast<int32_t*>(ring+w.sums)+p*R);
             if(w.extra()&&w.rank[size_t(p)]>=0)tree_second(w.t,p,w.slot.data(),int(w.wide.size()),ring+w.second+size_t(w.rank[size_t(p)])*R*w.extra());}
     }
     // Row domain, one layer of one block. ready() runs after the cache rows are written and returns false to stop.
@@ -206,7 +206,7 @@ struct Decoder{
         const int B=int(v.size()),L=int(m.h.layers);
         auto cancelled=[&]{return cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED);};
         if(B==1&&v[0].c<=2&&!(m.flags&ZD_SCALAR)){ // straight from the packed weights
-            Scratch* team=m.codes&&z.pool.size()>1?&z:nullptr;for(int l=0;l<L;l++){need(!cancelled(),"cancelled");need(layer(l,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");}
+            Scratch* team=z.pool.size()>1?&z:nullptr;for(int l=0;l<L;l++){need(!cancelled(),"cancelled");need(layer(l,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");}
             return;
         }
         if(!z.ring.p)z.ring=Map(m.fold*SLOTS);
@@ -291,7 +291,7 @@ void zd_model::open(const char* path){
     // Every offset, count and group number is checked here once, so the kernels never leave the mapping.
     auto matrix=[&](const MatrixFile& f,int64_t k,int64_t n,int top){
         Matrix w;w.t.base=file.p;w.t.codes=codes.get();w.t.k=int(k);w.t.panels=int(n/R);w.t.top=top;w.t.compact=compact;w.t.narrow=k<=1024;
-        inside(f.tree,n/R*int64_t(codes?8:sizeof(Panel)),8);if(codes)w.t.at=at<int64_t>(f.tree);else{w.t.dir=at<Panel>(f.tree);inside(f.sum,n*4,64);w.sum=at<int32_t>(f.sum);}
+        inside(f.tree,n/R*int64_t(codes?8:sizeof(Panel)),8);if(codes)w.t.at=at<int64_t>(f.tree);else w.t.dir=at<Panel>(f.tree);
         if(compact){w.scale=halves(f.scale,n);w.bias=f.bias?halves(f.bias,n):nullptr;w.unit=f.unit;w.base=f.base;need(std::fabs(w.unit)<1e12f&&std::fabs(w.base)<1e12f,DAMAGED);}
         std::vector<uint8_t> all(size_t(k/4)),one(size_t(k/4));std::vector<int32_t> rank(size_t(w.t.panels),-1);int ranks=0;
         for(int i=0;i<w.t.panels;i++){
@@ -312,7 +312,7 @@ void zd_model::open(const char* path){
         Layer o{{},{matrix(f.m[0],h.dim,W,0),matrix(f.m[1],h.dim,h.dim,0),matrix(f.m[2],h.dim,2*h.hidden,0),matrix(f.m[3],h.hidden,h.dim,0)},full(f.n1,h.dim),full(f.n2,h.dim),
             half(f.n1,h.dim),half(f.z1,h.dim),half(f.n2,h.dim),half(f.z2,h.dim),half(f.ao,h.dim),half(f.zo,h.dim),half(f.zd,h.hidden),f.q,f.k,f.v,f.so,f.g,f.u,f.d};
         size_t n=0;for(auto& w:o.m){need(!compact||w.bias,DAMAGED);w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);
-            int ranks=0;for(int v:w.rank)ranks=std::max(ranks,v+1);w.second=n;n+=size_t(ranks)*R*size_t(w.extra());w.sums=n=(n+63)/64*64;n+=codes?size_t(w.t.panels)*R*4:0;n=(n+63)/64*64;}
+            int ranks=0;for(int v:w.rank)ranks=std::max(ranks,v+1);w.second=n;n+=size_t(ranks)*R*size_t(w.extra());w.sums=n=(n+63)/64*64;n+=size_t(w.t.panels)*R*4;n=(n+63)/64*64;}
         if(compact){
             inside(f.cache,h.kv*32,16);const uint8_t* b=at<uint8_t>(f.cache);
             auto stream=[&]{Stream s;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);s.bits[g]=*b;s.at[g]=uint16_t(s.bytes);s.bytes+=16**b;

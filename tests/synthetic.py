@@ -25,7 +25,7 @@ def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,
     def w(k,n):
         a=np.clip(np.round(rng.normal(size=(k,n))*np.repeat(np.repeat(2.**rng.integers(-2,6,(k//4,n//32)),4,0),32,1)),-128,127).astype('i1');return a,np.float32(1/np.sqrt((a.astype('d')**2).sum(0).mean()))
     src=dict(layers=[dict(q_proj=w(dim,dim),k_proj=w(dim,kv*64),v_proj=w(dim,kv*64),o_proj=w(dim,dim),gate_proj=w(dim,hidden),up_proj=w(dim,hidden),down_proj=w(hidden,dim),n1=np.exp(.2*f(dim)),n2=np.exp(.2*f(dim))) for _ in range(layers)],
-        norm=np.exp(.2*f(dim)),table=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1'),scale=np.float32(.01),zero=121)
+        norm=np.exp(.2*f(dim)),table=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1'),scale=np.float32(.01),zero=(100,156)[seed%2])
     old=cv.source;cv.source=lambda _:src
     try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,small=small,log=lambda s:None)
     finally:cv.source=old

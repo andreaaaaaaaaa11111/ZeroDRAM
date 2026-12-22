@@ -67,9 +67,9 @@ class File:
         u=float(np.abs(x).max()) or 1.;return self.put((np.asarray(x,'d')/u).astype('<f2')),u
     def finish(self,kind,small,dim,hidden,kv,heads,vocab,positions,theta,head,layers):
         t=rotary(positions,theta) if kind==0 else rotary(128*(positions+127)//128,theta)[:,np.r_[:128,:positions:128]];head=dict(head,cos=self.put(t[0]),sin=self.put(t[1]))
-        rec=[struct.pack('<'+'4q2f'*4+'8q7fi',*[x for y in l['m'] for x in y],*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd','cache')],*l.get('scales',[1]*7),0) for l in layers]
+        rec=[struct.pack('<'+'3q2f'*4+'8q7fi',*[x for y in l['m'] for x in y],*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd','cache')],*l.get('scales',[1]*7),0) for l in layers]
         head['layer']=self.put(np.frombuffer(b''.join(rec),'u1'));size=(self.at+4096+PAGE-1)//PAGE*PAGE;self.f.truncate(size);self.f.seek(0) # room for reads beyond the last stream
-        self.f.write(struct.pack('<8s15q2f10q2f2i',b'ZDARBOR\0',3,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,*head['table'],
+        self.f.write(struct.pack('<8s14q2f10q2f2i',b'ZDARBOR\0',3,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,*head['table'],
             *[head.get(k,0) for k in ('codes','tnorm','order','place','inv','cos','sin','norm','input','layer')],head.get('scale',1),1e-5,head.get('zero',0),0));return size
 def write_compact(path,m,positions=8192,theta=1e5,small=True):
     """Write a compact model. A matrix is (q, scale, bias): trellis integers [inputs, columns] with a scale and a bias per
@@ -78,7 +78,7 @@ def write_compact(path,m,positions=8192,theta=1e5,small=True):
     with File(path) as f:
         for x in every:need(np.abs(x[0].astype('i4')).sum(0,dtype='i8').max()*255<2**31,'weights too large for 32-bit sums')
         at,codes=f.trees([(x[0],True) for x in every],'compact',small);at=iter(at)
-        def tree(q,scale,bias=None):t=next(at);s=0 if small else f.put(q.sum(0,dtype='<i4'));c,u=f.halves(scale);b,v=(0,1.) if bias is None else f.halves(bias);return t,s,c,b,u,v
+        def tree(q,scale,bias=None):t=next(at);c,u=f.halves(scale);b,v=(0,1.) if bias is None else f.halves(bias);return t,c,b,u,v
         q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);index='<u2' if V<=65536 else '<u4';half=lambda x:f.put(np.asarray(x,'<f2'))
         head=dict(table=tree(q,scale),codes=codes,tnorm=half(upward(np.sqrt((q.astype('i8')**2).sum(0).astype('d')),'e')),order=f.put(order.astype(index)),place=f.put(place.astype(index)),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
         rec=[dict(m=[tree(*x) for x in l['m']],cache=f.put(l['cache'].astype('u1')),**{k:half(l[k]) for k in ('n1','z1','n2','z2','ao','zo','zd')}) for l in m['layers']]
@@ -91,7 +91,7 @@ def convert(path,dest,positions=8192,theta=1e5,small=False,log=lambda s:print(s,
     w=[(np.concatenate([l[k][0] for k in NAMES[:3]],1),l['o_proj'][0],interleave(l['gate_proj'][0],l['up_proj'][0]),l['down_proj'][0]) for l in m['layers']];c=m['table'].astype('i2')-np.int16(m['zero'])
     with File(tmp) as f:
         at,codes=f.trees([(c.T,False,m['zero']-128)]+[(x,False) for l in w for x in l],'exact',small);at=iter(at)
-        tree=lambda x:(next(at),0 if small else f.put(x.sum(0,dtype='<i4')),0,0,1.,1.)
+        tree=lambda x:(next(at),0,0,1.,1.)
         head=dict(table=tree(c.T),codes=codes,tnorm=f.put(upward(np.sqrt((c.astype('i8')**2).sum(1).astype('d')))),
             inv=f.put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])),norm=f.put(m['norm']),scale=m['scale'],zero=m['zero'])
         rec=[dict(m=[tree(x) for x in t],n1=f.put(l['n1']),n2=f.put(l['n2']),scales=[l[k][1] for k in NAMES]) for t,l in zip(w,m['layers'])]

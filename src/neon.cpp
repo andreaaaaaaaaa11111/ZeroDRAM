@@ -91,23 +91,24 @@ template<class Fn> inline void visit(const Tree& t,int p,Fn&& f){ // f.operator(
         left-=m;
     }
 }
-template<int N,bool S> void dot(const Tree& t,int p,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* total){ // S: sums of the columns
-    constexpr int M=N+S;int32x4_t sum[2][M][8]={};int64_t fix[M]={};bool two=false;const int8x16_t ones=vdupq_n_s8(1);
+template<int N> void dot(const Tree& t,int p,const Row* x,int32_t* acc){
+    int32x4_t sum[2][N][8]={};int64_t fix[N]={};bool two=false;
     visit(t,p,[&]<int B,bool C,bool T>(const Run& q){
-        int32x4_t a[M][8];int64_t s[M]={};std::memcpy(a,sum[q.digit],sizeof a);
+        int32x4_t a[N][8];int64_t s[N]={};std::memcpy(a,sum[q.digit],sizeof a);
         for(int b=0;b<q.n;b++){
             const size_t g=q.group[b]&4095;uint8x16_t o[8];lanes<B,C,T>(q,b,o);
 #pragma clang loop unroll(full)
-            for(int r=0;r<M;r++){
-                const int8x16_t v=r<N?vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(x[r]+4*g))):ones;
+            for(int r=0;r<N;r++){
+                const auto add=[&](const int8_t* y){const int8x16_t v=vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(y+4*g)));
 #pragma clang loop unroll(full)
-                for(int j=0;j<8;j++)a[r][j]=vdotq_s32(a[r][j],vreinterpretq_s8_u8(o[j]),v);
-                s[r]+=r<N?xs[r][g]:4;
+                    for(int j=0;j<8;j++)a[r][j]=vdotq_s32(a[r][j],vreinterpretq_s8_u8(o[j]),v);};
+                add(x[r].x);uint32_t e;std::memcpy(&e,x[r].rest+4*g,4);if(__builtin_expect(e!=0,0))add(x[r].rest);
+                s[r]+=x[r].sum[g];
             }
         }
-        std::memcpy(sum[q.digit],a,sizeof a);two|=q.digit;for(int r=0;r<M;r++)fix[r]+=s[r]*offset(t,B)*(q.digit?128:1);});
-    for(int r=0;r<M;r++)for(int j=0;j<8;j++){
-        const int32x4_t v=two?vaddq_s32(sum[0][r][j],vshlq_n_s32(sum[1][r][j],7)):sum[0][r][j];vst1q_s32((r<N?acc+R*r:total)+4*j,vsubq_s32(v,vdupq_n_s32(int32_t(fix[r]))));}
+        std::memcpy(sum[q.digit],a,sizeof a);two|=q.digit;for(int r=0;r<N;r++)fix[r]+=s[r]*offset(t,B)*(q.digit?128:1);});
+    for(int r=0;r<N;r++)for(int j=0;j<8;j++){
+        const int32x4_t v=two?vaddq_s32(sum[0][r][j],vshlq_n_s32(sum[1][r][j],7)):sum[0][r][j];vst1q_s32(acc+R*r+4*j,vsubq_s32(v,vdupq_n_s32(int32_t(fix[r]))));}
 }
 template<class Fn> void walk(const Tree& t,int p,Fn&& f){ // f(digit, group, lanes, width) for every block
     visit(t,p,[&]<int B,bool C,bool T>(const Run& q){for(int b=0;b<q.n;b++){uint8x16_t o[8];lanes<B,C,T>(q,b,o);f(q.digit,int(q.group[b]&4095),o,B);}});}
@@ -204,8 +205,7 @@ void cache_write(const Stream& s,uint8_t* record,int first,int count,const int8_
             pack<B>(v,p);});
     }
 }
-void tree_dot(const Tree& t,int p,int rows,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* sum){
-    if(sum)(rows==1?dot<1,true>:rows==2?dot<2,true>:dot<3,true>)(t,p,x,xs,acc,sum);else (rows==1?dot<1,false>:rows==2?dot<2,false>:dot<3,false>)(t,p,x,xs,acc,sum);}
+void tree_dot(const Tree& t,int p,int rows,const Row* x,int32_t* acc){(rows==1?dot<1>:rows==2?dot<2>:dot<3>)(t,p,x,acc);}
 void tree_unfold(const Tree& t,int p,int8_t* out,int32_t* sum){
     if(t.compact)std::memset(out,0,size_t(t.k)*R); // blocks of zeros are not stored
     int32x4_t s[2][8]={};const int8x16_t one=vdupq_n_s8(1);
@@ -221,7 +221,7 @@ void tree_row(const Tree& t,int p,int column,int16_t* out){
     walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){int8_t v[16];vst1q_s8(v,value(t,o[column/4],b));for(int j=0;j<4;j++)out[4*g+j]=int16_t(out[4*g+j]+v[4*(column&3)+j]*(d?128:1));});
 }
 void neon_floats(const int32_t* acc,int rows,Columns c,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add){
-    int32x4_t t[8];float32x4_t w[8],b[8];for(int g=0;g<8;g++)t[g]=vld1q_s32(c.sum+4*g);if(c.scale)for(int g=0;g<8;g++){w[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.scale+4*g)),c.unit);b[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.bias+4*g)),c.base);}
+    int32x4_t t[8];float32x4_t w[8],b[8];for(int g=0;g<8;g++)t[g]=c.sum?vld1q_s32(c.sum+4*g):vdupq_n_s32(0);if(c.scale)for(int g=0;g<8;g++){w[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.scale+4*g)),c.unit);b[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.bias+4*g)),c.base);}
     for(int r=0;r<rows;r++,acc+=R,out+=stride){
         const int32x4_t z=vdupq_n_s32(shift[r]);const float32x4_t s[2]={vdupq_n_f32(scale[r]),vdupq_n_f32(high[r])};
 #pragma clang loop unroll(full)

@@ -7,9 +7,9 @@ from zerodram.teacher import Net,load,logprob
 def table(m):
     """Scores per unit of the hidden state, [vocab, dim], in the order of token numbers."""
     import struct
-    o=np.empty((m.vocab//32,m.dim//4,32,4),'i2');m.dll.zd_unfold(m.h,-1,0,o.ctypes.data);q=o.transpose(0,2,1,3).reshape(m.vocab,m.dim).astype('f');h=open(m.path,'rb').read(232);f=struct.unpack('<8s15q2f10q2f2i',h)
+    o=np.empty((m.vocab//32,m.dim//4,32,4),'i2');m.dll.zd_unfold(m.h,-1,0,o.ctypes.data);q=o.transpose(0,2,1,3).reshape(m.vocab,m.dim).astype('f');h=open(m.path,'rb').read(224);f=struct.unpack('<8s14q2f10q2f2i',h)
     if m.kind=='exact':return (q+128-f[-2])*np.float32(f[-4])
-    at=lambda o,t:np.fromfile(m.path,t,m.vocab,offset=o);e=np.empty_like(q);e[at(f[20],'<u2' if m.vocab<=65536 else '<u4')]=q*(at(f[14],'<f2').astype('f')*np.float32(f[16]))[:,None];return e
+    at=lambda o,t:np.fromfile(m.path,t,m.vocab,offset=o);e=np.empty_like(q);e[at(f[19],'<u2' if m.vocab<=65536 else '<u4')]=q*(at(f[13],'<f2').astype('f')*np.float32(f[15]))[:,None];return e
 def states(m,ids,step=256):
     with m.session(len(ids)) as s:return np.concatenate([zd.run([(s,ids[i:i+step])])[0] for i in range(0,len(ids),step)])
 def main(teacher,tokens,paths):

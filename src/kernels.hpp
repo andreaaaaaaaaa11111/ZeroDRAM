@@ -31,9 +31,9 @@ struct Codes{uint32_t table[SHAPES<<CODE];uint64_t unit[16];uint16_t tag[16];uin
 struct Tree{ // narrow: group numbers of the plain storage have 1 byte. top: offset of 8-bit blocks
     const uint8_t* base=nullptr;const Panel* dir=nullptr;const int64_t* at=nullptr;const Codes* codes=nullptr;int k=0,panels=0,top=0;bool compact=false,narrow=false;
 };
-// Packed panel -> 32 dot products per row, 1 to 3 rows. x: signed codes, xs: their sums over groups of four.
-// Coded storage also returns the sum of every column; plain storage has these sums in the file.
-void tree_dot(const Tree&,int panel,int rows,const int8_t* const* x,const int32_t* const* xs,int32_t* acc,int32_t* sum);
+// Rows of a product with packed weights: numbers in -255..255 as x+rest. Few entries need a rest. sum: of every group of four.
+struct Row{const int8_t *x,*rest;const int32_t* sum;};
+void tree_dot(const Tree&,int panel,int rows,const Row*,int32_t* acc); // 32 dot products per row, 1 to 3 rows
 void tree_unfold(const Tree&,int panel,int8_t* out,int32_t* sum);                  // first digits, [k/4][32][4], and the sums of all columns
 void tree_second(const Tree&,int panel,const int16_t* slot,int slots,int8_t* out); // second digits, [slots][32][4]
 void tree_row(const Tree&,int panel,int column,int16_t* out);
@@ -50,7 +50,7 @@ struct Isa{
     // p: [16][stride]. v: [n][64]. y: [16][64]. tmp: 16*(n+16) floats.
     void (*pv)(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,size_t chunk);
 };
-struct Columns{const int32_t* sum;const float16_t *scale,*bias;float unit,base;}; // of one panel. scale null: use the two row scales
+struct Columns{const int32_t* sum;const float16_t *scale,*bias;float unit,base;}; // of one panel. sum null: zeros. scale null: use the two row scales
 // out = (or +=) float(acc + sum*shift[r]) * scale[r], high[r] for the upper 16 columns; with column scales c and biases b:
 // base*b + float(..) * (scale[r]*unit*c).
 void neon_floats(const int32_t* acc,int rows,Columns,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add);
