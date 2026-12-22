@@ -28,13 +28,22 @@ struct Map{ // anonymous pages, touched on demand, or a file
     Map& operator=(Map&& o)noexcept{std::swap(p,o.p);std::swap(n,o.n);return *this;}
     ~Map(){if(p)munmap(p,n);}
 };
-struct Header{char magic[8];int64_t version,layers,dim,hidden,kv,heads,vocab,positions,bytes,table,tsum,tnorm,inv,cos,sin,norm,layer;float scale,eps;int32_t zero,pad;};
-struct LayerFile{int64_t tree[4],sum[4],n1,n2;float q,k,v,so,g,u,d;int32_t pad;};
-static_assert(sizeof(Header)==160&&sizeof(LayerFile)==112);
-struct Matrix{const Panel* dir;const int32_t* sum;int k,panels,top;size_t at;}; // at: position in an unfolded layer
-struct Layer{Matrix m[4];const float *n1,*n2;float q,k,v,so,g,u,d;};           // qkv, out, gate/up, down
+// File layout. kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine.
+struct MatrixFile{int64_t tree,sum,scale,bias;};
+struct Header{char magic[8];int64_t version,kind,layers,dim,hidden,kv,heads,vocab,positions,bytes;MatrixFile table;int64_t tnorm,order,place,inv,cos,sin,norm,input,layer;float scale,eps;int32_t zero,pad;};
+struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd;float q,k,v,so,g,u,d;int32_t pad;};
+static_assert(sizeof(Header)==208&&sizeof(LayerFile)==216);
+struct Matrix{
+    Tree t;const int32_t* sum=nullptr;const float *scale=nullptr,*bias=nullptr;
+    std::vector<uint16_t> wide;std::vector<int16_t> slot;std::vector<int32_t> rank; // input groups and panels that have second digits
+    size_t at=0,second=0;                                                           // position in an unfolded layer
+    Columns columns(int p)const{return {sum+p*R,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr};}
+    int extra()const{return int(wide.size())*4;}
+};
+// Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
+struct Layer{Matrix m[4];const float *n1,*z1,*n2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
-    Map raw;uint8_t *codes,*packed;int8_t* fold;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
+    Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t* fold;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
     explicit Arena(const Header&);
 };
 struct Scratch{
@@ -43,10 +52,11 @@ struct Scratch{
 };
 }
 struct zd_model{
-    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};size_t fold=0;const zd::Isa* isa=nullptr;int threads=1,flags=0;
+    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};size_t fold=0;bool compact=false;const zd::Isa* isa=nullptr;int threads=1,flags=0;
     std::atomic<int> refs{1};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
-    template<class T> const T* at(int64_t o)const{return reinterpret_cast<const T*>(file.p+o);}
+    template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(file.p+o):nullptr;}
+    float score(const int16_t* row,const float* x,int place)const; // reference score of the token at a place of the table
     void open(const char* path);
 };
 namespace zd {
@@ -61,36 +71,42 @@ public:
     Scratch* operator->()const{return s.get();}
     Scratch& operator*()const{return *s;}
 };
-// Codes of c rows, ready for any number of products with matrices of the same input width.
-inline void encode(const zd_model& m,Arena& a,const float* in,const Quant* q,int c,int k){
-    a.tree=c<=2&&!(m.flags&ZD_SCALAR);
+// Codes of c rows, ready for products with panels of w.
+inline void encode(const zd_model& m,Arena& a,const float* in,const Quant* q,int c,const Matrix& w){
+    const int k=w.t.k,e=w.extra();a.tree=c<=2&&!(m.flags&ZD_SCALAR);
     for(int r=0;r<c;r++)encode(in+size_t(r)*k,a.codes+size_t(r)*k,size_t(k),q[r]);
-    if(!a.tree){m.isa->pack(a.codes,c,size_t(k),a.packed);return;}
+    if(!a.tree){
+        m.isa->pack(a.codes,c,size_t(k),a.packed);if(!e)return;
+        for(int r=0;r<c;r++)for(int i=0;i<e;i+=4)std::memcpy(a.codes2+size_t(r)*e+i,a.codes+size_t(r)*k+4*w.wide[size_t(i/4)],4);
+        m.isa->pack(a.codes2,c,size_t(e),a.packed2);return;
+    }
     for(int r=0;r<c;r++)for(int i=0;i<k;i+=16){uint8_t* x=a.codes+size_t(r)*k+i;
         const int8x16_t v=vreinterpretq_s8_u8(veorq_u8(vld1q_u8(x),vdupq_n_u8(128)));vst1q_s8(reinterpret_cast<int8_t*>(x),v);vst1q_s32(a.xs+size_t(r)*(k/4)+i/4,vpaddlq_s16(vpaddlq_s8(v)));}
 }
 // out[r][..] = or += product of the encoded rows with panels first..first+count, in units of q[r].scale*s
-// (t for the upper half of every panel).
-// One or two rows are multiplied straight from the packed weights, more rows need the unfolded matrix (ring).
+// (t for the upper half of every panel) or of q[r].scale times the column scales.
+// One or two rows are multiplied straight from the packed weights, more rows need the unfolded layer (ring).
 inline void product(const zd_model& m,Arena& a,const Quant* q,int c,const Matrix& w,const int8_t* ring,int first,int count,float s,float t,float* out,size_t stride,bool add){
-    const int k=w.k;int32_t shift[R];float scale[R],high[R];for(int r=0;r<c;r++){shift[r]=(a.tree?128:m.isa->bias)-q[r].zero;scale[r]=q[r].scale*s;high[r]=q[r].scale*t;}
+    const int k=w.t.k,e=w.extra();int32_t shift[2][R];float scale[R],high[R];const bool shared=m.isa==sme_isa();
+    for(int r=0;r<c;r++){shift[0][r]=(a.tree?128:m.isa->bias)-q[r].zero;shift[1][r]=128-q[r].zero;scale[r]=q[r].scale*s;high[r]=q[r].scale*t;}
     if(a.tree){
         const int8_t* x=reinterpret_cast<int8_t*>(a.codes);
         for(int p=first;p<first+count;p++){
-            if(c==1)tree_dot1(m.file.p,w.dir[p],x,a.xs,w.top,a.acc);else tree_dot2(m.file.p,w.dir[p],x,x+k,a.xs,a.xs+k/4,w.top,a.acc);
-            neon_floats(a.acc,c,w.sum+p*R,shift,scale,high,out+(p-first)*R,stride,add);}
-    }else if(m.isa!=sme_isa())m.isa->floats(a.packed,c,size_t(k),ring+size_t(first)*R*k,size_t(count),w.sum+first*R,shift,scale,high,out,stride,add);
-    else{
-        int32_t other[R];for(int r=0;r<c;r++)other[r]=shift[r]+128;
-        for(int p=first;p<first+count;){
-            // The matrix unit is shared by the cores of a cluster. A thread that finds it crowded multiplies a panel on
-            // its own core instead. The integers are the same, so the choice cannot be observed in the result.
-            const bool crowded=a.crowd->fetch_add(1,std::memory_order_relaxed)>=a.seats;
-            if(crowded)a.crowd->fetch_sub(1,std::memory_order_relaxed);
-            const int n=crowded?1:std::min(8,first+count-p);
-            if(crowded)neon_isa()->floats(a.codes,c,size_t(k),ring+size_t(p)*R*k,1,w.sum+p*R,other,scale,high,out+(p-first)*R,stride,add);
-            else{m.isa->floats(a.packed,c,size_t(k),ring+size_t(p)*R*k,size_t(n),w.sum+p*R,shift,scale,high,out+(p-first)*R,stride,add);a.crowd->fetch_sub(1,std::memory_order_relaxed);}
-            p+=n;}
+            if(c==1)tree_dot1(w.t,p,x,a.xs,a.acc);else tree_dot2(w.t,p,x,x+k,a.xs,a.xs+k/4,a.acc);
+            neon_floats(a.acc,c,w.columns(p),shift[0],scale,high,out+(p-first)*R,stride,add);}
+        return;
+    }
+    for(int p=first;p<first+count;){
+        // The matrix unit is shared by the cores of a cluster. A thread that finds it crowded multiplies a panel on
+        // its own core instead. The integers are the same, so the choice cannot be observed in the result.
+        const bool crowded=shared&&a.crowd->fetch_add(1,std::memory_order_relaxed)>=a.seats;if(crowded)a.crowd->fetch_sub(1,std::memory_order_relaxed);
+        const Isa& u=crowded?*neon_isa():*m.isa;const int n=crowded?1:std::min(8,first+count-p);
+        u.tiles(crowded?a.codes:a.packed,c,size_t(k),ring+w.at+size_t(p)*R*k,size_t(n),a.acc);
+        for(int j=0;j<n;j++,p++){
+            int32_t* acc=a.acc+j*R*R;
+            if(e&&w.rank[size_t(p)]>=0){alignas(64) int32_t b[R*R];u.tiles(crowded?a.codes2:a.packed2,c,size_t(e),ring+w.second+size_t(w.rank[size_t(p)])*R*e,1,b);for(int i=0;i<c*R;i+=4)vst1q_s32(acc+i,vmlaq_n_s32(vld1q_s32(acc+i),vld1q_s32(b+i),128));}
+            neon_floats(acc,c,w.columns(p),shift[crowded],scale,high,out+(p-first)*R,stride,add);}
+        if(shared&&!crowded)a.crowd->fetch_sub(1,std::memory_order_relaxed);
     }
 }
 }

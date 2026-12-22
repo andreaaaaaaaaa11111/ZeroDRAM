@@ -68,9 +68,9 @@ inline void softmax(float* x,int n,int total,float alpha){
     for(;i<pad;i+=4)vst1q_f32(x+i,vmulq_f32(vld1q_f32(x+i),k));
     for(i=n;i<pad;i++)x[i]=0;
 }
-// y = x/rms(x)*w. Every row keeps the strictly sequential fused sum of the reference; rows are transposed so that
-// independent chains fill the pipelines. range[r] is the range of row r.
-inline void norm(const float* x,const float* w,float* y,int rows,int d,float eps,Range* range){
+// y = x/rms(x)*w - z (z may be null). Every row keeps the strictly sequential fused sum of the reference; rows are
+// transposed so that independent chains fill the pipelines. range[r] is the range of row r.
+inline void norm(const float* x,const float* w,const float* z,float* y,int rows,int d,float eps,Range* range){
     for(int r=0;r<rows;r+=16){
         const int c=std::min(16,rows-r),v=(c+3)/4;F s[4];for(F& u:s)u=vdupq_n_f32(0);
         for(int j=0;j<d;j+=4)for(int g=0;g<v;g++){
@@ -83,7 +83,9 @@ inline void norm(const float* x,const float* w,float* y,int rows,int d,float eps
         float rms[16];for(int g=0;g<v;g++)vst1q_f32(rms+4*g,vsqrtq_f32(vaddq_f32(vdivq_f32(s[g],vdupq_n_f32(float(d))),vdupq_n_f32(eps))));
         for(int i=0;i<c;i++){
             const F q=vdupq_n_f32(rms[i]);const float* a=x+size_t(r+i)*d;float* o=y+size_t(r+i)*d;F lo[2]={vdupq_n_f32(0),vdupq_n_f32(0)},hi[2]={lo[0],lo[0]};
-            for(int j=0;j<d;j+=8)for(int k=0;k<2;k++){const F t=vmulq_f32(vdivq_f32(vld1q_f32(a+j+4*k),q),vld1q_f32(w+j+4*k));vst1q_f32(o+j+4*k,t);lo[k]=vminq_f32(lo[k],t);hi[k]=vmaxq_f32(hi[k],t);}
+            for(int j=0;j<d;j+=8)for(int k=0;k<2;k++){
+                F t=vmulq_f32(vdivq_f32(vld1q_f32(a+j+4*k),q),vld1q_f32(w+j+4*k));if(z)t=vsubq_f32(t,vld1q_f32(z+j+4*k));
+                vst1q_f32(o+j+4*k,t);lo[k]=vminq_f32(lo[k],t);hi[k]=vmaxq_f32(hi[k],t);}
             range[r+i]={vminvq_f32(vminq_f32(lo[0],lo[1])),vmaxvq_f32(vmaxq_f32(hi[0],hi[1]))};
         }
     }
@@ -93,11 +95,34 @@ inline Range span(const float* p,int n){ // zero always belongs to the range
     for(int i=0;i<n;i+=16)for(int j=0;j<4;j++){const F v=vld1q_f32(p+i+4*j);lo[j]=vminq_f32(lo[j],v);hi[j]=vmaxq_f32(hi[j],v);}
     return {vminvq_f32(vminq_f32(vminq_f32(lo[0],lo[1]),vminq_f32(lo[2],lo[3]))),vmaxvq_f32(vmaxq_f32(vmaxq_f32(hi[0],hi[1]),vmaxq_f32(hi[2],hi[3])))};
 }
-inline void rope(const float* in,float* o,const float* c,const float* s){
-    for(int d=0;d<32;d+=4){
-        const F u=vld1q_f32(in+d),v=vld1q_f32(in+32+d),k=vld1q_f32(c+d),j=vld1q_f32(s+d);
-        vst1q_f32(o+d,vaddq_f32(vmulq_f32(u,k),vmulq_f32(vnegq_f32(v),j)));
-        vst1q_f32(o+32+d,vaddq_f32(vmulq_f32(v,k),vmulq_f32(u,j)));
+// half: distance between the two coordinates of a pair. 32, or 16 where fast and slow frequencies have their own panels.
+inline void rope(const float* in,float* o,const float* c,const float* s,int half){
+    for(int b=0;b<HD;b+=2*half,c+=half,s+=half)for(int d=0;d<half;d+=4){
+        const F u=vld1q_f32(in+b+d),v=vld1q_f32(in+b+half+d),k=vld1q_f32(c+d),j=vld1q_f32(s+d);
+        vst1q_f32(o+b+d,vaddq_f32(vmulq_f32(u,k),vmulq_f32(vnegq_f32(v),j)));
+        vst1q_f32(o+b+half+d,vaddq_f32(vmulq_f32(v,k),vmulq_f32(u,j)));
     }
 }
+// Integer cache: a row of keys, values or queries becomes signed bytes and one scale.
+inline float bytes(const float* x,int8_t* y,int n){
+    F m=vdupq_n_f32(0);for(int i=0;i<n;i+=4)m=vmaxq_f32(m,vabsq_f32(vld1q_f32(x+i)));
+    const float peak=vmaxvq_f32(m),s=peak>1e-30f?peak/127.f:1.f;const F u=vdupq_n_f32(1.f/s);auto f=[&](const float* p){return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(p),u)));};
+    for(int i=0;i<n;i+=16)vst1q_s8(y+i,vcombine_s8(vqmovn_s16(vcombine_s16(f(x+i),f(x+i+4))),vqmovn_s16(vcombine_s16(f(x+i+8),f(x+i+12)))));
+    return s;
+}
+inline void rescale(const int32_t* a,const float* s,float* y,int n){for(int i=0;i<n;i+=4)vst1q_f32(y+i,vmulq_f32(vcvtq_f32_s32(vld1q_s32(a+i)),vld1q_f32(s+i)));}
+// Attention weights times the scales of the values, as 14-bit integers in two 7-bit digits. Entries n..m are zero.
+inline float digits(const float* p,const float* v,int n,int m,int8_t* hi,int8_t* lo){
+    F t=vdupq_n_f32(0);float peak=0;int i=0;for(;i+4<=n;i+=4)t=vmaxq_f32(t,vmulq_f32(vld1q_f32(p+i),vld1q_f32(v+i)));
+    for(peak=vmaxvq_f32(t);i<n;i++)peak=std::max(peak,p[i]*v[i]);
+    const float s=peak>1e-30f?peak/16383.f:1.f,u=1.f/s;const int32x4_t top=vdupq_n_s32(16383);auto f=[&](const float* a,const float* b){return vmovn_s32(vminq_s32(vcvtnq_s32_f32(vmulq_n_f32(vmulq_f32(vld1q_f32(a),vld1q_f32(b)),u)),top));};
+    for(i=0;i+16<=n;i+=16){
+        const int16x8_t a=vcombine_s16(f(p+i,v+i),f(p+i+4,v+i+4)),b=vcombine_s16(f(p+i+8,v+i+8),f(p+i+12,v+i+12));
+        vst1q_s8(hi+i,vcombine_s8(vshrn_n_s16(a,7),vshrn_n_s16(b,7)));vst1q_s8(lo+i,vandq_s8(vcombine_s8(vmovn_s16(a),vmovn_s16(b)),vdupq_n_s8(127)));}
+    for(;i<n;i++){const int c=std::min(16383,int(std::nearbyintf(p[i]*v[i]*u)));hi[i]=int8_t(c>>7);lo[i]=int8_t(c&127);}
+    for(;i<m;i++)hi[i]=lo[i]=0;
+    return s;
+}
+inline void merge(const int32_t* hi,const int32_t* lo,float s,float* y,int n){
+    for(int i=0;i<n;i+=4)vst1q_f32(y+i,vmulq_n_f32(vfmaq_n_f32(vcvtq_f32_s32(vld1q_s32(lo+i)),vcvtq_f32_s32(vld1q_s32(hi+i)),128.f),s));}
 }

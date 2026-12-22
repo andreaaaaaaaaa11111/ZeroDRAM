@@ -42,28 +42,38 @@ def source(path):
         norm=norm('model.norm'),table=table,scale=scale.reshape(())[()],zero=int(zero.reshape(())))
 def interleave(a,b):
     k,n=a.shape;return np.stack([a.reshape(k,n//16,16),b.reshape(k,n//16,16)],2).reshape(k,2*n)
+def upward(q):
+    """FP32 values that are not below q."""
+    q=q*(1+2**-50);n=q.astype('f');return np.where(n.astype('d')<q,np.nextafter(n,np.float32(np.inf)),n).astype('f')
+class File:
+    """Writes one .zdram file, format 2. The layout is described in src/model.hpp."""
+    def __init__(self,path):self.f=open(path,'wb');self.at=PAGE
+    def __enter__(self):return self
+    def __exit__(self,*_):self.f.close()
+    def put(self,a,align=64):
+        a=np.ascontiguousarray(a);self.at=(self.at+align-1)//align*align;self.f.seek(self.at);self.f.write(memoryview(a).cast('B'));self.at+=a.nbytes;return self.at-a.nbytes
+    def finish(self,kind,dim,hidden,kv,heads,vocab,positions,theta,head,layers):
+        cos,sin=rotary(positions,theta);head=dict(head,cos=self.put(cos),sin=self.put(sin))
+        rec=[struct.pack('<23q7fi',*sum(l['m'],()),*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd')],*l.get('scales',[1]*7),0) for l in layers]
+        head['layer']=self.put(np.frombuffer(b''.join(rec),'u1'));size=(self.at+PAGE-1)//PAGE*PAGE;self.f.truncate(size);self.f.seek(0)
+        self.f.write(struct.pack('<8s23q2f2i',b'ZDARBOR\0',2,kind,len(rec),dim,hidden,kv,heads,vocab,positions,size,*head['table'],
+            *[head.get(k,0) for k in ('tnorm','order','place','inv','cos','sin','norm','input','layer')],head.get('scale',1),1e-5,head.get('zero',0),0));return size
 def convert(path,dest,positions=8192,theta=1e5,log=lambda s:print(s,file=sys.stderr)):
     path,dest=Path(path),Path(dest);m=source(path);D=m['table'].shape[1];V=len(m['table']);first=m['layers'][0]
     heads=first['q_proj'][0].shape[1]//64;kv=first['k_proj'][0].shape[1]//64;hidden=first['gate_proj'][0].shape[1]
     need(heads*64==D and first['q_proj'][0].shape[1]%64==0,'attention heads must have 64 dimensions');need(V%32==0 and hidden%32==0,'unsupported geometry')
-    tmp=dest.with_suffix('.tmp');at=PAGE
-    with tmp.open('wb') as f:
-        def put(a,align=64):
-            nonlocal at
-            a=np.ascontiguousarray(a);at=(at+align-1)//align*align;f.seek(at);f.write(memoryview(a).cast('B'));at+=a.nbytes;return at-a.nbytes
-        def tree(w,top=0):d=pack(w,top,put);return put(d.view('u1')),put(w.sum(0,dtype='<i4'))
-        c=m['table'].astype('i4')-m['zero'];head=dict(zip(('table','tsum'),tree(c.T,m['zero']-128)))
-        q=np.sqrt((c.astype('i8')**2).sum(1).astype('d'))*(1+2**-50);n=q.astype('f');n=np.where(n.astype('d')<q,np.nextafter(n,np.float32(np.inf)),n).astype('f') # rounded up
-        head.update(tnorm=put(n),inv=put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])))
-        cos,sin=rotary(positions,theta);head.update(cos=put(cos),sin=put(sin),norm=put(m['norm']));rec=[]
+    tmp=dest.with_suffix('.tmp')
+    with File(tmp) as f:
+        tree=lambda w,top=0:(f.put(pack(w,f.put,top).view('u1')),f.put(w.sum(0,dtype='<i4')),0,0)
+        c=m['table'].astype('i4')-m['zero'];head=dict(table=tree(c.T,m['zero']-128),tnorm=f.put(upward(np.sqrt((c.astype('i8')**2).sum(1).astype('d')))),
+            inv=f.put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])),norm=f.put(m['norm']),scale=m['scale'],zero=m['zero']);rec=[]
         for i,l in enumerate(m['layers']):
             w=lambda k:l[k][0]
             t=[tree(x) for x in (np.concatenate([w(k) for k in NAMES[:3]],1),w('o_proj'),interleave(w('gate_proj'),w('up_proj')),w('down_proj'))]
-            rec.append(struct.pack('<10q7fi',*[a for a,_ in t],*[b for _,b in t],put(l['n1']),put(l['n2']),*[l[k][1] for k in NAMES],0));log(f"layer {i+1}/{len(m['layers'])}")
-        head['layer']=put(np.frombuffer(b''.join(rec),'u1'));size=(at+PAGE-1)//PAGE*PAGE;f.truncate(size);f.seek(0)
-        f.write(struct.pack('<8s17q2f2i',b'ZDARBOR\0',1,len(rec),D,hidden,kv,heads,V,positions,size,*[head[k] for k in ('table','tsum','tnorm','inv','cos','sin','norm','layer')],m['scale'],1e-5,m['zero'],0))
+            rec.append(dict(m=t,n1=f.put(l['n1']),n2=f.put(l['n2']),scales=[l[k][1] for k in NAMES]));log(f"layer {i+1}/{len(m['layers'])}")
+        size=f.finish(0,D,hidden,kv,heads,V,positions,theta,head,rec)
     verify(tmp,m);raw=sum(w.nbytes for l in m['layers'] for k in NAMES for w in l[k][:1])+m['table'].nbytes
-    info=dict(format=1,file=dest.name,bytes=size,sha256=digest(tmp),source=path.name,source_sha256=digest(path),int8_bytes=raw,ratio=round(size/raw,4),layers=len(rec),dim=D,hidden=hidden,kv_heads=kv,vocab=V,positions=positions,rope_theta=theta)
+    info=dict(format=2,kind='exact',file=dest.name,bytes=size,sha256=digest(tmp),source=path.name,source_sha256=digest(path),int8_bytes=raw,ratio=round(size/raw,4),layers=len(rec),dim=D,hidden=hidden,kv_heads=kv,vocab=V,positions=positions,rope_theta=theta)
     os.replace(tmp,dest);Path(str(dest)+'.json').write_text(json.dumps(info,indent=1)+'\n');return info
 def verify(path,m):
     """Decode every matrix with the engine and compare it with the source."""
@@ -71,7 +81,7 @@ def verify(path,m):
     d=library();h=d.zd_open(str(path).encode(),1,0);need(h,'verification: '+d.zd_error().decode())
     try:
         def check(l,i,w):
-            k,n=w.shape;o=np.empty((n//32,k//4,32,4),'i1');need(not d.zd_unfold(h,l,i,o.ctypes.data),'verification');need(np.array_equal(o.transpose(1,3,0,2).reshape(k,n),w),f'verification of layer {l}, matrix {i}')
+            k,n=w.shape;o=np.empty((n//32,k//4,32,4),'i2');need(not d.zd_unfold(h,l,i,o.ctypes.data),'verification');need(np.array_equal(o.transpose(1,3,0,2).reshape(k,n),w),f'verification of layer {l}, matrix {i}')
         check(-1,0,(m['table'].astype('i4')-128).T)
         for l,x in enumerate(m['layers']):
             w=lambda k:x[k][0]

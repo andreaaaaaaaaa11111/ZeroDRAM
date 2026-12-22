@@ -20,30 +20,26 @@ __arm_locally_streaming __arm_new("za") void pack(const uint8_t* x,int rows,size
     }
 }
 // One panel into the four ZA tiles: rows 0-15 in 0 and 1, rows 16-31 in 2 and 3.
-inline void multiply(const uint8_t* xp,int rows,size_t groups,const int8_t* w) __arm_streaming __arm_inout("za"){
+template<bool Signed> inline void multiply(const uint8_t* xp,int rows,size_t groups,const int8_t* w) __arm_streaming __arm_inout("za"){
     const svbool_t p=svptrue_b8();const svcount_t c=svptrue_c8();svzero_za();
+#define TILE(i,x,v) {if constexpr(Signed)svmopa_za32_m(i,p,p,svreinterpret_s8(x),v);else svusmopa_za32_m(i,p,p,x,v);}
     if(rows>16)for(size_t g=0;g<groups;g++){
         const svuint8x2_t x=svld1_u8_x2(c,xp+g*128);const svint8x2_t v=svld1_s8_x2(c,w+g*128);
-        svusmopa_za32_m(0,p,p,svget2(x,0),svget2(v,0));svusmopa_za32_m(1,p,p,svget2(x,0),svget2(v,1));
-        svusmopa_za32_m(2,p,p,svget2(x,1),svget2(v,0));svusmopa_za32_m(3,p,p,svget2(x,1),svget2(v,1));
+        TILE(0,svget2(x,0),svget2(v,0)) TILE(1,svget2(x,0),svget2(v,1))
+        TILE(2,svget2(x,1),svget2(v,0)) TILE(3,svget2(x,1),svget2(v,1))
     }else for(size_t g=0;g<groups;g++){
         const svuint8_t x=svld1(p,xp+g*128);const svint8x2_t v=svld1_s8_x2(c,w+g*128);
-        svusmopa_za32_m(0,p,p,x,svget2(v,0));svusmopa_za32_m(1,p,p,x,svget2(v,1));
+        TILE(0,x,svget2(v,0)) TILE(1,x,svget2(v,1))
     }
+#undef TILE
 }
-__arm_locally_streaming __arm_new("za") void tiles(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
+template<bool Signed> __arm_locally_streaming __arm_new("za") void tiles(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
     const svbool_t q=svptrue_b32();const size_t groups=(k+3)/4;
     for(size_t n=0;n<panels;n++,w+=groups*128,acc+=R*R){
-        multiply(xp,rows,groups,w);
+        multiply<Signed>(xp,rows,groups,w);
         for(int i=0;i<std::min(rows,16);i++){svst1_hor_za32(0,i,q,acc+i*R);svst1_hor_za32(1,i,q,acc+i*R+16);}
         for(int i=16;i<rows;i++){svst1_hor_za32(2,i-16,q,acc+i*R);svst1_hor_za32(3,i-16,q,acc+i*R+16);}
     }
-}
-// The conversion runs on the core, not on the matrix unit that all threads of a cluster share.
-void floats(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,const int32_t* sum,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add){
-    alignas(64) int32_t acc[8*R*R];
-    for(size_t p=0;p<panels;p+=8){const size_t n=std::min<size_t>(8,panels-p);tiles(xp,rows,k,w+p*R*k,n,acc);
-        for(size_t j=0;j<n;j++)neon_floats(acc+j*R*R,rows,sum+(p+j)*R,shift,scale,high,out+(p+j)*R,stride,add);}
 }
 __arm_locally_streaming __arm_new("za") void qk(const float* qp,int rows,const float* keys,size_t panels,float* s,size_t stride){
     const svbool_t p=svptrue_b32();const svcount_t c=svptrue_c32();
@@ -85,7 +81,7 @@ __arm_locally_streaming __arm_new("za") void pv(const float* pr,size_t stride,in
     }
 }
 __arm_locally_streaming uint64_t width(){return svcntb();}
-const Isa isa{"sme2",0,pack,tiles,floats,qk,pv};
+const Isa isa{"sme2",0,pack,tiles<false>,tiles<true>,qk,pv};
 }
 const Isa* sme_isa(){
     static const Isa* v=[]()->const Isa*{

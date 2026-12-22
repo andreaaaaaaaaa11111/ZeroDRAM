@@ -17,7 +17,7 @@ enum { ZD_ROW = 0, ZD_PROMPT = 1 };
 const char* zd_error(void);
 zd_model* zd_open(const char* pack, int threads, int flags); /* threads used by one call */
 void zd_close(zd_model*);                                    /* sessions keep the weights alive */
-int zd_info(const zd_model*, int64_t out[8]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes */
+int zd_info(const zd_model*, int64_t out[9]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind */
 const char* zd_tier(const zd_model*);
 zd_session* zd_session_open(zd_model*, int capacity);
 void zd_session_close(zd_session*);
@@ -34,7 +34,7 @@ int zd_run(const zd_lane*, int n); /* 1 <= n <= 256 */
 int zd_select(zd_model*, const float* hidden, int rows, int k, uint32_t* ids, float* scores);
 int zd_scores(zd_model*, const float* hidden, float* scores); /* the full evaluation, for tests and calibration */
 int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv heads][length][64] */
-int zd_unfold(const zd_model*, int layer, int matrix, int8_t* out); /* matrix 0..3, layer -1: token table */
+int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
 int zd_stats(zd_model*, int64_t out[8]); /* mapped, scratch bytes, scratch sets, selections, exact scores */
 #ifdef __cplusplus
 }
