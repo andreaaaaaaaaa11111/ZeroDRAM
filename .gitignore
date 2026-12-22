@@ -1,0 +1,10 @@
+models/
+*.dylib
+*.so
+__pycache__/
+*.pyc
+*.tmp
+dist/
+build/
+*.egg-info/
+.DS_Store
