@@ -7,6 +7,9 @@
 #include <sys/sysctl.h>
 #endif
 using namespace zd;
+#define TEXT2(x) #x
+#define TEXT(x) TEXT2(x)
+#define DAMAGED "damaged weight file (check " TEXT(__LINE__) ")"
 namespace {
 thread_local std::string message;
 constexpr float ALPHA=0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
@@ -273,8 +276,8 @@ void zd_model::open(const char* path){
     need(!std::memcmp(h.magic,"ZDARBOR",8)&&h.version==2&&(h.kind==0||h.kind==1)&&h.bytes==s.st_size,"not a ZeroDRAM weight file of this version");compact=h.kind==1;
     need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=32768&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
-    auto inside=[&](int64_t o,int64_t n,int64_t align){need(n>=0&&o>=int64_t(sizeof(Header))&&o%align==0&&n<=h.bytes&&o<=h.bytes-n,"damaged weight file");};
-    auto floats=[&](int64_t o,int64_t n){inside(o,n*4,64);const float* f=at<float>(o);for(int64_t i=0;i<n;i++)need(std::fabs(f[i])<1e12f,"damaged weight file");return f;};
+    auto inside=[&](int64_t o,int64_t n,int64_t align){need(n>=0&&o>=int64_t(sizeof(Header))&&o%align==0&&n<=h.bytes&&o<=h.bytes-n,DAMAGED);};
+    auto floats=[&](int64_t o,int64_t n){inside(o,n*4,64);const float* f=at<float>(o);for(int64_t i=0;i<n;i++)need(std::fabs(f[i])<1e12f,DAMAGED);return f;};
     // Every offset, count and group number is checked here once, so the kernels never leave the mapping.
     auto matrix=[&](const MatrixFile& f,int64_t k,int64_t n,int top){
         inside(f.tree,n/R*int64_t(sizeof(Panel)),8);inside(f.sum,n*4,64);Matrix w;w.t={file.p,at<Panel>(f.tree),int(k),int(n/R),top,compact,k<=1024};w.sum=at<int32_t>(f.sum);
@@ -282,11 +285,11 @@ void zd_model::open(const char* path){
         w.slot.assign(size_t(k/4),-1);w.rank.assign(size_t(w.t.panels),-1);int ranks=0;std::vector<uint8_t> seen(size_t(k/4));
         for(int i=0;i<w.t.panels;i++){
             const Panel& q=w.t.dir[i];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1);}
-            need(c[0]<=k/4&&c[1]<=k/4&&(compact?!q.count[0][7]&&!q.count[1][7]:c[0]==k/4&&!c[1]),"damaged weight file");
+            need(c[0]<=k/4&&c[1]<=k/4&&(compact?!q.count[0][7]&&!q.count[1][7]:c[0]==k/4&&!c[1]),DAMAGED);
             const int64_t bytes=((c[0]+c[1])*(w.t.narrow?1:2)+15)/16*16;inside(q.at,bytes+b,16);
             for(int64_t j=0;j<c[0]+c[1];j++){
                 const int64_t g=w.t.narrow?at<uint8_t>(q.at)[j]:at<uint16_t>(q.at)[j];const uint8_t bit=j<c[0]?1:2;if(!j)std::fill(seen.begin(),seen.end(),uint8_t(0));
-                need(g<k/4&&!(seen[size_t(g)]&bit),"damaged weight file");seen[size_t(g)]|=bit;if(bit==2)w.slot[size_t(g)]=0;}
+                need(g<k/4&&!(seen[size_t(g)]&bit),DAMAGED);seen[size_t(g)]|=bit;if(bit==2)w.slot[size_t(g)]=0;}
             if(c[1])w.rank[size_t(i)]=ranks++;
         }
         for(size_t g=0;g<w.slot.size();g++)if(!w.slot[g]){w.slot[g]=int16_t(w.wide.size());w.wide.push_back(uint16_t(g));}
@@ -295,18 +298,18 @@ void zd_model::open(const char* path){
     table=matrix(h.table,h.dim,h.vocab,compact?0:h.zero-128);floats(h.tnorm,h.vocab);floats(h.cos,h.positions*32);floats(h.sin,h.positions*32);floats(h.norm,h.dim);inside(h.layer,h.layers*int64_t(sizeof(LayerFile)),64);
     if(compact){
         floats(h.input,h.dim);inside(h.order,h.vocab*4,64);inside(h.place,h.vocab*4,64);const uint32_t *order=at<uint32_t>(h.order),*place=at<uint32_t>(h.place);
-        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&table.scale[i]>1e-12f,"damaged weight file"); // two permutations that undo each other
-    }else{floats(h.inv,h.vocab);need(!h.order&&!h.place,"damaged weight file");}
+        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&table.scale[i]>1e-12f,DAMAGED); // two permutations that undo each other
+    }else{floats(h.inv,h.vocab);need(!h.order&&!h.place,DAMAGED);}
     const int64_t W=(h.heads+2*h.kv)*HD;
     for(int64_t i=0;i<h.layers;i++){
         const LayerFile& f=at<LayerFile>(h.layer)[i];auto shift=[&](int64_t o,int64_t n){return compact?floats(o,n):nullptr;};
         Layer o{{},{matrix(f.m[0],h.dim,W,0),matrix(f.m[1],h.dim,h.dim,0),matrix(f.m[2],h.dim,2*h.hidden,0),matrix(f.m[3],h.hidden,h.dim,0)},
             floats(f.n1,h.dim),shift(f.z1,h.dim),floats(f.n2,h.dim),shift(f.z2,h.dim),shift(f.ao,h.dim),shift(f.zo,h.dim),shift(f.zd,h.hidden),f.q,f.k,f.v,f.so,f.g,f.u,f.d};
-        size_t n=0;for(auto& w:o.m){need(!compact||w.bias,"damaged weight file");w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);
+        size_t n=0;for(auto& w:o.m){need(!compact||w.bias,DAMAGED);w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);
             int ranks=0;for(int v:w.rank)ranks=std::max(ranks,v+1);w.second=n;n+=size_t(ranks)*R*size_t(w.extra());}
         if(compact){
             inside(f.cache,h.kv*32,16);const uint8_t* b=at<uint8_t>(f.cache);
-            auto stream=[&]{Stream s;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,"damaged weight file");s.bits[g]=*b;s.at[g]=uint16_t(s.bytes);s.bytes+=16**b;
+            auto stream=[&]{Stream s;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);s.bits[g]=*b;s.at[g]=uint16_t(s.bytes);s.bytes+=16**b;
                 for(int d=4*g;d<4*g+4;d++){s.limit[d]=1.f/float(((1<<(*b-1))-1)<<(8-*b));s.fine[d]=1.f/float(1<<(8-*b));s.up[d]=int8_t(8-*b);}}return s;};
             for(int g=0;g<h.kv;g++){Slot c{stream(),{},segment};c.v=stream();segment+=Slot::scales+size_t(c.k.bytes+c.v.bytes);o.slot.push_back(c);}
         }

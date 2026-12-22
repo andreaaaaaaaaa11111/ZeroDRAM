@@ -35,6 +35,8 @@ int zd_select(zd_model*, const float* hidden, int rows, int k, uint32_t* ids, fl
 int zd_scores(zd_model*, const float* hidden, float* scores); /* the full evaluation, for tests and calibration */
 int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv heads][length][64] */
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
+/* Used by the compressor only, see src/round.cpp. */
+void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, float mu, float over, int top, int16_t* q, uint8_t* bits);
 int zd_stats(zd_model*, int64_t out[8]); /* mapped, scratch bytes, scratch sets, selections, exact scores */
 #ifdef __cplusplus
 }
