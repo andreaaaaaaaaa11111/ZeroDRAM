@@ -6,7 +6,7 @@ import zerodram as zd
 def timed(f):
     t=time.perf_counter();r=f();return (time.perf_counter()-t)*1e3,r
 def main(path,threads,rounds=7):
-    rng=np.random.default_rng(1);ms={T:zd.Model(path,T,verify=T==threads[0]) for T in threads};m0=ms[threads[0]];r={}
+    rng=np.random.default_rng(1);ms={T:zd.Model(path,T) for T in threads};m0=ms[threads[0]];r={}
     add=lambda *k,v:r.setdefault(k,[]).append(v)
     ids=rng.integers(0,m0.vocab,2048).tolist()
     for i in range(rounds):

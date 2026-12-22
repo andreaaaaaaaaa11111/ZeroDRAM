@@ -15,7 +15,9 @@ enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4 }; /* test hooks: force a kernel
    ZD_PROMPT: one scale for the whole prompt, as in the original ONNX graph. Only for an empty session. */
 enum { ZD_ROW = 0, ZD_PROMPT = 1 };
 const char* zd_error(void);
-zd_model* zd_open(const char* pack, int threads, int flags); /* threads used by one call */
+/* threads: used by one call. memory: 0 maps the file, so the system manages and shares its pages. Otherwise the process holds at
+   most about this many bytes of weights (never less than three layers) and reads the rest again in every pass. Same results. */
+zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 void zd_close(zd_model*);                                    /* sessions keep the weights alive */
 int zd_info(const zd_model*, int64_t out[10]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind, cache bytes of 32 tokens */
 const char* zd_tier(const zd_model*);
@@ -33,12 +35,19 @@ int zd_run(const zd_lane*, int n); /* 1 <= n <= 256 */
 /* The k best tokens of each row, equal to a full evaluation of all scores followed by a sort (ties: lower id). */
 int zd_select(zd_model*, const float* hidden, int rows, int k, uint32_t* ids, float* scores);
 int zd_scores(zd_model*, const float* hidden, float* scores); /* the full evaluation, for tests and calibration */
+/* Text. The tokenizer is a part of the weight file. These return the length of the result, or -1; nothing is written if the
+   length exceeds the capacity. special: strings such as <|im_end|> in the text become the token of that name. */
+int64_t zd_encode(const zd_model*, const char* text, int64_t bytes, int special, int64_t* ids, int64_t capacity);
+int64_t zd_decode(const zd_model*, const int64_t* ids, int64_t n, char* text, int64_t capacity); /* special tokens give no text */
+/* The prompt for the next answer after n messages. roles: system, user or assistant. */
+int64_t zd_chat(const zd_model*, const char* const* roles, const char* const* texts, int n, int64_t* ids, int64_t capacity);
+const char* zd_note(const zd_model*); /* JSON: origin and licence of the weights */
 int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv heads][length][64] */
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* v, const float* a, const float* c, int threads, int16_t* q);
 int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, int64_t base, uint8_t* out, void* dir, int64_t* counts);
-int zd_stats(zd_model*, int64_t out[8]); /* mapped, scratch bytes, scratch sets, selections, exact scores */
+int zd_stats(zd_model*, int64_t out[8]); /* file, scratch bytes, scratch sets, selections, exact scores, bytes of weights held by the process */
 #ifdef __cplusplus
 }
 #endif

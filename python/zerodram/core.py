@@ -1,5 +1,5 @@
 """Models and sessions on top of the C library. Sessions are thread-safe; calls on one session run one at a time."""
-import ctypes as C,hashlib,json,os,sys,threading
+import ctypes as C,json,os,sys,threading
 from pathlib import Path
 import numpy as np
 V,I=C.c_void_p,C.c_int
@@ -14,8 +14,8 @@ def library():
         name='libzerodram.'+('dylib' if sys.platform=='darwin' else 'so');path=os.environ.get('ZERODRAM_LIBRARY') or Path(__file__).with_name(name)
         if not Path(path).exists():raise Error(f'{name} is missing: run ./build.sh first')
         d=C.CDLL(str(path))
-        for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
-                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('round',None,V,I,I,V,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
+        for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I,C.c_int64),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
+                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('round',None,V,I,I,V,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
             f=getattr(d,'zd_'+name);f.restype=res;f.argtypes=args
         _dll=d
     return _dll
@@ -28,15 +28,9 @@ class Cancel:
     def set(self):self.flag.value=1
 class Model:
     """Read-only weights, shared by all sessions. threads: used by one call; the result never depends on it."""
-    def __init__(self,path,threads=None,flags=0,verify=True):
-        self.path=Path(path);info=Path(str(path)+'.json')
-        if verify:
-            if not info.exists():raise Error(f'{info} is missing: convert the model again or pass verify=False')
-            h=hashlib.sha256()
-            with open(path,'rb') as f:
-                while b:=f.read(1<<22):h.update(b)
-            if h.hexdigest()!=json.loads(info.read_text())['sha256']:raise Error('the weight file does not match its checksum')
-        self.dll=library();self.threads=threads or min(4,os.cpu_count() or 1);self.h=self.dll.zd_open(str(path).encode(),self.threads,flags)
+    def __init__(self,path,threads=None,flags=0,memory=0):
+        """memory: 0, or the bytes of weights that the process may hold; the rest is read from the file in every pass."""
+        self.path=Path(path);self.dll=library();self.threads=threads or min(4,os.cpu_count() or 1);self.h=self.dll.zd_open(str(path).encode(),self.threads,flags,int(memory))
         if not self.h:raise Error(self.dll.zd_error().decode())
         a=np.zeros(10,'i8');self.dll.zd_info(self.h,a.ctypes.data)
         self.layers,self.dim,self.hidden,self.kv_heads,self.heads,self.vocab,self.positions,self.bytes,kind,cache=a.tolist();self.kind=('exact','compact')[kind];self.cache_bytes=cache/32;self.tier=self.dll.zd_tier(self.h).decode()
@@ -47,9 +41,24 @@ class Model:
         if x.shape[1]!=self.dim or not len(x):raise Error('invalid state')
         i=np.empty((len(x),k),'u4');s=np.empty((len(x),k),'f');check(self.dll.zd_select(self.h,x.ctypes.data,len(x),k,i.ctypes.data,s.ctypes.data));return i,s
     def scores(self,hidden):
-        x=np.ascontiguousarray(hidden,'f').reshape(self.dim);o=np.empty(self.vocab,'f');self.dll.zd_scores(self.h,x.ctypes.data,o.ctypes.data);return o
+        x=np.ascontiguousarray(hidden,'f').reshape(self.dim);o=np.empty(self.vocab,'f');check(self.dll.zd_scores(self.h,x.ctypes.data,o.ctypes.data));return o
+    def _text(self,f,kind,size):
+        while True: # the first guess of the size is nearly always enough
+            a=np.empty(size,kind);n=f(a.ctypes.data,size)
+            if n<0:raise Error(self.dll.zd_error().decode())
+            if n<=size:return a[:n]
+            size=n
+    def encode(self,text,special=False):
+        """Token numbers of a text. special: strings such as <|im_end|> count as the token of that name."""
+        b=text.encode('utf8','surrogatepass') if isinstance(text,str) else bytes(text);return self._text(lambda p,n:self.dll.zd_encode(self.h,b,len(b),special,p,n),'i8',len(b)+1)
+    def decode_bytes(self,ids):a=np.ascontiguousarray(ids,'i8');return self._text(lambda p,n:self.dll.zd_decode(self.h,a.ctypes.data,len(a),p,n),'u1',16*len(a)+1).tobytes()
+    def decode(self,ids):return self.decode_bytes(ids).decode('utf8','replace')
+    def chat(self,messages):
+        """Prompt for the next answer. messages: dicts with role and content."""
+        k=len(messages);r=(C.c_char_p*k)(*[m['role'].encode() for m in messages]);t=(C.c_char_p*k)(*[m['content'].encode() for m in messages]);return self._text(lambda p,n:self.dll.zd_chat(self.h,r,t,k,p,n),'i8',256+sum(len(x) for x in t))
+    def note(self):return json.loads(self.dll.zd_note(self.h) or b'{}')
     def stats(self):
-        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('mapped','scratch','scratch_sets','selections','exact_scores'),a.tolist()))
+        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held'),a.tolist()))
     def close(self):
         if self.h:self.dll.zd_close(self.h);self.h=None
     def __enter__(self):return self

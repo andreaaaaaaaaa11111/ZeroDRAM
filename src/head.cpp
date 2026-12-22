@@ -70,11 +70,13 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
             else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);
                 if(X){for(int r=0;r<n;r++)for(int i=0;i<X;i+=4)std::memcpy(a0.codes2+r*X+i,a0.codes+r*D+4*w.wide[size_t(i/4)],4);m->isa->pack(a0.codes2,n,size_t(X),a0.packed2);}}
             std::vector<Track> t(size_t(parts*c),Track(size_t(k)));
+            for(const Part& area:m->parts){
+            if(m->feed)m->table.t.base=m->feed->take(area.piece);
             z->pool.run(parts,[&](int part,int id){
                 Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];alignas(64) int32_t sums[4*R];
                 // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift and factor remove both.
-                const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int e=w.t.panels*(part+1)/parts;
-                for(int p=w.t.panels*part/parts,u;p<e;p+=u){
+                const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int count=area.last-area.first,e=area.first+count*(part+1)/parts;
+                for(int p=area.first+count*part/parts,u;p<e;p+=u){
                     u=tree?1:std::min(4,e-p);
                     if(tree){const Row x2[]={{s,a0.rest,a0.xs},{s+D,a0.rest,a0.xs+D/4}};tree_dot(w.t,p,2,x2,a.acc);}
                     else{
@@ -91,6 +93,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
                         const Query& y=q[size_t(r)];const int32_t shift[]={-off*y.sum[0],-off*y.sum[1]},*d=a.acc+j*R*R;
                         mine[r].panel(d+r*R,d+(c+r)*R,shift,sums+j*R,factor,near,m->compact?scale:nullptr,uint32_t(v),y);}}
                 }});
+            if(m->feed)m->feed->drop(area.piece);}
             alignas(16) int16_t row[8192];int64_t exact=0;
             for(int r=0;r<c;r++){
                 Track all{size_t(k)};for(int p=0;p<parts;p++){Track& o=t[size_t(p*c+r)];for(float l:o.low)all.lower(l);all.v.insert(all.v.end(),o.v.begin(),o.v.end());}
@@ -98,7 +101,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
                 uint32_t* id=ids+size_t(at+r)*k;float* best=scores+size_t(at+r)*k;int got=0;const float* v=x+size_t(at+r)*D;
                 for(const auto& o:all.v){
                     const double u=double(o.upper)*q[size_t(r)].unit;if(got==k&&u+std::fabs(u)*0x1p-50<double(best[k-1]))break;
-                    tree_row(w.t,int(o.id/R),int(o.id%R),row);const float f=m->score(row,v,int(o.id));exact++;const uint32_t token=m->compact?m->order[o.id]:o.id;
+                    m->column(int(o.id),row);const float f=m->score(row,v,int(o.id));exact++;const uint32_t token=m->compact?m->order[o.id]:o.id;
                     int i=got<k?got++:f>best[k-1]||(f==best[k-1]&&token<id[k-1])?k-1:-1;if(i<0)continue;
                     for(;i&&(f>best[i-1]||(f==best[i-1]&&token<id[i-1]));i--){best[i]=best[i-1];id[i]=id[i-1];}
                     best[i]=f;id[i]=token;
@@ -110,7 +113,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
     }catch(const std::exception& e){zd::report(e.what());return 1;}
 }
 extern "C" int zd_scores(zd_model* m,const float* x,float* out){
-    alignas(16) int16_t row[8192];
-    for(int t=0;t<m->h.vocab;t++){tree_row(m->table.t,t/R,t%R,row);out[m->compact?m->order[t]:uint32_t(t)]=m->score(row,x,t);}
+    alignas(16) int16_t row[8192];if(m->feed){zd::report("all scores need a model without a memory limit");return 1;}
+    for(int t=0;t<m->h.vocab;t++){m->column(t,row);out[m->compact?m->order[t]:uint32_t(t)]=m->score(row,x,t);}
     return 0;
 }

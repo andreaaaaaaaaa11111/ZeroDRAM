@@ -10,7 +10,7 @@ flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -I
 sme=(); [[ $(uname) = Darwin ]] && sme=(-march=armv8.6-a+sme2) # elsewhere this file compiles to an empty tier
 pids=()
 sha=(); [[ $(uname) = Darwin ]] && sha=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
-for f in engine head neon round pack; do "${CXX:-c++}" "${flags[@]}" ${sha[@]+"${sha[@]}"} -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in engine head neon round pack text; do "${CXX:-c++}" "${flags[@]}" ${sha[@]+"${sha[@]}"} -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
 "${CXX:-c++}" "${flags[@]}" ${sme[@]+"${sme[@]}"} -c src/sme.cpp -o "$obj/sme.o" & pids+=($!)
 for p in "${pids[@]}"; do wait "$p"; done
 if [[ $(uname) = Darwin ]]; then kind=-dynamiclib; ext=dylib; else kind=-shared; ext=so; fi

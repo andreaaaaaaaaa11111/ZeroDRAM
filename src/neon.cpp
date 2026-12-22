@@ -248,18 +248,18 @@ bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes
         c.low[v]=uint8_t(low);c.shift[v]=uint8_t(12*(wide?4:low-2));c.unit[v]=1ull<<c.shift[v];c.tag[v]=uint16_t(shape<<12|(wide?low-7:0)<<14);}
     return true;
 }
-bool tree_check(const Tree& t,int p,int64_t bytes,uint8_t* second){
+bool tree_check(const Tree& t,int p,int64_t from,int64_t to,uint8_t* second){
     const int64_t groups=t.k/4;
     if(!t.codes){
         const Panel& q=t.dir[p];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1-(t.compact&&!d));}
         if(c[0]>groups||c[1]>groups||(t.compact?q.count[0][0]||q.count[1][7]:c[0]!=groups||c[1]))return false;
-        const int64_t head=((c[0]+c[1])*(t.narrow?1:2)+15)/16*16;if(q.at<0||q.at%16||q.at>bytes-head-b)return false;
+        const int64_t head=((c[0]+c[1])*(t.narrow?1:2)+15)/16*16;if(q.at<from||q.at%16||q.at>to-head-b)return false;
         std::vector<uint8_t> seen(static_cast<size_t>(groups));
         for(int64_t j=0;j<c[0]+c[1];j++){const int64_t g=t.narrow?t.base[q.at+j]:reinterpret_cast<const uint16_t*>(t.base+q.at)[j];const uint8_t bit=j<c[0]?1:2;if(g>=groups||(seen[size_t(g)]&bit))return false;seen[size_t(g)]|=bit;if(bit==2)second[g]=1;}
         return true;
     }
-    constexpr int64_t slack=64*6+16;const int64_t at=t.at[p],head=int64_t(sizeof(Coded))+(groups+31)/32*16;if(at<0||at%16||at>bytes-head)return false; // a batch reads less than 6 bytes per block
-    const Order o(t,p);const uint8_t *classes=t.base+at+sizeof(Coded),*limit=t.base+bytes-slack;int64_t raw=0,used=0;
+    const int64_t at=t.at[p],head=int64_t(sizeof(Coded))+(groups+31)/32*16;if(at<from||at%16||at>to-head)return false; // damaged codes read less than 6 bytes per block of a batch beyond the end, see SPARE
+    const Order o(t,p);const uint8_t *classes=t.base+at+sizeof(Coded),*limit=t.base+to;int64_t raw=0,used=0;
     for(int64_t g=0;g<(groups+31)/32*32;g++){const int v=classes[g/32*16+g%16]>>(g&16?4:0)&15;if(!v)continue;if(g>=groups)return false;raw+=t.codes->low[v];used++;if(t.compact&&t.codes->low[v]>6)second[g]=1;}
     if(raw!=(o.stream-o.data)/16||o.data>limit||o.stream-o.data>limit-o.data)return false;
     int64_t total=0;for(int j=0;j<7;j++)total+=o.size[j];if(total>limit-o.stream)return false;

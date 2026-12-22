@@ -13,7 +13,7 @@ def table(m):
 def states(m,ids,step=256):
     with m.session(len(ids)) as s:return np.concatenate([zd.run([(s,ids[i:i+step])])[0] for i in range(0,len(ids),step)])
 def main(teacher,tokens,paths):
-    t=load(teacher);sets=np.load(tokens);models=[zd.Model(p,4,verify=False) for p in paths];W=[table(m) for m in models]
+    t=load(teacher);sets=np.load(tokens);models=[zd.Model(p,4) for p in paths];W=[table(m) for m in models]
     for name in sets.files:
         r=np.zeros((len(models)+1,3));n=0;docs=[]
         for d in sets[name]:

@@ -124,7 +124,7 @@ def layers(m,S,P,ids,table,delta,lam=.01,jobs=4,rows=16,log=print):
             Z=X*s[:,None];return X.T@Z,Z.T@Y,Z.sum(0,dtype='d'),s@Y,float(s.sum())
         for u in pool.map(one,parts):a+=u[0];b+=u[1];sx+=u[2];sy+=u[3];w+=u[4]
         mx=sx/w;my=sy/w;a=a/w-np.outer(mx,mx);b=b/w-np.outer(mx,my);t=lam*np.trace(a)/k;W=np.linalg.solve(a+np.eye(k)*t,b+t*W0).astype('f')
-        ip,op=place(m,P,l,i);q,u,c,size,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],importance(S,l,i,op) if 'G' in S else fisher(S,l,i)[op],delta);total+=size
+        ip,op=place(m,P,l,i);q,u,c,size,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],importance(S,l,i,op) if 'G' in S else fisher(S,l,i)[op],delta(l,i) if callable(delta) else delta);total+=size
         R=np.empty_like(W);R[np.ix_(ip,op)]=q*(c*u[:,None]);mx=mx.astype('f');my=my.astype('f');out[-1][i]=dict(q=q,a=u,c=c,mean=mx[ip],bias=my[op],real=real);bias=my-mx@R
         return lambda X:X@R+bias
     flat=lambda x:x.reshape(-1,D);norm=lambda x,n:x/rms(x)*n

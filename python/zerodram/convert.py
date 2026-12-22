@@ -1,12 +1,12 @@
 """Convert an INT8 ONNX export of a small Llama-type model (tested: SmolLM2 135M and 360M) into one .zdram file.
 The integers are not changed: every matrix is read back through the C decoder and compared with the source.
-Usage: zerodram convert MODEL.onnx OUT.zdram [--small]   --small: coded storage, smaller and slower"""
-import ctypes as C,hashlib,json,os,struct,sys
+The tokenizer of the release (tokenizer.json, tokenizer_config.json) becomes part of the file."""
+import hashlib,json,os,struct
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from .tree import Coder,pack
-PAGE=16384;NAMES=('q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')
+HEAD=4096;NAMES=('q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')
 def need(ok,message):
     if not ok:raise ValueError(message)
 def digest(path):
@@ -14,6 +14,12 @@ def digest(path):
     with open(path,'rb') as f:
         while b:=f.read(1<<22):h.update(b)
     return h.hexdigest()
+def seal(path):
+    """Write the checksum into the header of a finished file."""
+    with open(path,'r+b') as f:
+        top=bytearray(f.read(HEAD));top[DIGEST:DIGEST+32]=bytes(32);h=hashlib.sha256(top)
+        while b:=f.read(1<<22):h.update(b)
+        f.seek(DIGEST);f.write(h.digest())
 def rotary(positions,theta):
     """Correctly rounded sine and cosine. For theta 1e5 a table of last-bit corrections reproduces ONNX Runtime."""
     f=(1/(np.float32(theta)**(np.arange(0,64,2,dtype='f')/np.float32(64)))).astype('f');a=(np.arange(positions,dtype='f')[:,None]*f[None]).astype('f').astype('d')
@@ -46,32 +52,38 @@ def interleave(a,b):
 def upward(q,t='f'):
     """FP32 (or half precision) values that are not below q."""
     q=q*(1+2**-50);n=q.astype(t);return np.where(n.astype('d')<q,np.nextafter(n,np.array(np.inf,t)),n).astype(t)
+HEADER='<8s12q'+'3q2f'+'12q2f2i32s';DIGEST=struct.calcsize(HEADER)-32
 class File:
-    """Writes one .zdram file, format 3. The layout is described in src/model.hpp."""
-    def __init__(self,path):self.f=open(path,'wb');self.at=PAGE
+    """Writes one .zdram file, format 4. The layout is described in src/model.hpp."""
+    def __init__(self,path):self.path=path;self.f=open(path,'wb');self.at=HEAD;self.small=0
     def __enter__(self):return self
     def __exit__(self,*_):self.f.close()
     def put(self,a,align=64):
-        a=np.ascontiguousarray(a);self.at=(self.at+align-1)//align*align;self.f.seek(self.at);self.f.write(memoryview(a).cast('B'));self.at+=a.nbytes;return self.at-a.nbytes
+        a=np.frombuffer(a,'u1') if isinstance(a,bytes) else np.ascontiguousarray(a);self.at=(self.at+align-1)//align*align;self.f.seek(self.at);self.f.write(memoryview(a).cast('B'));self.at+=a.nbytes;return self.at-a.nbytes
     def trees(self,trees,kind,small,jobs=4):
-        """Write weight matrices. trees: arguments of pack. Returns one directory offset per matrix and the offset of the codes."""
+        """Write all weight matrices, the token table first, then those of the layers in the order of their use. trees: arguments
+        of pack. Returns one directory offset per matrix and the offset of the codes. Everything else follows."""
         with ThreadPoolExecutor(jobs) as e:
             coder=Coder(kind).train(trees,e.map) if small else None;out=[]
             for o,d in e.map(lambda t:pack(*t,coder=coder),trees):
-                at=self.put(o,64);d=d+at if small else d
-                if not small:d['at']+=at
-                out.append(self.put(d.view('u1')))
-        return out,self.put(np.concatenate([coder.lengths.ravel(),coder.classes])) if small else 0
+                at=self.put(o,16)
+                if small:d=d+at
+                else:d['at']+=at
+                out.append(d)
+        self.at=self.small=(self.at+63)//64*64;return [self.put(d.view('u1')) for d in out],self.put(np.concatenate([coder.lengths.ravel(),coder.classes])) if small else 0
     def halves(self,x):
         """Half precision numbers and their unit."""
         u=float(np.abs(x).max()) or 1.;return self.put((np.asarray(x,'d')/u).astype('<f2')),u
-    def finish(self,kind,small,dim,hidden,kv,heads,vocab,positions,theta,head,layers):
+    def finish(self,kind,small,dim,hidden,kv,heads,vocab,positions,theta,head,layers,text=None,note=None):
         t=rotary(positions,theta) if kind==0 else rotary(128*(positions+127)//128,theta)[:,np.r_[:128,:positions:128]];head=dict(head,cos=self.put(t[0]),sin=self.put(t[1]))
         rec=[struct.pack('<'+'3q2f'*4+'8q7fi',*[x for y in l['m'] for x in y],*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd','cache')],*l.get('scales',[1]*7),0) for l in layers]
-        head['layer']=self.put(np.frombuffer(b''.join(rec),'u1'));size=(self.at+4096+PAGE-1)//PAGE*PAGE;self.f.truncate(size);self.f.seek(0) # room for reads beyond the last stream
-        self.f.write(struct.pack('<8s14q2f10q2f2i',b'ZDARBOR\0',3,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,*head['table'],
-            *[head.get(k,0) for k in ('codes','tnorm','order','place','inv','cos','sin','norm','input','layer')],head.get('scale',1),1e-5,head.get('zero',0),0));return size
-def write_compact(path,m,positions=8192,theta=1e5,small=True):
+        head['layer']=self.put(b''.join(rec))
+        if text:head['text']=self.put(text)
+        if note:b=json.dumps(note,ensure_ascii=False).encode();head['note']=self.put(struct.pack('<I',len(b))+b)
+        size=(self.at+1024+4095)//4096*4096;self.f.truncate(size);self.f.seek(0) # room for reads beyond the last item
+        self.f.write(struct.pack(HEADER,b'ZDARBOR\0',4,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,self.small,*head['table'],
+            *[head.get(k,0) for k in ('codes','tnorm','order','place','inv','cos','sin','norm','input','layer','text','note')],head.get('scale',1),1e-5,head.get('zero',0),0,bytes(32)));self.f.flush();seal(self.path);return size
+def write_compact(path,m,positions=8192,theta=1e5,small=True,text=None,note=None):
     """Write a compact model. A matrix is (q, scale, bias): trellis integers [inputs, columns] with a scale and a bias per
     column. The token table is stored in the given order of tokens and has no bias. small: coded storage."""
     D,V=m['table'][0].shape;every=[m['table']]+[x for l in m['layers'] for x in l['m']]
@@ -82,12 +94,13 @@ def write_compact(path,m,positions=8192,theta=1e5,small=True):
         q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);index='<u2' if V<=65536 else '<u4';half=lambda x:f.put(np.asarray(x,'<f2'))
         head=dict(table=tree(q,scale),codes=codes,tnorm=half(upward(np.sqrt((q.astype('i8')**2).sum(0).astype('d')),'e')),order=f.put(order.astype(index)),place=f.put(place.astype(index)),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
         rec=[dict(m=[tree(*x) for x in l['m']],cache=f.put(l['cache'].astype('u1')),**{k:half(l[k]) for k in ('n1','z1','n2','z2','ao','zo','zd')}) for l in m['layers']]
-        l=m['layers'][0];kv=len(l['cache']);return f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec)
-def convert(path,dest,positions=8192,theta=1e5,small=False,log=lambda s:print(s,file=sys.stderr)):
+        l=m['layers'][0];kv=len(l['cache']);return f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec,text,note)
+def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
+    """small: coded storage, smaller and slower. text: see text.py. note: what `info` shows, for example the licence of the model."""
     path,dest=Path(path),Path(dest);m=source(path);D=m['table'].shape[1];V=len(m['table']);first=m['layers'][0]
     heads=first['q_proj'][0].shape[1]//64;kv=first['k_proj'][0].shape[1]//64;hidden=first['gate_proj'][0].shape[1]
     need(heads*64==D and first['q_proj'][0].shape[1]%64==0,'attention heads must have 64 dimensions');need(V%32==0 and hidden%32==0,'unsupported geometry')
-    tmp=dest.with_suffix('.tmp')
+    tmp=dest.with_suffix('.tmp');note=dict(kind='exact',source=path.name,source_sha256=digest(path),int8_bytes=sum(l[k][0].nbytes for l in m['layers'] for k in NAMES)+m['table'].nbytes,**note or {})
     w=[(np.concatenate([l[k][0] for k in NAMES[:3]],1),l['o_proj'][0],interleave(l['gate_proj'][0],l['up_proj'][0]),l['down_proj'][0]) for l in m['layers']];c=m['table'].astype('i2')-np.int16(m['zero'])
     with File(tmp) as f:
         at,codes=f.trees([(c.T,False,m['zero']-128)]+[(x,False) for l in w for x in l],'exact',small);at=iter(at)
@@ -95,14 +108,12 @@ def convert(path,dest,positions=8192,theta=1e5,small=False,log=lambda s:print(s,
         head=dict(table=tree(c.T),codes=codes,tnorm=f.put(upward(np.sqrt((c.astype('i8')**2).sum(1).astype('d')))),
             inv=f.put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])),norm=f.put(m['norm']),scale=m['scale'],zero=m['zero'])
         rec=[dict(m=[tree(x) for x in t],n1=f.put(l['n1']),n2=f.put(l['n2']),scales=[l[k][1] for k in NAMES]) for t,l in zip(w,m['layers'])]
-        size=f.finish(0,small,D,hidden,kv,heads,V,positions,theta,head,rec)
-    verify(tmp,m);raw=sum(w.nbytes for l in m['layers'] for k in NAMES for w in l[k][:1])+m['table'].nbytes
-    info=dict(format=3,kind='exact',storage='coded' if small else 'plain',file=dest.name,bytes=size,sha256=digest(tmp),source=path.name,source_sha256=digest(path),int8_bytes=raw,ratio=round(size/raw,4),layers=len(rec),dim=D,hidden=hidden,kv_heads=kv,vocab=V,positions=positions,rope_theta=theta)
-    os.replace(tmp,dest);Path(str(dest)+'.json').write_text(json.dumps(info,indent=1)+'\n');return info
+        size=f.finish(0,small,D,hidden,kv,heads,V,positions,theta,head,rec,text,note)
+    verify(tmp,m);os.replace(tmp,dest);return dict(note,bytes=size,ratio=round(size/note['int8_bytes'],4))
 def verify(path,m):
     """Decode every matrix with the engine and compare it with the source."""
     from .core import library
-    d=library();h=d.zd_open(str(path).encode(),1,0);need(h,'verification: '+d.zd_error().decode())
+    d=library();h=d.zd_open(str(path).encode(),1,0,0);need(h,'verification: '+d.zd_error().decode())
     try:
         def check(l,i,w):
             k,n=w.shape;o=np.empty((n//32,k//4,32,4),'i2');need(not d.zd_unfold(h,l,i,o.ctypes.data),'verification');need(np.array_equal(o.transpose(1,3,0,2).reshape(k,n),w),f'verification of layer {l}, matrix {i}')

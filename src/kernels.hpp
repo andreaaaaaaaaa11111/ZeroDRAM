@@ -39,7 +39,7 @@ void tree_second(const Tree&,int panel,const int16_t* slot,int slots,int8_t* out
 void tree_row(const Tree&,int panel,int column,int16_t* out);
 bool tree_table(const uint8_t* lengths,uint32_t* table);                           // code lengths [SHAPES][256]; false: not prefix codes
 bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes&);
-bool tree_check(const Tree&,int panel,int64_t bytes,uint8_t* second);              // everything stays inside the file; marks groups with second digits
+bool tree_check(const Tree&,int panel,int64_t from,int64_t to,uint8_t* second);    // everything lies in this part of the file; marks groups with second digits
 struct Isa{
     const char* name;int bias;                             // constant already subtracted from the codes: 0 or 128
     void (*pack)(const uint8_t* x,int rows,size_t k,uint8_t* xp);

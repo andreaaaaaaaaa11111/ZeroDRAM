@@ -10,7 +10,7 @@ def best(f,n):
     return sorted(v)[len(v)//2]
 for p in sys.argv[2].split(','):
     for c in sys.argv[1].split(','):
-        T,kind,n=c.split(':');T,n=int(T),int(n);m=ms.get((p,T)) or ms.setdefault((p,T),zd.Model(p,T,verify=False))
+        T,kind,n=c.split(':');T,n=int(T),int(n);m=ms.get((p,T)) or ms.setdefault((p,T),zd.Model(p,T))
         if kind=='prefill':
             ss=[m.session(n+1) for _ in range(5)];it=iter(ss);v=best(lambda:next(it).append(ids[:n]),5)
         elif kind=='step':
