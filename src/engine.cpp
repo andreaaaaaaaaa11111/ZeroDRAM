@@ -15,7 +15,6 @@ thread_local std::string message;
 int64_t start(const Tree& t,int p){return t.codes?t.at[p]:t.dir[p].at;} // of a panel, in the file
 constexpr float ALPHA=0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
 constexpr int SEGMENT=512;                 // prompt rows in flight; bounds the workspace, cannot change a result
-constexpr int SLOTS=2;                     // unfolded layers kept at the same time
 int fast_cores(){
 #if defined(__APPLE__)
     static const int n=[]{int v=0;size_t s=sizeof v;return sysctlbyname("hw.perflevel0.logicalcpu",&v,&s,nullptr,0)||v<1?4:v;}();return n;
@@ -73,11 +72,16 @@ struct Decoder{
     }
     void normed(int l,bool second,const float* x,float* b,int c,Range* range){ // input of the first or second half of a layer
         const Layer& f=m.l[size_t(l)];if(m.compact)norm(x,second?f.h2:f.h1,second?f.z2:f.z1,b,c,D,m.h.eps,range);else norm<float>(x,second?f.n2:f.n1,nullptr,b,c,D,m.h.eps,range);}
+    // f(first panel, count) for all panels. Packed weights come in pieces, which stay in memory only until f returns.
+    template<class Fn> void pieces(Matrix& w,const int8_t* ring,Fn&& f){
+        if(ring||!m.feed){f(0,w.t.panels);return;}
+        for(const Part& p:w.part){w.t.base=m.feed->take(p.piece);f(p.first,p.last-p.first);m.feed->drop(p.piece);}}
     void project(int l,Block& k,const Quant* q,Scratch* team,Arena& a,const int8_t* ring,float* queries){ // Q, K, V and the cache rows
-        const Layer& f=m.l[l];const int qp=H*HD/R,kp=G*HD/R;const float *ct=m.at<float>(m.h.cos),*st=m.at<float>(m.h.sin),*co[R],*si[R];float turn[R][2][32];
+        Layer& f=m.l[size_t(l)];const int qp=H*HD/R,kp=G*HD/R;const float *ct=m.at<float>(m.h.cos),*st=m.at<float>(m.h.sin),*co[R],*si[R];float turn[R][2][32];
         encode(m,a,k.b,q,k.c,f.m[0],!ring);const float scale[]={f.q,f.k,f.v};const int half=m.compact?16:32;const int cut[]={0,qp,qp+kp,qp+2*kp};
-        if(m.compact)product(m,team,a,a,q,k.c,f.m[0],ring,0,cut[3],1,1,a.row,size_t(width),false);
-        else for(int i=0;i<3;i++)product(m,team,a,a,q,k.c,f.m[0],ring,cut[i],cut[i+1]-cut[i],scale[i],scale[i],a.row+cut[i]*R,size_t(width),false);
+        pieces(f.m[0],ring,[&](int first,int count){
+            if(m.compact)product(m,team,a,a,q,k.c,f.m[0],ring,first,count,1,1,a.row+first*R,size_t(width),false);
+            else for(int i=0;i<3;i++){const int p=std::max(first,cut[i]),n=std::min(first+count,cut[i+1])-p;if(n>0)product(m,team,a,a,q,k.c,f.m[0],ring,p,n,scale[i],scale[i],a.row+p*R,size_t(width),false);}});
         for(int r=0;r<k.c;r++){
             const size_t pos=size_t(k.pos[r]);co[r]=ct+pos*32;si[r]=st+pos*32;if(!m.compact)continue;
             const float *c0=ct+pos%128*32,*s0=st+pos%128*32,*c1=ct+(128+pos/128)*32,*s1=st+(128+pos/128)*32;co[r]=turn[r][0];si[r]=turn[r][1]; // sum of two angles
@@ -162,80 +166,88 @@ struct Decoder{
         for(int r=from;r<k.c;r++){float* b=k.b+size_t(r)*D;for(int d=0;d<D;d+=4)vst1q_f32(b+d,vsubq_f32(vmulq_f32(vld1q_f32(b+d),load(f.ao+d)),load(f.zo+d)));}
     }
     void add(int l,int i,const float* in,const Quant* q,int c,Scratch* team,Arena& a,const int8_t* ring,float scale,float* x){ // x += in * matrix i
-        const Matrix& w=m.l[size_t(l)].m[i];encode(m,a,in,q,c,w,!ring);product(m,team,a,a,q,c,w,ring,0,w.t.panels,scale,scale,x,size_t(D),true);}
+        Matrix& w=m.l[size_t(l)].m[i];encode(m,a,in,q,c,w,!ring);pieces(w,ring,[&](int first,int count){product(m,team,a,a,q,c,w,ring,first,count,scale,scale,x+first*R,size_t(D),true);});}
     void gate(int l,const float* b,float* w,const Quant* q,int c,Scratch* team,Arena& a,const int8_t* ring,Range* range){
-        const Layer& f=m.l[size_t(l)];const Matrix& t=f.m[2];encode(m,a,b,q,c,t,!ring);const int step=team?2:8,parts=(t.t.panels+step-1)/step;Range part[8192/16][2];
-        split(team,a,parts,[&](int s,Arena& own){ // a panel holds 16 gate columns and the 16 matching up columns
-            const int p=s*step,n=std::min(step,t.t.panels-p);product(m,nullptr,a,own,q,c,t,ring,p,n,f.g,f.u,own.row,8*R,false);
-            for(int r=0;r<c;r++){
-                const float* i=own.row+size_t(r)*8*R;float* o=w+size_t(r)*M+p*16;const float16_t* mean=f.zd?f.zd+p*16:nullptr;F lo=vdupq_n_f32(team||!s?0.f:range[r].lo),hi=vdupq_n_f32(team||!s?0.f:range[r].hi);
-                for(int j=0;j<n;j++,i+=R,o+=16)for(int g=0;g<16;g+=4){const F u=vld1q_f32(i+g);F v=vmulq_f32(vmulq_f32(u,sigmoid(u)),vld1q_f32(i+16+g));if(mean)v=vsubq_f32(v,load(mean+j*16+g));vst1q_f32(o+g,v);lo=vminq_f32(lo,v);hi=vmaxq_f32(hi,v);}
-                (team?part[s][r]:range[r])={vminvq_f32(lo),vmaxvq_f32(hi)};
-            }
-        });
+        Layer& f=m.l[size_t(l)];Matrix& t=f.m[2];encode(m,a,b,q,c,t,!ring);const int step=team?2:8;Range part[1024][2];int parts=0;
+        pieces(t,ring,[&](int first,int count){
+            const int n0=(count+step-1)/step;
+            split(team,a,n0,[&](int s,Arena& own){ // a panel holds 16 gate columns and the 16 matching up columns
+                const int p=first+s*step,n=std::min(step,first+count-p);product(m,nullptr,a,own,q,c,t,ring,p,n,f.g,f.u,own.row,8*R,false);
+                for(int r=0;r<c;r++){
+                    const float* i=own.row+size_t(r)*8*R;float* o=w+size_t(r)*M+p*16;const float16_t* mean=f.zd?f.zd+p*16:nullptr;F lo=vdupq_n_f32(team||!p?0.f:range[r].lo),hi=vdupq_n_f32(team||!p?0.f:range[r].hi);
+                    for(int j=0;j<n;j++,i+=R,o+=16)for(int g=0;g<16;g+=4){const F u=vld1q_f32(i+g);F v=vmulq_f32(vmulq_f32(u,sigmoid(u)),vld1q_f32(i+16+g));if(mean)v=vsubq_f32(v,load(mean+j*16+g));vst1q_f32(o+g,v);lo=vminq_f32(lo,v);hi=vmaxq_f32(hi,v);}
+                    (team?part[parts+s][r]:range[r])={vminvq_f32(lo),vmaxvq_f32(hi)};
+                }
+            });
+            parts+=n0;});
         if(team)for(int r=0;r<c;r++){range[r]={};for(int s=0;s<parts;s++){range[r].lo=std::min(range[r].lo,part[s][r].lo);range[r].hi=std::max(range[r].hi,part[s][r].hi);}}
     }
-    void unfold(int l,int j,int parts,int8_t* ring){
-        const Layer& f=m.l[l];const uint8_t* base=m.feed?m.feed->take(l):m.base;
-        for(const auto& w:f.m){
-            Tree t=w.t;t.base=base;
-            for(int p=t.panels*j/parts,e=t.panels*(j+1)/parts;p<e;p++){
-                tree_unfold(t,p,ring+w.at+size_t(p)*R*t.k,reinterpret_cast<int32_t*>(ring+w.sums)+p*R);
-                if(w.extra()&&w.rank[size_t(p)]>=0)tree_second(t,p,w.slot.data(),int(w.wide.size()),ring+w.second+size_t(w.rank[size_t(p)])*R*w.extra());}}
+    // The two halves of a layer: attention with its projections (matrices 0 and 1), then the gated part (2 and 3). Their unfolded
+    // weights have different places in the ring, so one half can be prepared while the other one is in use.
+    void unfold(int u,int j,int parts,int8_t* ring){ // share j of a half. With a feed: its piece j, if there is one
+        const auto panels=[&](const Matrix& w,const uint8_t* base,int p,int e){
+            for(Tree t=w.t;p<e;p++){
+                t.base=base;tree_unfold(t,p,ring+w.at+size_t(p)*R*t.k,reinterpret_cast<int32_t*>(ring+w.sums)+p*R);
+                if(w.extra()&&w.rank[size_t(p)]>=0)tree_second(t,p,w.slot.data(),int(w.wide.size()),ring+w.second+size_t(w.rank[size_t(p)])*R*w.extra());}};
+        for(int i=u%2*2,e=i+2;i<e;i++){
+            const Matrix& w=m.l[size_t(u/2)].m[i];
+            if(!m.feed){panels(w,m.base,w.t.panels*j/parts,w.t.panels*(j+1)/parts);continue;}
+            const int n=int(w.part.size());if(j>=0&&j<n){const Part& p=w.part[size_t(j)];panels(w,m.feed->take(p.piece),p.first,p.last);m.feed->drop(p.piece);}
+            j-=n;}
     }
-    // Row domain, one layer of one block. ready() runs after the cache rows are written and returns false to stop.
-    template<class Fn> bool layer(int l,Block& k,Scratch* team,Arena& a,const int8_t* ring,Fn&& ready){
-        const Layer& f=m.l[l];const bool last=l+1==m.h.layers;Quant q[R];
+    // Row domain, half of a layer for one block. ready() runs after the cache rows are written and returns false to stop.
+    template<class Fn> bool half(int u,Block& k,Scratch* team,Arena& a,const int8_t* ring,Fn&& ready){
+        const int l=u/2;const Layer& f=m.l[size_t(l)];const bool last=l+1==m.h.layers;Quant q[R];
         auto scale=[&](int from){for(int r=from;r<k.c;r++)q[r]=quant(k.range[r]);};
-        if(l==1&&m.fault.exchange(false,std::memory_order_relaxed))return false;
-        if(!l)embed(k);
-        scale(0);project(l,k,q,team,a,ring,a.w);if(!ready())return false;
-        int from=0;if(last)while(from<k.c&&!k.hidden[from])from++; // later layers do not exist, so other rows end here
-        const int c=k.c-from;if(!c)return true;
-        float *x=k.x+size_t(from)*D,*b=k.b+size_t(from)*D;
-        if(m.compact)attend(l,k,from,team,a,a.w);else attention(l,k,from,a,a.w);
-        for(int r=from;r<k.c;r++)k.range[r]=span(k.b+size_t(r)*D,D);
-        scale(from);add(l,1,b,q+from,c,team,a,ring,f.so,x);normed(l,true,x,b,c,k.range+from);
+        int from=0;if(last)while(from<k.c&&!k.hidden[from])from++; // nothing follows the last layer, so rows without a result end at their cache rows
+        const int c=k.c-from;float *x=k.x+size_t(from)*D,*b=k.b+size_t(from)*D;
+        if(u%2==0){
+            if(l==1&&m.fault.exchange(false,std::memory_order_relaxed))return false;
+            if(!l)embed(k);
+            scale(0);project(l,k,q,team,a,ring,a.w);if(!ready())return false;
+            if(!c)return true;
+            if(m.compact)attend(l,k,from,team,a,a.w);else attention(l,k,from,a,a.w);
+            for(int r=from;r<k.c;r++)k.range[r]=span(k.b+size_t(r)*D,D);
+            scale(from);add(l,1,b,q+from,c,team,a,ring,f.so,x);normed(l,true,x,b,c,k.range+from);return true;
+        }
+        if(!c)return true;
         scale(from);gate(l,b,a.w,q+from,c,team,a,ring,k.range+from);
         scale(from);add(l,3,a.w,q+from,c,team,a,ring,f.d,x);
         if(!last)normed(l+1,false,x,b,c,k.range+from);
         else for(int r=0;r<c;r++)if(k.hidden[from+r])norm<float>(x+size_t(r)*D,m.at<float>(m.h.norm),nullptr,k.hidden[from+r],1,D,m.h.eps,k.range+from+r);
         return true;
     }
-    // All layers of several blocks without a barrier. Tasks are numbered layer by layer: first the pieces of the
-    // unfolded weights, then the blocks. A task depends only on lower numbers, so taking them in order cannot deadlock.
-    // A block needs its own previous layer and the cache rows of the blocks before it, not their results.
+    int shares()const{size_t n=size_t(2*z.pool.size());if(m.feed){n=0;for(auto& f:m.l)for(int i=0;i<4;i+=2)n=std::max(n,f.m[i].part.size()+f.m[i+1].part.size());}return int(n);} // tasks that unfold half a layer
+    // All layers of several blocks without a barrier. Tasks are numbered half by half: first the shares of the unfolded
+    // weights, then the blocks. A task depends only on lower numbers, so taking them in order cannot deadlock.
+    // A block needs its own previous half and the cache rows of the blocks before it, not their results.
     void flow(std::vector<Block>& v,const int32_t* cancel){
-        const int B=int(v.size()),L=int(m.h.layers);
+        const int B=int(v.size()),N=int(2*m.h.layers);if(m.feed)m.feed->start(0);
         auto cancelled=[&]{return cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED);};
         if(B==1&&v[0].c<=2&&!(m.flags&ZD_SCALAR)){ // straight from the packed weights
-            Scratch* team=z.pool.size()>1?&z:nullptr;
-            for(int l=0;l<L;l++){
-                need(!cancelled(),"cancelled");if(m.feed){const uint8_t* base=m.feed->take(l);for(auto& w:m.l[size_t(l)].m)w.t.base=base;}
-                need(layer(l,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");if(m.feed)m.feed->drop(l);}
+            Scratch* team=z.pool.size()>1?&z:nullptr;for(int u=0;u<N;u++){need(!cancelled(),"cancelled");need(half(u,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");}
             return;
         }
-        if(!z.ring.p)z.ring=Map(m.fold*SLOTS);
-        z.big=true;const int T=std::min(z.pool.size(),B<fast_cores()?B+1:B),U=2*T;struct alignas(128) Cell{std::atomic<int> v{0};};
-        const size_t bn=size_t(B),ln=size_t(L);std::vector<Cell> done(bn),cache(bn),fold(ln),left(ln);for(int l=0;l<L;l++){fold[size_t(l)].v=U;left[size_t(l)].v=B;}
+        if(!z.ring.p)z.ring=Map(m.fold);
+        z.big=true;const int T=std::min(z.pool.size(),B<fast_cores()?B+1:B),U=shares();struct alignas(128) Cell{std::atomic<int> v{0};};int8_t* ring=reinterpret_cast<int8_t*>(z.ring.p);
+        std::vector<Cell> done(static_cast<size_t>(B)),cache(static_cast<size_t>(B)),fold(static_cast<size_t>(N)),left(static_cast<size_t>(N));for(size_t u=0;u<fold.size();u++){fold[u].v=U;left[u].v=B;}
         alignas(128) std::atomic<int> next{0};std::atomic<bool> stop{false},broken{false};
+        auto halt=[&]{stop=true;if(m.feed)m.feed->halt();};
         auto wait=[&](auto&& ok){for(int i=0;!ok();i++){if(stop.load(std::memory_order_relaxed))return false;if(i>4000)std::this_thread::yield();else relax();}return true;};
         z.pool.run(T,[&](int,int id){try{
-            for(int t;(t=next.fetch_add(1,std::memory_order_relaxed))<L*(U+B);){
-                const int l=t/(U+B),j=t%(U+B);int8_t* ring=reinterpret_cast<int8_t*>(z.ring.p)+m.fold*size_t(l%SLOTS);
-                if(cancelled())stop=true;
+            for(int t;(t=next.fetch_add(1,std::memory_order_relaxed))<N*(U+B);){
+                const int j=t%(U+B);const size_t u=size_t(t/(U+B));if(cancelled())halt();
                 if(j<U){
-                    if(l>=SLOTS&&!wait([&]{return !left[size_t(l-SLOTS)].v.load(std::memory_order_acquire);}))return;
-                    unfold(l,j,U,ring);if(fold[size_t(l)].v.fetch_sub(1,std::memory_order_acq_rel)==1&&m.feed)m.feed->drop(l);
-                    continue;
+                    if(u>1&&!wait([&]{return !left[u-2].v.load(std::memory_order_acquire);}))return;
+                    unfold(int(u),j,U,ring);fold[u].v.fetch_sub(1,std::memory_order_acq_rel);continue;
                 }
-                const size_t i=size_t(j-U);
-                if(!wait([&]{return !fold[size_t(l)].v.load(std::memory_order_acquire)&&done[i].v.load(std::memory_order_acquire)==l;}))return;
-                if(!layer(l,v[i],nullptr,z.arena[size_t(id)],ring,[&]{
+                const size_t i=size_t(j-U);const int l=int(u/2);
+                if(!wait([&]{return !fold[u].v.load(std::memory_order_acquire)&&done[i].v.load(std::memory_order_acquire)==int(u);}))return;
+                if(!half(int(u),v[i],nullptr,z.arena[size_t(id)],ring,[&]{
                     if(i&&!wait([&]{return cache[i-1].v.load(std::memory_order_acquire)>l;}))return false;
-                    cache[i].v.store(l+1,std::memory_order_release);return true;})){stop=true;return;}
-                done[i].v.store(l+1,std::memory_order_release);left[size_t(l)].v.fetch_sub(1,std::memory_order_acq_rel);
-            }}catch(...){broken=true;stop=true;}},T);
+                    cache[i].v.store(l+1,std::memory_order_release);return true;})){halt();return;}
+                done[i].v.store(int(u)+1,std::memory_order_release);left[u].v.fetch_sub(1,std::memory_order_acq_rel);
+            }}catch(...){if(!stop)broken=true;halt();}},T);
         need(!broken,"cannot read the weight file");need(!stop,cancelled()?"cancelled":"interrupted");
     }
     void space(int rows,int extra){const size_t n=size_t(rows)*size_t(2*D+extra)*4;if(z.work.n<n)z.work=Map(n);}
@@ -261,16 +273,16 @@ struct Decoder{
     }
     // Prompt domain: every activation tensor has one scale for the whole prompt, which costs four barriers per layer.
     void prompt(zd_session& s,const int64_t* ids,int t,float* hidden,const int32_t* cancel){
-        space(t,std::max(M,D));if(!z.ring.p)z.ring=Map(m.fold*SLOTS);z.big=true;
+        space(t,std::max(M,D));if(!z.ring.p)z.ring=Map(m.fold);z.big=true;
         float *x=reinterpret_cast<float*>(z.work.p),*b=x+size_t(t)*D,*w=b+size_t(t)*D;const int8_t* ring=reinterpret_cast<int8_t*>(z.ring.p);
-        std::vector<Block> v(size_t(t+R-1)/R);Pool& pool=z.pool;const int B=int(v.size()),U=2*pool.size(),L=int(m.h.layers);
+        std::vector<Block> v(size_t(t+R-1)/R);Pool& pool=z.pool;const int B=int(v.size()),U=shares(),L=int(m.h.layers);
         for(int i=0;i<t;i++){Block& k=v[size_t(i/R)];if(!(i%R)){k.x=x+size_t(i)*D;k.b=b+size_t(i)*D;}k.s[k.c]=&s;k.pos[k.c]=i;k.token[k.c++]=ids[i];}
         Quant q[R];auto merge=[&]{Range r;for(auto& k:v)for(int i=0;i<k.c;i++){r.lo=std::min(r.lo,k.range[i].lo);r.hi=std::max(r.hi,k.range[i].hi);}std::fill_n(q,R,quant(r));};
         auto each=[&](auto&& f){pool.run(B,[&](int i,int id){i=B-1-i;f(v[size_t(i)],size_t(i)*R,z.arena[size_t(id)]);});}; // longest attention rows first
         each([&](Block& k,size_t,Arena&){embed(k);});
         for(int l=0;l<L;l++){
             need(!(cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED)),"cancelled");if(l==1&&m.fault.exchange(false,std::memory_order_relaxed))fail("interrupted");
-            const Layer& f=m.l[l];const bool last=l+1==L;pool.run(U,[&](int j,int){unfold(l,j,U,reinterpret_cast<int8_t*>(z.ring.p));});
+            const Layer& f=m.l[l];const bool last=l+1==L;pool.run(2*U,[&](int j,int){unfold(2*l+j/U,j%U,U,reinterpret_cast<int8_t*>(z.ring.p));});
             merge();each([&](Block& k,size_t r,Arena& a){project(l,k,q,nullptr,a,ring,w+r*D);});
             each([&](Block& k,size_t r,Arena& a){attention(l,k,0,a,w+r*D,t);for(int i=0;i<k.c;i++)k.range[i]=span(k.b+size_t(i)*D,D);});
             merge();each([&](Block& k,size_t,Arena& a){add(l,1,k.b,q,k.c,nullptr,a,ring,f.so,k.x);normed(l,true,k.x,k.b,k.c,k.range);});
@@ -287,7 +299,7 @@ void finite(const float* x,int64_t n){for(int64_t i=0;i<n;i++)need(std::isfinite
 void zd_model::column(int spot,int16_t* row)const{
     const int p=spot/R;Tree t=table.t;
     if(feed){ // the part of the table with this panel may not be in memory
-        const Part& c=*std::find_if(parts.begin(),parts.end(),[&](const Part& x){return p<x.last;});t.base=feed->kept(c.piece);
+        const Part& c=*std::find_if(table.part.begin(),table.part.end(),[&](const Part& x){return p<x.last;});t.base=feed->kept(c.piece);
         if(!t.base){thread_local Map raw;const Piece one{start(t,p),p+1<t.panels?start(t,p+1):start(l[0].m[0].t,0)};if(raw.n<room(one))raw=Map(room(one));t.base=load(feed->fd(),one,raw.p);}
     }
     tree_row(t,p,spot%R,row);
@@ -340,37 +352,38 @@ void zd_model::open(const char* path,int64_t memory){
         }
         l.push_back(std::move(o));
     }
-    // Pieces: the layers, then the parts of the token table. In the file the table comes first.
-    const int L=int(h.layers);std::vector<Piece> piece;size_t most=0;int64_t sum=0;
-    for(int i=0;i<L;i++){const Piece p{start(l[size_t(i)].m[0].t,0),i+1<L?start(l[size_t(i)+1].m[0].t,0):h.small};need(p.from>=(i?piece.back().to:HEAD)&&p.from<=p.to&&p.to<=h.small,DAMAGED);piece.push_back(p);most=std::max(most,room(p));}
-    for(int p=0,n=table.t.panels;p<n;){
-        Piece c{p?start(table.t,p):HEAD,piece[0].from};int e=p+1;while(e<n&&(whole||room({c.from,start(table.t,e)})<=most))e++;
-        if(e<n)c.to=start(table.t,e);
-        need(c.from>=HEAD&&c.from<=c.to&&c.to<=piece[0].from,DAMAGED);parts.push_back({p,e,int(piece.size())});piece.push_back(c);p=e;}
+    // Pieces in the order of a pass: the layers, then the token table, which comes first in the file. The matrices follow each other.
+    std::vector<Matrix*> all{&table};for(auto& y:l)for(auto& w:y.m)all.push_back(&w);
+    std::vector<Piece> piece;size_t most=0;
+    for(size_t i=1;i<=all.size();i++){
+        Matrix& w=*all[i%all.size()];const bool first=i==all.size();const int64_t from=first?HEAD:start(w.t,0),to=first?start(all[1]->t,0):i+1<all.size()?start(all[i+1]->t,0):h.small;
+        for(int p=0,n=w.t.panels;p<n;){
+            Piece c{p?start(w.t,p):from,to};int e=p+1;while(e<n&&(whole||room({c.from,start(w.t,e)})<=WIDTH))e++;
+            if(e<n)c.to=start(w.t,e);
+            need(c.from>=from&&c.from<=c.to&&c.to<=to,DAMAGED);w.part.push_back({p,e,int(piece.size())});piece.push_back(c);most=std::max(most,room(c));p=e;}}
     std::vector<bool> keep(piece.size());size_t kept=0;
     if(!whole){
-        for(auto& p:piece)sum+=int64_t(room(p));
-        const double left=double(memory)-double(file.n)-double(most*Feed::SLOTS),share=std::max(0.,left/double(sum));double seen=0;
+        double sum=0,seen=0;for(auto& p:piece)sum+=double(room(p));
+        const double share=std::max(0.,(double(memory)-double(file.n)-double(most*Feed::SLOTS))/sum);
         for(size_t i=0;i<piece.size();i++){const size_t n=room(piece[i]);seen+=double(n);if(double(kept+n)<=share*seen){keep[i]=true;kept+=n;}} // evenly spread, so reading overlaps with computing
-        if(kept)held=Map(kept);most=0;for(size_t i=0;i<piece.size();i++)if(!keep[i])most=std::max(most,room(piece[i]));}
+        if(kept)held=Map(kept);}
     Sha sha;std::memset(top+offsetof(Header,digest),0,sizeof h.digest);sha.add(top,HEAD);int64_t at=HEAD;Map one(whole?0:most);kept=0;
-    auto check=[&](Matrix& w,const uint8_t* b,int first,int last,const Piece& p){
-        Tree t=w.t;t.base=b;std::vector<uint8_t> second(w.slot.size());
-        for(int i=first;i<last;i++){
+    for(Matrix* w:all)for(const Part& c:w->part){ // in the order of the file
+        Piece& p=piece[size_t(c.piece)];const bool stays=keep[size_t(c.piece)];Tree t=w->t;t.base=base;need(p.from==at,DAMAGED);at=p.to;
+        if(!whole){t.base=load(f.n,p,stays?held.p+kept:one.p);if(stays){p.base=t.base;kept+=room(p);}}
+        sha.add(t.base+p.from,size_t(p.to-p.from));std::vector<uint8_t> second(w->slot.size());
+        for(int i=c.first;i<c.last;i++){
             std::fill(second.begin(),second.end(),uint8_t(0));need(tree_check(t,i,p.from,p.to,second.data()),DAMAGED);bool any=false;
-            for(size_t g=0;g<second.size();g++)if(second[g]){any=true;w.slot[g]=0;}
-            if(any)w.rank[size_t(i)]=w.ranks++;}};
-    for(size_t n=0;n<piece.size();n++){
-        const size_t i=n<parts.size()?n+size_t(L):n-parts.size();Piece& p=piece[i];const uint8_t* b=base;need(p.from==at,DAMAGED);at=p.to;
-        if(!whole){b=load(f.n,p,keep[i]?held.p+kept:one.p);if(keep[i]){p.base=b;kept+=room(p);}}
-        sha.add(b+p.from,size_t(p.to-p.from));
-        if(i<size_t(L))for(auto& w:l[i].m)check(w,b,0,w.t.panels,p);else check(table,b,parts[n].first,parts[n].last,p);}
+            for(size_t g=0;g<second.size();g++)if(second[g]){any=true;w->slot[g]=0;}
+            if(any)w->rank[size_t(i)]=w->ranks++;}}
     sha.add(base+h.small,size_t(h.bytes-h.small));uint8_t digest[32];sha.end(digest);need(at==h.small&&!std::memcmp(digest,h.digest,32),"the weight file is damaged: its checksum does not match");
-    auto finish=[&](Matrix& w){for(size_t g=0;g<w.slot.size();g++)if(!w.slot[g]){w.slot[g]=int16_t(w.wide.size());w.wide.push_back(uint16_t(g));}};
-    finish(table);
-    for(auto& y:l){size_t n=0;
-        for(auto& w:y.m){finish(w);need(!compact||w.bias,DAMAGED);w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);w.second=n;n+=size_t(w.ranks)*R*size_t(w.extra());w.sums=n=(n+63)/64*64;n+=size_t(w.t.panels)*R*4;n=(n+63)/64*64;}
-        fold=std::max(fold,n);}
+    for(Matrix* w:all)for(size_t g=0;g<w->slot.size();g++)if(!w->slot[g]){w->slot[g]=int16_t(w->wide.size());w->wide.push_back(uint16_t(g));}
+    size_t part[2]={};const auto line=[](size_t n){return (n+63)/64*64;};
+    for(auto& y:l)for(int i=0;i<4;i+=2){size_t n=0;
+        for(int j=i;j<i+2;j++){Matrix& w=y.m[j];need(!compact||w.bias,DAMAGED);w.at=n;n+=size_t(w.t.panels)*R*size_t(w.t.k);w.second=n;w.sums=n=line(n+size_t(w.ranks)*R*size_t(w.extra()));n=line(n+size_t(w.t.panels)*R*4);}
+        part[i/2]=std::max(part[i/2],n);}
+    for(auto& y:l)for(int i=2;i<4;i++){y.m[i].at+=part[0];y.m[i].second+=part[0];y.m[i].sums+=part[0];}
+    fold=part[0]+part[1];
     if(!whole){feed.reset(new Feed(f.n,piece));f.n=-1;} // the feed closes it
 }
 extern "C" {

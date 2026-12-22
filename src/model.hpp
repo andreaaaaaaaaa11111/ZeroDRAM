@@ -28,8 +28,9 @@ struct Header{
 struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
 constexpr int64_t HEAD=4096; // the weights start here
 static_assert(sizeof(Header)==280&&sizeof(LayerFile)==224);
+struct Part{int first,last,piece;}; // panels of a matrix that lie in one piece of the file
 struct Matrix{
-    Tree t;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1;
+    Tree t;std::vector<Part> part;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1;
     std::vector<uint16_t> wide;std::vector<int16_t> slot;std::vector<int32_t> rank; // input groups and panels that have second digits
     int ranks=0;size_t at=0,second=0,sums=0;                                        // number of such panels, positions in an unfolded layer
     Columns columns(int p,const int32_t* sum)const{return {sum,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr,unit,base};}
@@ -44,15 +45,14 @@ struct Arena{ // scratch of one thread. Pages are touched only as far as a call 
     explicit Arena(const Header&);
 };
 struct Scratch{
-    Pool pool;std::vector<Arena> arena;Map ring,work;bool big=false;alignas(128) std::atomic<int> crowd{0}; // ring: unfolded layers. work: rows between two layers
+    Pool pool;std::vector<Arena> arena;Map ring,work;bool big=false;alignas(128) std::atomic<int> crowd{0}; // ring: unfolded weights of one layer. work: rows between two halves of layers
     Scratch(const Header&,int threads);
 };
-struct Part{int first,last,piece;}; // panels of the token table in one piece of the file
 }
 struct zd_model{
     // file: the whole file, or with a memory limit its last part. base: where its offset 0 would be. held: pieces that stay in memory
     zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,place;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
-    std::vector<zd::Part> parts;std::unique_ptr<zd::Feed> feed;std::mutex pass;zd::Text text;std::string note; // with a feed one pass runs at a time
+    std::unique_ptr<zd::Feed> feed;std::mutex pass;zd::Text text;std::string note; // with a feed one pass runs at a time
     const zd::Isa* isa=nullptr;int threads=1,flags=0;
     std::atomic<int> refs{1};std::atomic<bool> fault{false};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
@@ -69,7 +69,7 @@ public:
         if(m->feed)turn=std::unique_lock<std::mutex>(m->pass);
         {std::lock_guard<std::mutex> g(m->lock);if(!m->idle.empty()){s=std::move(m->idle.back());m->idle.pop_back();return;}m->idle.reserve(size_t(m->sets)+1);}
         s.reset(new Scratch(m->h,m->threads));std::lock_guard<std::mutex> g(m->lock);m->sets++;m->idle.reserve(size_t(m->sets));}
-    ~Lease(){if(s){std::lock_guard<std::mutex> g(m->lock);m->idle.push_back(std::move(s));}if(turn.owns_lock())m->feed->reset();}
+    ~Lease(){if(s){std::lock_guard<std::mutex> g(m->lock);m->idle.push_back(std::move(s));}}
     Lease(const Lease&)=delete;Lease& operator=(const Lease&)=delete;
     Scratch* operator->()const{return s.get();}
     Scratch& operator*()const{return *s;}

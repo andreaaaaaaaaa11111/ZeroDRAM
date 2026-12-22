@@ -70,7 +70,8 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);
                 if(X){for(int r=0;r<n;r++)for(int i=0;i<X;i+=4)std::memcpy(a0.codes2+r*X+i,a0.codes+r*D+4*w.wide[size_t(i/4)],4);m->isa->pack(a0.codes2,n,size_t(X),a0.packed2);}}
             std::vector<Track> t(size_t(parts*c),Track(size_t(k)));
-            for(const Part& area:m->parts){
+            if(m->feed)m->feed->start(w.part[0].piece);
+            for(const Part& area:w.part){
             if(m->feed)m->table.t.base=m->feed->take(area.piece);
             z->pool.run(parts,[&](int part,int id){
                 Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];alignas(64) int32_t sums[4*R];
