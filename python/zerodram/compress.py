@@ -77,15 +77,18 @@ def widths(m,S,P,bits,low=2):
         x,l,g,j,b=heapq.heappop(q);w[l,g,j,b]+=1;used+=1;loss+=x*.75
         if w[l,g,j,b]<8:heapq.heappush(q,(x/4,l,g,j,b))
     return w,loss
-def upper(A,damp=.01):k=len(A);A=A.astype('d');return np.linalg.cholesky(np.linalg.inv(A+np.eye(k)*(damp*np.trace(A)/k+1e-30))).T.astype('f')
+def upper(A,damp=.01):
+    """Upper Cholesky factor of the damped inverse, in row-major order for the solver."""
+    k=len(A);A=A.astype('d');return np.ascontiguousarray(np.linalg.cholesky(np.linalg.inv(A+np.eye(k)*(damp*np.trace(A)/k+1e-30))).T,'f')
 def rounded(W,A,g,delta,mu=14.8,top=13):
-    """W ~ q*a*c/2 with odd integers q. A: covariance of the inputs. g: importance of the outputs."""
+    """W ~ q*a*c/2 with odd integers q. A: covariance of the inputs. g: importance of the outputs. Also returns the real
+    values before rounding, with the feedback of earlier rows, in steps."""
     k,n=W.shape;U=upper(A);c=(1/np.sqrt(g)).astype('f');a=np.maximum(delta*np.diag(U),np.abs(W/c).max(1)/(2.**(top-1)-1)).astype('f');W=np.array(W,'f',order='C');q=np.empty((k,n),'i2');b=np.empty((k//4,n//32),'u1')
-    library().zd_round(ptr(W),k,n,ptr(U),ptr(a),ptr(c),mu,(8 if k<=1024 else 16)/128,top,ptr(q),ptr(b));return q,a,c/2,b
+    library().zd_round(ptr(W),k,n,ptr(U),ptr(a),ptr(c),mu,(8 if k<=1024 else 16)/128,top,ptr(q),ptr(b));return q,a,c/2,b,W/a[:,None]/c
 def size(b,k):return int(b.sum())*16+(1 if k<=1024 else 2)*int((b>0).sum()+(b>7).sum()) # bytes of a packed matrix
 def token_table(m,S,P,delta,floor):
     E=m['table'];r=P['resid'];A=(S['head']+S['emb'])[np.ix_(r,r)];g=np.maximum(S['p'],0)+floor;W=E.T[r];a=np.diag(upper(A));o=np.argsort((W*W*(a*a)[:,None]**-1).sum(0)*g,kind='stable')
-    q,a,c,b=rounded(W[:,o],A,g[o],delta);T=np.empty_like(E);T[np.ix_(o,r)]=(q*a[:,None]*c).T;return dict(q=q,a=a,c=c,order=o,float=T,bytes=size(b,len(r)))
+    q,a,c,b,_=rounded(W[:,o],A,g[o],delta);T=np.empty_like(E);T[np.ix_(o,r)]=(q*a[:,None]*c).T;return dict(q=q,a=a,c=c,order=o,float=T,bytes=size(b,len(r)))
 def codes(x):
     """UINT8 activations with one range per row, as the engine makes them."""
     lo=np.minimum(x.min(1,keepdims=True),0);hi=np.maximum(x.max(1,keepdims=True),0);s=(hi-lo)/255+1e-30;z=np.round(-lo/s);return (np.clip(np.round(x/s)+z,0,255)-z)*s
@@ -95,23 +98,39 @@ def cached(x,shape,w,o):
     for g in range(x.shape[1]):
         b=np.empty(64);b[o[g]]=np.repeat(w[g],4);step=(shape[g]*2.**(8-b)).astype('f');s=np.abs(x[:,g]/(step*(2.**(b-1)-1)).astype('f')).max(-1,keepdims=True)+1e-30;y[:,g]=np.round(x[:,g]/(step*s))*step*s
     return y
-def layers(m,S,P,ids,table,delta,lam=.01,log=print):
-    """Teacher and student run side by side. The student has the rounded weights of all earlier products. The noise of
-    activations and cache is left out: it cannot be corrected later and only disturbs the fit."""
-    N,T=ids.shape;net=Net(m,T);xt=m['table'][ids.ravel()];xs=table[ids.ravel()];out=[];total=0
-    def fit(l,i,X,Y,weight=None):
+def layers(m,S,P,ids,table,delta,lam=.01,jobs=4,rows=16,log=print):
+    """Teacher and student run side by side over all samples. Every product is fitted by least squares to the inputs that the
+    student really has, towards the outputs of the teacher (for o and d: whatever brings the residual stream back to the
+    teacher), then rounded. The noise of activations and cache is left out: it cannot be corrected and only disturbs the fit."""
+    N,T=ids.shape;D=len(m['norm']);net=Net(m,T);A=m['table'][ids];B=table[ids];C=np.empty_like(A);parts=[slice(i,i+rows) for i in range(0,N,rows)];out=[];total=0;pool=ThreadPoolExecutor(jobs);late=None
+    def solve(l,i,f):
+        """f(part) -> inputs of the student, targets, weight of every token."""
         nonlocal total
-        W0=m['layers'][l][i];k=len(W0);s=np.full(len(X),1/len(X),'f') if weight is None else (weight/weight.sum()).astype('f');mx,my=s@X,s@Y;X=X-mx;Z=X*np.sqrt(s)[:,None];A=Z.T@Z;t=lam*np.trace(A)/k
-        W=np.linalg.solve(A.astype('d')+np.eye(k)*t,(X*s[:,None]).T@(Y-my)+t*W0).astype('f')
-        ip,op=place(m,P,l,i);q,a,c,b=rounded(W[np.ix_(ip,op)],A[np.ix_(ip,ip)],fisher(S,l,i)[op],delta);total+=size(b,k)
-        R=np.empty_like(W);R[np.ix_(ip,op)]=q*c;v=np.empty(k,'f');v[ip]=a;y=(X*v)@R+my;return dict(q=q,a=a,c=c,mean=mx[ip],bias=my[op]),y
+        W0=m['layers'][l][i];k,n=W0.shape;a=np.zeros((k,k));b=np.zeros((k,n));sx=np.zeros(k);sy=np.zeros(n);w=0
+        def one(c):
+            X,Y,s=f(c)
+            if s is None:return X.T@X,X.T@Y,X.sum(0,dtype='d'),Y.sum(0,dtype='d'),len(X)
+            Z=X*s[:,None];return X.T@Z,Z.T@Y,Z.sum(0,dtype='d'),s@Y,float(s.sum())
+        for u in pool.map(one,parts):a+=u[0];b+=u[1];sx+=u[2];sy+=u[3];w+=u[4]
+        mx=sx/w;my=sy/w;a=a/w-np.outer(mx,mx);b=b/w-np.outer(mx,my);t=lam*np.trace(a)/k;W=np.linalg.solve(a+np.eye(k)*t,b+t*W0).astype('f')
+        ip,op=place(m,P,l,i);q,u,c,bits,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],fisher(S,l,i)[op],delta);total+=size(bits,k)
+        R=np.empty_like(W);R[np.ix_(ip,op)]=q*(c*u[:,None]);mx=mx.astype('f');my=my.astype('f');out[-1][i]=dict(q=q,a=u,c=c,mean=mx[ip],bias=my[op],real=real);bias=my-mx@R
+        return lambda X:X@R+bias
+    flat=lambda x:x.reshape(-1,D);norm=lambda x,n:x/rms(x)*n
     for l,t in enumerate(m['layers']):
-        r={}
-        Y=xt/rms(xt)*t['n1']@t['a'];r['a'],y=fit(l,'a',xs/rms(xs)*t['n1'],Y);ot=batched(net,Y);os=batched(net,y)
-        yt=xt+ot@t['o'];r['o'],y=fit(l,'o',os,yt-xs,1/(yt*yt).mean(1));ys=xs+y
-        Y=yt/rms(yt)*t['n2']@t['m'];r['m'],y=fit(l,'m',ys/rms(ys)*t['n2'],Y);ht=gated(Y)[0];hs=gated(y)[0]
-        zt=yt+ht@t['d'];r['d'],y=fit(l,'d',hs,zt-ys,1/(zt*zt).mean(1));xs=ys+y;xt=zt;out.append(r)
-        if l%5==4 or l+1==len(m['layers']):log(f"layer {l+1}: relative error of the residual {float((((xs-xt)**2).mean(1)/(xt**2).mean(1)).mean()):.4f}, {total/1e6:.1f} MB")
+        out.append({})
+        def first(c):
+            x,y=flat(A[c]),flat(B[c])
+            if late:y+=late(y)                                                   # the last product of the layer before
+            Y=norm(x,t['n1'])@t['a'];x+=net.attend(*net.split(Y))[0]@t['o'];return norm(y,t['n1']),Y,None
+        fa=solve(l,'a',first)
+        def second(c):x,y=flat(A[c]),flat(B[c]);flat(C[c])[:]=h=net.attend(*net.split(fa(norm(y,t['n1']))))[0];return h,x-y,1/(x*x).mean(1)
+        fo=solve(l,'o',second)
+        def third(c):x,y=flat(A[c]),flat(B[c]);y+=fo(flat(C[c]));Y=norm(x,t['n2'])@t['m'];x+=gated(Y)[0]@t['d'];return norm(y,t['n2']),Y,None
+        fm=solve(l,'m',third);hidden=lambda y,fm=fm,n=t['n2']:gated(fm(norm(y,n)))[0]
+        def fourth(c):x,y=flat(A[c]),flat(B[c]);return hidden(y),x-y,1/(x*x).mean(1)
+        fd=solve(l,'d',fourth);late=lambda y,h=hidden,f=fd:f(h(y))
+        if l%5==4 or l+1==len(m['layers']):log(f"layer {l+1}: {total/1e6:.1f} MB")
     return out,total
 def batched(net,a,store=None,batch=16):
     o=[];step=batch*net.T
