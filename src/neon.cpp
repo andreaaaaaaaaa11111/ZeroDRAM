@@ -166,13 +166,13 @@ void pv(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,f
     for(int i=0;i<rows;i++)product(p+i*stride,v,n,y+i*HD,chunk);
 }
 const Isa fast{"neon",128,copy,tiles<false>,tiles<true>,qk,pv},ref{"scalar",0,copy,slow<false>,slow<true>,qk,pv};
-template<int N> void score(const int8_t* x,size_t k,const int8_t* w,int32_t* acc,size_t stride){
+template<int N> void score(const int8_t* x,size_t k,size_t next,const int8_t* w,int32_t* acc,size_t stride){
     for(int h=0;h<2;h++){ // 16 columns at a time keep every sum in a register
         int32x4_t a[N][4]={};const int8_t *q=w+64*h,*u=x;
         for(size_t g=0;g<k;g+=4,q+=128,u+=4){
             const int8x16x4_t v=vld1q_s8_x4(q);
 #pragma clang loop unroll(full)
-            for(int r=0;r<N;r++){const int8x16_t c=vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(u+size_t(r)*k)));
+            for(int r=0;r<N;r++){const int8x16_t c=vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(u+size_t(r)*next)));
 #pragma clang loop unroll(full)
                 for(int j=0;j<4;j++)a[r][j]=vdotq_s32(a[r][j],v.val[j],c);}
         }
@@ -180,9 +180,9 @@ template<int N> void score(const int8_t* x,size_t k,const int8_t* w,int32_t* acc
     }
 }
 }
-void neon_scores(const int8_t* x,int rows,size_t k,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride){
+void neon_scores(const int8_t* x,int rows,size_t k,size_t next,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride){
     for(size_t p=0;p<panels;p++)for(int r=0;r<rows;r+=3){
-        const int n=rows-r;(n==1?score<1>:n==2?score<2>:score<3>)(x+size_t(r)*k,k,w+p*step,acc+size_t(r)*stride+p*R,stride);}
+        const int n=rows-r;(n==1?score<1>:n==2?score<2>:score<3>)(x+size_t(r)*next,k,next,w+p*step,acc+size_t(r)*stride+p*R,stride);}
 }
 void cache_read(const Stream& s,const uint8_t* record,int8_t* out,Strides d){
     for(int g=0;g<16;g++){

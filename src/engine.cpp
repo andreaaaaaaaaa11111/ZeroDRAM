@@ -139,18 +139,25 @@ struct Decoder{
             zd_session* s=k.s[r];e=r;while(e<k.c&&k.s[e]==s)e++;
             const int n=e-r,end=k.pos[e-1]+1,panels=(end+R-1)/R;const size_t stride=size_t(panels)*R,part=stride*R;const auto last=[&](int i){return k.pos[r+i]+1;};
             split(team,main,G,[&](int j,Arena& a){
-                int8_t *codes=reinterpret_cast<int8_t*>(a.codes),*key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;const Slot& c=f.slot[size_t(j)];
-                for(int p=0;p<panels;p++){
-                    const uint8_t* o=s->record(c,p);const float16_t* sc=reinterpret_cast<const float16_t*>(o);for(int i=0;i<R;i+=4){vst1q_f32(ks+p*R+i,vcvt_f32_f16(vld1_f16(sc+i)));vst1q_f32(vs+p*R+i,vcvt_f32_f16(vld1_f16(sc+R+i)));}
-                    cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{part,16,4*R});}
-                if(n<3&&!(m.flags&ZD_SCALAR)){for(int i=0;i<n;i++)for(int g=0;g<group;g+=3){
-                    const int u=std::min(3,group-g),t=last(i),w=(t+3)&~3;float* o=k.b+size_t(r+i)*D+(j*group+g)*HD;float qs[3];int8_t q[6*HD];int32_t y[6*HD];
-                    for(int h=0;h<u;h++)qs[h]=digits(queries+size_t(r+i)*D+(j*group+g+h)*HD,q+h*HD,q+(u+h)*HD);
-                    neon_scores(q,2*u,HD,key,R*HD,size_t(t+R-1)/R,a.acc,stride);
-                    for(int h=0;h<u;h++){float* p=a.score+size_t(h)*stride;rescale(a.acc+size_t(h)*stride,a.acc+size_t(u+h)*stride,ks,p,t);softmax(p,t,t,qs[h]*.125f);qs[h]=digits(p,vs,t,w,codes+h*w,codes+(u+h)*w);}
-                    neon_scores(codes,2*u,size_t(w),val,part,2,y,HD);for(int h=0;h<u;h++)merge(y+h*HD,y+(u+h)*HD,qs[h],o+h*HD,HD);
-                }}else for(int h=j*group;h<(j+1)*group;h++)for(int i=0;i<n;i+=R/2){
-                    const int u=std::min(R/2,n-i),w=(end+3)&~3;float qs[R/2];
+                int8_t* codes=reinterpret_cast<int8_t*>(a.codes);const Slot& c=f.slot[size_t(j)];const int w=(end+3)&~3;
+                const auto scales=[&](const uint8_t* o,int first,float* to){const float16_t* v=reinterpret_cast<const float16_t*>(o)+first;for(int i=0;i<R;i+=4)vst1q_f32(to+i,vcvt_f32_f16(vld1_f16(v+i)));};
+                if(n<3&&!(m.flags&ZD_SCALAR)){ // 128 positions at a time, so the decoded cache does not leave the first level
+                    constexpr int C=4;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) int32_t sum[32*HD]={},y[32*HD];float qs[16],ks[C*R],*vs=a.tmp;const int Q=n*group;
+                    for(int h=0;h<Q;h++)qs[h]=digits(queries+size_t(r+h/group)*D+(j*group+h%group)*HD,q+h*HD,q+(Q+h)*HD);
+                    for(int p=0;p<panels;p+=C){
+                        const int u=std::min(C,panels-p);
+                        for(int i=0;i<u;i++){const uint8_t* o=s->record(c,p+i);scales(o,0,ks+i*R);scales(o,R,vs+(p+i)*R);cache_read(c.k,o+Slot::scales,open+i*R*HD,{8*4*R,4*R,16});}
+                        neon_scores(q,2*Q,HD,HD,open,R*HD,size_t(u),a.acc,C*R);for(int h=0;h<Q;h++)rescale(a.acc+h*C*R,a.acc+(Q+h)*C*R,ks,a.score+size_t(h)*stride+p*R,u*R);}
+                    for(int h=0;h<Q;h++){float* v=a.score+size_t(h)*stride;const int t=last(h/group);softmax(v,t,t,qs[h]*.125f);qs[h]=digits(v,vs,t,w,codes+h*w,codes+(Q+h)*w);}
+                    for(int p=0;p<panels;p+=C){
+                        for(int i=0;i<std::min(C,panels-p);i++)cache_read(c.v,s->record(c,p+i)+Slot::scales+c.k.bytes,open+i*R*R,{C*R*R,16,4*R});
+                        neon_scores(codes+p*R,2*Q,size_t(std::min(C*R,w-p*R)),size_t(w),open,C*R*R,2,y,HD);for(int i=0;i<2*Q*HD;i+=4)vst1q_s32(sum+i,vaddq_s32(vld1q_s32(sum+i),vld1q_s32(y+i)));}
+                    for(int h=0;h<Q;h++)merge(sum+h*HD,sum+(Q+h)*HD,qs[h],k.b+size_t(r+h/group)*D+(j*group+h%group)*HD,HD);
+                    return;}
+                int8_t *key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;
+                for(int p=0;p<panels;p++){const uint8_t* o=s->record(c,p);scales(o,0,ks+p*R);scales(o,R,vs+p*R);cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{part,16,4*R});}
+                for(int h=j*group;h<(j+1)*group;h++)for(int i=0;i<n;i+=R/2){
+                    const int u=std::min(R/2,n-i);float qs[R/2];
                     for(int b=0;b<u;b++)qs[b]=digits(queries+size_t(r+i+b)*D+h*HD,codes+2*b*HD,codes+(2*b+1)*HD);
                     m.isa->pack(a.codes,2*u,HD,a.packed);
                     for(int p=0;p<panels;p+=8){
@@ -311,7 +318,7 @@ void zd_model::open(const char* path,int64_t memory){
     alignas(64) uint8_t top[HEAD];need(!fstat(f.n,&s)&&S_ISREG(s.st_mode)&&s.st_size>=HEAD&&pread(f.n,top,HEAD,0)==HEAD,"cannot read the weight file");std::memcpy(&h,top,sizeof h);
     need(!std::memcmp(h.magic,"ZDARBOR",8)&&h.version==4&&(h.kind==0||h.kind==1)&&(h.storage==0||h.storage==1),"not a ZeroDRAM weight file of this version");compact=h.kind==1;
     need(h.bytes==s.st_size&&h.small>=HEAD&&h.small%64==0&&h.small<=h.bytes-SPARE,"the weight file is not complete");
-    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads<=h.dim&&h.heads*HD==h.dim&&
+    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads<=8*h.kv&&h.heads<=h.dim&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
     const bool whole=memory<=0||memory>=h.bytes;const Piece rest{h.small,h.bytes};
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}

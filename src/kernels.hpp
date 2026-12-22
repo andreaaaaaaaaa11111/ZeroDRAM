@@ -69,6 +69,6 @@ struct Stream{uint8_t bits[16];uint16_t at[16];int bytes=0;float limit[HD],fine[
 struct Strides{size_t half,group,lane;};                                                       // of decoded lanes, for groups (8*half+group)
 void cache_read(const Stream&,const uint8_t* record,int8_t* out,Strides);
 void cache_write(const Stream&,uint8_t* record,int first,int count,const int8_t* rows,bool value); // rows: [count][64]
-// Decoded cache, 1 to 6 rows of signed codes at once: acc[r][32*panel+column] for panels of [k/4][32][4].
-void neon_scores(const int8_t* x,int rows,size_t k,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride);
+// Decoded cache times rows of k signed codes, which are `next` apart: acc[r][32*panel+column] for panels of [k/4][32][4].
+void neon_scores(const int8_t* x,int rows,size_t k,size_t next,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride);
 }

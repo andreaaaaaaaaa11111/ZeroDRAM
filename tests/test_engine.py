@@ -5,18 +5,19 @@ import synthetic as sy,zerodram as zd
 VOCAB=1024
 def results(m,ids):
     """Hidden states, cache and selections through all entry points. Also checks that splits do not matter."""
-    s=m.session(200);one=np.stack([s.append([t]) for t in ids]);b=m.session(200);whole=b.append(ids);c=m.session(200);c.append(ids[:33]);rest=zd.run([(c,ids[33:])])[0];d=m.session(200);d.append(ids[:2]);d.append(ids[2:4]);last=d.append(ids[4:])
+    s=m.session(400);one=np.stack([s.append([t]) for t in ids]);b=m.session(200);whole=b.append(ids);c=m.session(200);c.append(ids[:33]);rest=zd.run([(c,ids[33:])])[0];d=m.session(200);d.append(ids[:2]);d.append(ids[2:4]);last=d.append(ids[4:])
     e=m.session(200);e.append(ids[:9]);mixed=zd.run([(s,ids[:5]),(e,ids[9:40])]);ok=whole.tobytes()==one[-1].tobytes()==last.tobytes() and rest.tobytes()==one[33:].tobytes() and mixed[1].tobytes()==one[9:40].tobytes() and b.kv().tobytes()==c.kv().tobytes()==d.kv().tobytes()
+    far=[s.append(np.resize(ids,170))]+[s.append([t]) for t in ids[:9]];g=m.session(400);g.append(np.r_[ids,ids[:5]]);g.append(np.resize(ids,150));two=zd.run([(g,np.resize(ids,170)[150:]),(b,ids[:1])])[0];ok&=two[-1].tobytes()==far[0].tobytes();pair=zd.run([(g,ids[:2])])[0];ok&=pair.tobytes()==np.stack(far[1:3]).tobytes()
     h=np.concatenate([one[:14],sy.ties(one[14:28])]);v=[m.select(h,k) for k in (1,7)]+[m.select(x,3) for x in h[9:19]]+[m.select(h,20,False)]
-    return ok,h,[x.tobytes() for x in (one,mixed[0],s.kv(),b.kv(),*(y for x in v for y in x))]
+    return ok,h,[x.tobytes() for x in (one,mixed[0],*far,s.kv(),b.kv(),*(y for x in v for y in x))]
 class Engine(unittest.TestCase):
     def setUp(self):self.dir=tempfile.TemporaryDirectory();self.addCleanup(self.dir.cleanup)
     def model(self,kind='compact',**k):p=os.path.join(self.dir.name,f'{kind}-{len(os.listdir(self.dir.name))}.zdram');self.source=getattr(sy,kind)(p,**k);return p
     def test_same_bits(self):
-        for seed,kind in ((0,'compact'),(1,'compact'),(2,'exact'),(3,'exact')):
+        for seed,kind,dim,kv in ((0,'compact',192,1),(1,'compact',192,3),(2,'exact',192,1),(3,'exact',192,3),(4,'compact',512,1)):
             ids=np.random.default_rng(seed).integers(0,VOCAB,75);ref=None
             for small in (True,False):
-                p=self.model(kind,seed=seed,kv=(1,3)[seed%2],small=small,layers=5);size=os.path.getsize(p)
+                p=self.model(kind,seed=seed,dim=dim,kv=kv,small=small,layers=5 if dim<500 else 2);size=os.path.getsize(p)
                 for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,size//2),(zd.SCALAR,1,size*3//4),(0,3,size*9//10)):
                     with self.subTest(seed=seed,kind=kind,small=small,flags=flags,threads=threads,memory=memory),zd.Model(p,threads,flags,memory) as m:
                         ok,h,r=results(m,ids);self.assertTrue(ok,'splits');ref=ref or r;self.assertEqual([i for i,(a,b) in enumerate(zip(r,ref)) if a!=b],[])
