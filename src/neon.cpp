@@ -74,7 +74,7 @@ template<class Fn> inline void visit(const Tree& t,int p,Fn&& f){ // f.operator(
             for(int left=q.count[d][B-1];left>0;){ // group numbers of one byte are widened
                 alignas(16) uint16_t w[256];const int m=t.narrow?std::min(left,256):left;if(t.narrow)for(int i=0;i<m;i++)w[i]=ix[i];
                 f.template operator()<B,false,T>(Run{d,m,t.narrow?w:reinterpret_cast<const uint16_t*>(ix),o,nullptr});ix+=m*(t.narrow?1:2);o+=16*(B-T)*m;left-=m;}};
-        auto all=[&]<bool T>(int d){if constexpr(!T)run.template operator()<1,T>(d);run.template operator()<2,T>(d);run.template operator()<3,T>(d);run.template operator()<4,T>(d);
+        auto all=[&]<bool T>(int d){if constexpr(!T){run.template operator()<1,T>(d);run.template operator()<2,T>(d);}run.template operator()<3,T>(d);run.template operator()<4,T>(d);
             run.template operator()<5,T>(d);run.template operator()<6,T>(d);run.template operator()<7,T>(d);run.template operator()<8,T>(d);};
         if(t.compact){all.template operator()<true>(0);all.template operator()<false>(1);}else all.template operator()<false>(0);
         return;
@@ -252,7 +252,7 @@ bool tree_check(const Tree& t,int p,int64_t from,int64_t to,uint8_t* second){
     const int64_t groups=t.k/4;
     if(!t.codes){
         const Panel& q=t.dir[p];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1-(t.compact&&!d));}
-        if(c[0]>groups||c[1]>groups||(t.compact?q.count[0][0]||q.count[1][7]:c[0]!=groups||c[1]))return false;
+        if(c[0]>groups||c[1]>groups||(t.compact?q.count[0][0]||q.count[0][1]||q.count[1][7]:c[0]!=groups||c[1]))return false;
         const int64_t head=((c[0]+c[1])*(t.narrow?1:2)+15)/16*16;if(q.at<from||q.at%16||q.at>to-head-b)return false;
         std::vector<uint8_t> seen(static_cast<size_t>(groups));
         for(int64_t j=0;j<c[0]+c[1];j++){const int64_t g=t.narrow?t.base[q.at+j]:reinterpret_cast<const uint16_t*>(t.base+q.at)[j];const uint8_t bit=j<c[0]?1:2;if(g>=groups||(seen[size_t(g)]&bit))return false;seen[size_t(g)]|=bit;if(bit==2)second[g]=1;}

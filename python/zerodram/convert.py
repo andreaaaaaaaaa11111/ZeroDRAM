@@ -87,14 +87,16 @@ def write_compact(path,m,positions=8192,theta=1e5,small=True,text=None,note=None
     """Write a compact model. A matrix is (q, scale, bias): trellis integers [inputs, columns] with a scale and a bias per
     column. The token table is stored in the given order of tokens and has no bias. small: coded storage."""
     D,V=m['table'][0].shape;every=[m['table']]+[x for l in m['layers'] for x in l['m']]
-    with File(path) as f:
+    path=Path(path);tmp=path.with_suffix('.tmp')
+    with File(tmp) as f:
         for x in every:need(np.abs(x[0].astype('i4')).sum(0,dtype='i8').max()*255<2**31,'weights too large for 32-bit sums')
         at,codes=f.trees([(x[0],True) for x in every],'compact',small);at=iter(at)
         def tree(q,scale,bias=None):t=next(at);c,u=f.halves(scale);b,v=(0,1.) if bias is None else f.halves(bias);return t,c,b,u,v
         q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);index='<u2' if V<=65536 else '<u4';half=lambda x:f.put(np.asarray(x,'<f2'))
         head=dict(table=tree(q,scale),codes=codes,tnorm=half(upward(np.sqrt((q.astype('i8')**2).sum(0).astype('d')),'e')),order=f.put(order.astype(index)),place=f.put(place.astype(index)),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
         rec=[dict(m=[tree(*x) for x in l['m']],cache=f.put(l['cache'].astype('u1')),**{k:half(l[k]) for k in ('n1','z1','n2','z2','ao','zo','zd')}) for l in m['layers']]
-        l=m['layers'][0];kv=len(l['cache']);return f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec,text,note)
+        l=m['layers'][0];kv=len(l['cache']);size=f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec,text,note)
+    verify(tmp,q,[[x[0] for x in l['m']] for l in m['layers']]);os.replace(tmp,path);return size
 def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
     """small: coded storage, smaller and slower. text: see text.py. note: what `info` shows, for example the licence of the model."""
     path,dest=Path(path),Path(dest);m=source(path);D=m['table'].shape[1];V=len(m['table']);first=m['layers'][0]
@@ -109,16 +111,14 @@ def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
             inv=f.put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])),norm=f.put(m['norm']),scale=m['scale'],zero=m['zero'])
         rec=[dict(m=[tree(x) for x in t],n1=f.put(l['n1']),n2=f.put(l['n2']),scales=[l[k][1] for k in NAMES]) for t,l in zip(w,m['layers'])]
         size=f.finish(0,small,D,hidden,kv,heads,V,positions,theta,head,rec,text,note)
-    verify(tmp,m);os.replace(tmp,dest);return dict(note,bytes=size,ratio=round(size/note['int8_bytes'],4))
-def verify(path,m):
-    """Decode every matrix with the engine and compare it with the source."""
+    verify(tmp,(m['table'].astype('i2')-128).T,w);os.replace(tmp,dest);return dict(note,bytes=size,ratio=round(size/note['int8_bytes'],4))
+def verify(path,table,layers):
+    """Decode every matrix with the engine and compare it with the source: table [dimensions, tokens] and four matrices per layer."""
     from .core import library
     d=library();h=d.zd_open(str(path).encode(),1,0,0);need(h,'verification: '+d.zd_error().decode())
+    def check(j):
+        l,i,w=j;k,n=w.shape;o=np.empty((n//32,k//4,32,4),'i2');need(not d.zd_unfold(h,l,i,o.ctypes.data),'verification')
+        for p in range(n//32):need(np.array_equal(o[p].transpose(0,2,1).reshape(k,32),w[:,32*p:32*p+32]),f'verification of layer {l}, matrix {i}')
     try:
-        def check(l,i,w):
-            k,n=w.shape;o=np.empty((n//32,k//4,32,4),'i2');need(not d.zd_unfold(h,l,i,o.ctypes.data),'verification');need(np.array_equal(o.transpose(1,3,0,2).reshape(k,n),w),f'verification of layer {l}, matrix {i}')
-        check(-1,0,(m['table'].astype('i4')-128).T)
-        for l,x in enumerate(m['layers']):
-            w=lambda k:x[k][0]
-            for i,a in enumerate((np.concatenate([w(k) for k in NAMES[:3]],1),w('o_proj'),interleave(w('gate_proj'),w('up_proj')),w('down_proj'))):check(l,i,a)
+        with ThreadPoolExecutor(4) as e:list(e.map(check,[(-1,0,table)]+[(l,i,w) for l,x in enumerate(layers) for i,w in enumerate(x)]))
     finally:d.zd_close(h)

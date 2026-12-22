@@ -13,8 +13,8 @@ constexpr size_t WHOLE=size_t(1)<<40;
 // depends on the data. Integer addition commutes, so this is exact. A block of b bits holds unsigned lanes v; the weight is
 // v-2^(b-1), and the constant leaves through one product per width.
 // Compact files hold trellis integers: with the columns of a panel in the order 0 4 .. 28 1 5 .. 31, bit 1 of a weight is the
-// sum of bit 0 of its neighbours -1, +2 and +3 (a circle), so it is not stored. Blocks of zeros are not stored either. Weights
-// beyond 8 bits are lo+128*hi: a block of 7 bits and a second one without a trellis.
+// sum of bit 0 of its neighbours -1, +2 and +3 (a circle), so it is not stored. The narrowest blocks have 3 bits. Blocks of zeros are
+// not stored either. Weights beyond 8 bits are lo+128*hi: a block of 7 bits and a second one without a trellis.
 //
 // Plain storage. count[0]: blocks of every width, count[1]: second digits. At file offset `at`: the group number of every
 // block, then (16-byte aligned) the blocks, 16 bytes per stored bit.

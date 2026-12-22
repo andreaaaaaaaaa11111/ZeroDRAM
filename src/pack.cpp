@@ -48,7 +48,7 @@ extern "C" int64_t zd_pack(const int16_t* w,int k,int n,int flags,int top,const 
         uint8_t v[4*R];
         if(!coded){
             Panel q{};const int size=k<=1024?1:2;std::vector<int> b(d.size()),at;
-            for(size_t i=0;i<d.size();i++){b[i]=trellis&&!d[i].digit?std::max(2,bits(peak(d[i].v))):std::min(8,bits(peak(d[i].v)));at.push_back(int(i));
+            for(size_t i=0;i<d.size();i++){b[i]=trellis&&!d[i].digit?std::max(3,bits(peak(d[i].v))):std::min(8,bits(peak(d[i].v)));at.push_back(int(i));
                 if(!trellis&&b[i]==8)for(int j=0;j<4*R;j++)if(d[i].v[j]+top<-128||d[i].v[j]+top>127)return -1;if(b[i]>8||(d[i].digit&&b[i]>7))return -1;q.count[d[i].digit][b[i]-1]++;}
             std::stable_sort(at.begin(),at.end(),[&](int x,int y){const auto key=[&](int i){return d[size_t(i)].digit*16+b[size_t(i)];};return key(x)<key(y);});
             q.at=base+o.n;if(dir)static_cast<Panel*>(dir)[p]=q;

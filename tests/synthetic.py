@@ -12,10 +12,10 @@ def tokenizer(rng,vocab=1024,missing=5):
     return section(t,merges,set(range(len(names))),1,2,"{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"),t,merges
 PATH=np.array([4*(i%8)+i//8 for i in range(32)]) # columns of a panel in the order of the trellis
 def trellis(rng,k,n,zeros=.1,wide=.02):
-    """Trellis integers in blocks of 4 inputs x 32 columns with widths 0 to 12."""
+    """Trellis integers in blocks of 4 inputs x 32 columns with widths 0 to 12. Some blocks have only -2 to 1."""
     w=rng.integers(2,9,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;hit=(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10);w[hit]=rng.integers(9,13,hit.sum())
     b=np.repeat(np.repeat(w,4,0),32,1);q=np.floor((rng.random((k,n))+rng.random((k,n))-1)*2.**(b-1)).astype('i4');q[b==0]=0
-    x=q.reshape(k,n//32,32)[:,:,PATH];o=x&1;x=x&~2|(np.roll(o,1,2)^np.roll(o,-2,2)^np.roll(o,-3,2))<<1;q=np.empty((k,n//32,32),'i4');q[:,:,PATH]=x;return q.reshape(k,n)
+    x=q.reshape(k,n//32,32)[:,:,PATH];o=x&1;x=x&~2|(np.roll(o,1,2)^np.roll(o,-2,2)^np.roll(o,-3,2))<<1;tiny=rng.random((k//4,n//32))<.1;x=np.where(np.repeat(tiny,4,0)[:,:,None],((x&3)+2)%4-2,x);q=np.empty((k,n//32,32),'i4');q[:,:,PATH]=x;return q.reshape(k,n)
 def ties(h):
     """States without their second half: tokens of the third quarter of the vocabulary score exactly like those of the first, but
     their rows have other norms, so their bounds come in another order."""
