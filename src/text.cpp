@@ -12,17 +12,9 @@ Kind kind(uint32_t c){
     if(c<128)return (c|32)-'a'<26u?LETTER_:c-'0'<10u?NUMBER_:c==32||c-9<5u?SPACE_:OTHER;
     return in(LETTER,c)?LETTER_:in(NUMBER,c)?NUMBER_:in(SPACE,c)?SPACE_:OTHER;}
 struct Char{Kind kind;uint32_t at;}; // kind and first byte
-// Characters of valid UTF-8. Bytes that belong to none count as one character of kind OTHER.
-std::vector<Char> characters(std::string_view s){
-    std::vector<Char> o;o.reserve(s.size()+1);
-    for(size_t i=0;i<s.size();){
-        const auto at=[&](size_t j){return j<s.size()?uint8_t(s[j]):0u;};const uint32_t b=at(i);uint32_t c=b,n=1;const auto tail=[&](size_t k){for(size_t j=1;j<k;j++)if((at(i+j)&0xC0)!=0x80)return false;return true;};
-        if(b>=0xC2&&b<0xE0&&tail(2)){c=(b&31)<<6|(at(i+1)&63);n=2;}
-        else if((b&0xF0)==0xE0&&tail(3)){c=(b&15)<<12|(at(i+1)&63)<<6|(at(i+2)&63);n=c<0x800||c-0xD800<0x800u?1:3;}
-        else if(b>=0xF0&&b<0xF5&&tail(4)){c=(b&7)<<18|(at(i+1)&63)<<12|(at(i+2)&63)<<6|(at(i+3)&63);n=c<0x10000||c>0x10FFFF?1:4;}
-        o.push_back({n==1&&b>=128?OTHER:kind(c),uint32_t(i)});i+=n;}
-    o.push_back({SPACE_,uint32_t(s.size())});return o;
-}
+std::vector<Char> characters(std::string_view s){ // broken bytes are of kind OTHER
+    std::vector<Char> o;o.reserve(s.size()+1);for(size_t i=0;i<s.size();){const uint32_t at=uint32_t(i),c=character(s,i);o.push_back({c==BROKEN?OTHER:kind(c),at});}
+    o.push_back({SPACE_,uint32_t(s.size())});return o;}
 }
 size_t whole(std::string_view s){
     for(size_t n=1;n<=3&&n<=s.size();n++){const uint8_t b=uint8_t(s[s.size()-n]);if((b&0xC0)==0x80)continue;return b>=0xF0?s.size()-(n<4?n:0):b>=0xE0?s.size()-(n<3?n:0):b>=0xC0?s.size()-(n<2?n:0):s.size();}

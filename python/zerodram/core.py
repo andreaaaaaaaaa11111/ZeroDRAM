@@ -15,7 +15,7 @@ def library():
         if not Path(path).exists():raise Error(f'{name} is missing: run ./build.sh first')
         d=C.CDLL(str(path))
         for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I,C.c_int64),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
-                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('round',None,V,I,I,V,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
+                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
             f=getattr(d,'zd_'+name);f.restype=res;f.argtypes=args
         _dll=d
     return _dll
@@ -35,11 +35,11 @@ class Model:
         a=np.zeros(10,'i8');self.dll.zd_info(self.h,a.ctypes.data)
         self.layers,self.dim,self.hidden,self.kv_heads,self.heads,self.vocab,self.positions,self.bytes,kind,cache=a.tolist();self.kind=('exact','compact')[kind];self.cache_bytes=cache/32;self.tier=self.dll.zd_tier(self.h).decode()
     def session(self,capacity=2048,domain='row'):return Session(self,capacity,domain)
-    def select(self,hidden,k=1):
-        """The k best tokens and scores of each row, identical to scoring the whole vocabulary."""
+    def select(self,hidden,k=1,exact=True):
+        """The k best tokens and scores of each row, identical to scoring the whole vocabulary. exact=False: quick scores for sampling."""
         x=np.ascontiguousarray(np.atleast_2d(hidden),'f')
         if x.shape[1]!=self.dim or not len(x):raise Error('invalid state')
-        i=np.empty((len(x),k),'u4');s=np.empty((len(x),k),'f');check(self.dll.zd_select(self.h,x.ctypes.data,len(x),k,i.ctypes.data,s.ctypes.data));return i,s
+        i=np.empty((len(x),k),'u4');s=np.empty((len(x),k),'f');check(self.dll.zd_select(self.h,x.ctypes.data,len(x),k,exact,i.ctypes.data,s.ctypes.data));return i,s
     def scores(self,hidden):
         x=np.ascontiguousarray(hidden,'f').reshape(self.dim);o=np.empty(self.vocab,'f');check(self.dll.zd_scores(self.h,x.ctypes.data,o.ctypes.data));return o
     def _text(self,f,kind,size):

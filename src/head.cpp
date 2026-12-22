@@ -33,7 +33,7 @@ Query split(const float* x,int n,float scale,int8_t* q0,int8_t* q1){
     const double kappa=2.*(n/16.+12.)*0x1p-24*(norm+left[1]),inner=(norm+left[1]+left[2])/step[0]*0x1p-21;
     o.unit=double(scale)*step[0];o.e=up(((left[2]+kappa)/step[0]*(1+0x1p-20)+inner)*up30);o.ratio=float(step[1]/step[0]);o.base=up(TINY/o.unit*up30);return o;
 }
-struct Candidate{float upper;uint32_t id;};
+struct Candidate{float upper,score;uint32_t id;};
 struct Track{
     std::vector<Candidate> v;std::vector<float> low;size_t k;float bar=-std::numeric_limits<float>::infinity(); // low: min-heap of the k best lower bounds
     explicit Track(size_t n):k(n){v.reserve(1024);low.reserve(n+1);}
@@ -43,19 +43,19 @@ struct Track{
     void trim(){size_t n=0;for(auto& c:v)if(!(c.upper<bar))v[n++]=c;v.resize(n);}
     // d, d2: integer scores of the two digits. shift, sum, factor remove the offsets of the array tier.
     void panel(const int32_t* d,const int32_t* d2,const int32_t* shift,const int32_t* sum,int32_t factor,const float* near,const float* scale,uint32_t id,const Query& q){
-        float u[R],l[R];F best=vdupq_n_f32(-std::numeric_limits<float>::infinity());const F e=vdupq_n_f32(q.e),b=vdupq_n_f32(q.base);
+        float u[R],l[R],mid[R];F best=vdupq_n_f32(-std::numeric_limits<float>::infinity());const F e=vdupq_n_f32(q.e),b=vdupq_n_f32(q.base);
         auto whole=[&](const int32_t* p,int g,int k){int32x4_t t=vaddq_s32(vld1q_s32(p+4*g),vdupq_n_s32(shift[k]));return vcvtq_f32_s32(factor?vmlaq_n_s32(t,vld1q_s32(sum+4*g),factor):t);};
         for(int g=0;g<8;g++){
             const F s=vfmaq_n_f32(whole(d,g,0),whole(d2,g,1),q.ratio),r=vld1q_f32(near+4*g),c=scale?vld1q_f32(scale+4*g):vdupq_n_f32(1);
-            const F h=vmulq_f32(vaddq_f32(vfmaq_f32(s,r,e),b),c);best=vmaxq_f32(best,h);vst1q_f32(u+4*g,h);vst1q_f32(l+4*g,vmulq_f32(vsubq_f32(vfmsq_f32(s,r,e),b),c));}
+            const F h=vmulq_f32(vaddq_f32(vfmaq_f32(s,r,e),b),c);best=vmaxq_f32(best,h);vst1q_f32(u+4*g,h);vst1q_f32(mid+4*g,vmulq_f32(s,c));vst1q_f32(l+4*g,vmulq_f32(vsubq_f32(vfmsq_f32(s,r,e),b),c));}
         if(vmaxvq_f32(best)<bar)return;
-        for(int i=0;i<R;i++)if(!(u[i]<bar)){v.push_back({u[i],id+uint32_t(i)});lower(l[i]);}
+        for(int i=0;i<R;i++)if(!(u[i]<bar)){v.push_back({u[i],mid[i],id+uint32_t(i)});lower(l[i]);}
         if(v.size()>8192)trim();
     }
 };
 }
 float zd_model::score(const int16_t* row,const float* x,int spot)const{return compact? ::score(row,x,int(h.dim),1.f,0,float(table.scale[spot])*table.unit): ::score(row,x,int(h.dim),h.scale,128-h.zero,1.f);}
-extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids,float* scores){
+extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,uint32_t* ids,float* scores){
     try{
         const auto& h=m->h;const int D=int(h.dim),V=int(h.vocab),top=m->table.t.top;need(x&&ids&&scores&&rows>0&&rows<=256&&k>0&&k<=1024&&k<=V,"invalid selection");need(strict_environment(),"unexpected floating point mode");
         Lease z(m);const Matrix& w=m->table;const int T=z->pool.size(),X=w.extra();
@@ -97,7 +97,13 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,uint32_t* ids
             alignas(16) int16_t row[8192];int64_t exact=0;
             for(int r=0;r<c;r++){
                 Track all{size_t(k)};for(int p=0;p<parts;p++){Track& o=t[size_t(p*c+r)];for(float l:o.low)all.lower(l);all.v.insert(all.v.end(),o.v.begin(),o.v.end());}
-                all.trim();std::sort(all.v.begin(),all.v.end(),[](auto& a,auto& b){return a.upper>b.upper;});
+                all.trim();
+                if(!strict){
+                    for(auto& o:all.v)if(m->compact)o.id=m->order[o.id];
+                    std::partial_sort(all.v.begin(),all.v.begin()+k,all.v.end(),[](auto& a,auto& b){return a.score!=b.score?a.score>b.score:a.id<b.id;});
+                    for(int i=0;i<k;i++){ids[size_t(at+r)*k+i]=all.v[size_t(i)].id;scores[size_t(at+r)*k+i]=float(double(all.v[size_t(i)].score)*q[size_t(r)].unit);}
+                    continue;}
+                std::sort(all.v.begin(),all.v.end(),[](auto& a,auto& b){return a.upper>b.upper;});
                 uint32_t* id=ids+size_t(at+r)*k;float* best=scores+size_t(at+r)*k;int got=0;const float* v=x+size_t(at+r)*D;
                 for(const auto& o:all.v){
                     const double u=double(o.upper)*q[size_t(r)].unit;if(got==k&&u+std::fabs(u)*0x1p-50<double(best[k-1]))break;

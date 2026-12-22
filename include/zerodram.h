@@ -29,11 +29,13 @@ int zd_truncate(zd_session*, int n);
 /* Append n tokens. hidden receives the normalised state of the last one. cancel may be NULL. */
 int zd_append(zd_session*, const int64_t* ids, int n, int domain, float* hidden, const int32_t* cancel);
 /* Independent single-token steps that share one pass over the weights. Lanes of one session are adjacent and
-   take consecutive positions. Row i equals what sequential one-token appends would return, bit for bit. */
+   take consecutive positions. Row i equals what sequential one-token appends would return, bit for bit.
+   hidden may be NULL for a token whose state is not needed. */
 typedef struct { zd_session* session; int64_t token; float* hidden; } zd_lane;
 int zd_run(const zd_lane*, int n); /* 1 <= n <= 256 */
-/* The k best tokens of each row, equal to a full evaluation of all scores followed by a sort (ties: lower id). */
-int zd_select(zd_model*, const float* hidden, int rows, int k, uint32_t* ids, float* scores);
+/* The k best tokens of each row, equal to a full evaluation of all scores followed by a sort (ties: lower id).
+   exact 0: scores from the integer pass, for sampling. They are reproducible and about 1e-3 from the full evaluation. */
+int zd_select(zd_model*, const float* hidden, int rows, int k, int exact, uint32_t* ids, float* scores);
 int zd_scores(zd_model*, const float* hidden, float* scores); /* the full evaluation, for tests and calibration */
 /* Text. The tokenizer is a part of the weight file. These return the length of the result, or -1; nothing is written if the
    length exceeds the capacity. special: strings such as <|im_end|> in the text become the token of that name. */
@@ -45,7 +47,7 @@ const char* zd_note(const zd_model*); /* JSON: origin and licence of the weights
 int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv heads][length][64] */
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
-void zd_round(float* w, int k, int n, const float* u, const float* v, const float* a, const float* c, int threads, int16_t* q);
+void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
 int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, int64_t base, uint8_t* out, void* dir, int64_t* counts);
 int zd_stats(zd_model*, int64_t out[8]); /* file, scratch bytes, scratch sets, selections, exact scores, bytes of weights held by the process */
 #ifdef __cplusplus

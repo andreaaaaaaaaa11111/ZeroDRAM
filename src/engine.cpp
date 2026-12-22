@@ -400,10 +400,10 @@ int zd_append(zd_session* s,const int64_t* ids,int n,int domain,float* hidden,co
 int zd_run(const zd_lane* v,int n){
     return guard([&]{
         need(v&&n>0&&n<=256,"invalid lanes");Busy b;
-        for(int i=0;i<n;i++){need(v[i].session&&v[i].hidden&&v[i].session->m==v[0].session->m,"invalid lane");need(v[i].token>=0&&v[i].token<v[0].session->m->h.vocab,"invalid token");
+        for(int i=0;i<n;i++){need(v[i].session&&v[i].session->m==v[0].session->m,"invalid lane");need(v[i].token>=0&&v[i].token<v[0].session->m->h.vocab,"invalid token");
             if(!i||v[i-1].session!=v[i].session){b.take(v[i].session);int e=i;while(e<n&&v[e].session==v[i].session)e++;need(e-i<=v[i].session->limit-v[i].session->n,"the session is full");}}
         zd_model* m=v[0].session->m;{Lease z(m);Decoder d(*m,*z);d.lanes(v,n);}
-        for(int i=0;i<n;i++)finite(v[i].hidden,m->h.dim);
+        for(int i=0;i<n;i++)if(v[i].hidden)finite(v[i].hidden,m->h.dim);
         for(int i=0;i<n;i++)v[i].session->n++;});
 }
 zd_session* zd_fork(const zd_session* s){
