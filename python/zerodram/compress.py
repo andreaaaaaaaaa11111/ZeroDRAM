@@ -53,6 +53,9 @@ def statistics(m,ids,jobs=3,batch=8,seed=0):
 def fisher(S,l,i,floor=.1):
     """Squared gradient per output. The floor covers effects that the gradient misses, such as large errors in the softmax."""
     g=S['g',l,i].astype('d');return g+floor*g.mean()
+def importance(S,l,i,o,floor=.1):
+    """Covariance of the gradients of the outputs, in storage order o, with the same floor."""
+    G=S['G'][f'{l}-{i}'].astype('d')[np.ix_(o,o)];n=len(G);return G+np.eye(n)*(floor*np.trace(G)/n)
 def order(m,S):
     """Renumbering that costs nothing at run time. nest: large sort by one use of a dimension, small sort by the other."""
     L=len(m['layers']);D=len(m['norm']);H,G=m['heads'],m['kv'];lr=lambda a:np.log2(a+1e-12);r=lambda a,ax:np.sqrt((a*a).mean(ax));io=np.zeros(D);oo=np.zeros(D);hidden=[];value=[]
@@ -81,11 +84,19 @@ def widths(m,S,P,bits,low=2):
 def upper(A,damp=.01):
     """Upper Cholesky factor of the damped inverse, in row-major order for the solver."""
     k=len(A);A=A.astype('d');return np.ascontiguousarray(np.linalg.cholesky(np.linalg.inv(A+np.eye(k)*(damp*np.trace(A)/k+1e-30))).T,'f')
+def coupling(G):
+    """Feedback between panels of 32 outputs: G = B D B^T with unit upper block triangular B and block diagonal D. Returns B and the
+    diagonal of D, the importance of an output after later panels have corrected what they can of its error."""
+    n=len(G);U=np.linalg.cholesky(G[::-1,::-1].astype('d'))[::-1,::-1];d=np.empty(n);B=np.empty((n,n),'f')
+    for p in range(0,n,32):u=U[p:p+32,p:p+32];d[p:p+32]=(u*u).sum(1);B[:,p:p+32]=np.linalg.solve(u.T,U[:,p:p+32].T).T
+    return B,d
 def rounded(W,A,g,delta,jobs=6):
-    """W ~ q*a*c with trellis integers q. A: covariance of the inputs. g: importance of the outputs. Also returns the size and
-    the real values before rounding, with the feedback of earlier rows, in units a*c."""
-    k,n=W.shape;U=upper(A);c=(.5/np.sqrt(g)).astype('f');a=np.maximum(delta*np.diag(U),np.abs(W/c).max(1)/3800).astype('f');W=np.array(W,'f',order='C');q=np.empty((k,n),'i2')
-    library().zd_round(ptr(W),k,n,ptr(U),ptr(a),ptr(c),jobs,ptr(q));return q,a,c,pack(q,True,coder=Coder('compact'),size=True),W/a[:,None]/c
+    """W ~ q*a*c with trellis integers q. A: covariance of the inputs. g: importance of the outputs, or their full covariance. Also
+    returns the size and the real values before rounding, with the feedback of earlier rows, in units a*c."""
+    k,n=W.shape;U=upper(A);B=None
+    if g.ndim==2:B,g=coupling(g)
+    c=(.5/np.sqrt(g)).astype('f');a=np.maximum(delta*np.diag(U),np.abs(W/c).max(1)/3800).astype('f');W=np.array(W,'f',order='C');q=np.empty((k,n),'i2')
+    library().zd_round(ptr(W),k,n,ptr(U),None if B is None else ptr(B),ptr(a),ptr(c),jobs,ptr(q));return q,a,c,pack(q,True,coder=Coder('compact'),size=True),W/a[:,None]/c
 def token_table(m,S,P,delta,floor):
     E=m['table'];r=P['resid'];A=(S['head']+S['emb'])[np.ix_(r,r)];g=np.maximum(S['p'],0)+floor;W=E.T[r];a=np.diag(upper(A));o=np.argsort((W*W*(a*a)[:,None]**-1).sum(0)*g,kind='stable')
     q,a,c,size,_=rounded(W[:,o],A,g[o],delta);T=np.empty_like(E);T[np.ix_(o,r)]=(q*a[:,None]*c).T;return dict(q=q,a=a,c=c,order=o,float=T,bytes=size)
@@ -113,7 +124,7 @@ def layers(m,S,P,ids,table,delta,lam=.01,jobs=4,rows=16,log=print):
             Z=X*s[:,None];return X.T@Z,Z.T@Y,Z.sum(0,dtype='d'),s@Y,float(s.sum())
         for u in pool.map(one,parts):a+=u[0];b+=u[1];sx+=u[2];sy+=u[3];w+=u[4]
         mx=sx/w;my=sy/w;a=a/w-np.outer(mx,mx);b=b/w-np.outer(mx,my);t=lam*np.trace(a)/k;W=np.linalg.solve(a+np.eye(k)*t,b+t*W0).astype('f')
-        ip,op=place(m,P,l,i);q,u,c,size,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],fisher(S,l,i)[op],delta);total+=size
+        ip,op=place(m,P,l,i);q,u,c,size,real=rounded(W[np.ix_(ip,op)],a[np.ix_(ip,ip)],importance(S,l,i,op) if 'G' in S else fisher(S,l,i)[op],delta);total+=size
         R=np.empty_like(W);R[np.ix_(ip,op)]=q*(c*u[:,None]);mx=mx.astype('f');my=my.astype('f');out[-1][i]=dict(q=q,a=u,c=c,mean=mx[ip],bias=my[op],real=real);bias=my-mx@R
         return lambda X:X@R+bias
     flat=lambda x:x.reshape(-1,D);norm=lambda x,n:x/rms(x)*n

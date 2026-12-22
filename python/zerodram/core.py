@@ -15,7 +15,7 @@ def library():
         if not Path(path).exists():raise Error(f'{name} is missing: run ./build.sh first')
         d=C.CDLL(str(path))
         for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
-                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
+                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('round',None,V,I,I,V,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
             f=getattr(d,'zd_'+name);f.restype=res;f.argtypes=args
         _dll=d
     return _dll

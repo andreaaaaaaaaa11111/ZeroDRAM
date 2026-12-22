@@ -10,6 +10,10 @@ def trellis(rng,k,n,zeros=.1,wide=.02):
     w=rng.integers(2,9,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;hit=(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10);w[hit]=rng.integers(9,13,hit.sum())
     b=np.repeat(np.repeat(w,4,0),32,1);q=np.floor((rng.random((k,n))+rng.random((k,n))-1)*2.**(b-1)).astype('i4');q[b==0]=0
     x=q.reshape(k,n//32,32)[:,:,PATH];o=x&1;x=x&~2|(np.roll(o,1,2)^np.roll(o,-2,2)^np.roll(o,-3,2))<<1;q=np.empty((k,n//32,32),'i4');q[:,:,PATH]=x;return q.reshape(k,n)
+def ties(h):
+    """States without their second half: tokens of the third quarter of the vocabulary score exactly like those of the first, but
+    their rows have other norms, so their bounds come in another order."""
+    h=h.copy();h[:,h.shape[1]//2:]=0;return h
 def half(x):u=np.float32(np.abs(x).max());return (np.asarray(x,'d')/float(u)).astype('f2').astype('f')*u # as the file keeps it
 def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,calm=False,small=True):
     """calm: no wide blocks and small layer outputs, so one flipped rounding stays small."""
@@ -17,15 +21,17 @@ def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=
     def matrix(k,n,size):q=trellis(rng,k,n,wide=0 if calm else .02);return q,half(size*(.3 if calm else 1)*np.exp(.3*f(n))/np.sqrt((q.astype('d')**2).sum(0)+1)),half(.1*f(n))
     L=[dict(m=[matrix(dim,W,2),matrix(dim,dim,1),matrix(dim,2*hidden,2),matrix(hidden,dim,1)],**{i:(np.exp(.2*f(dim)) if i in ('n1','n2','ao') else .1*f(hidden if i=='zd' else dim)).astype('f2').astype('f') for i in ('n1','z1','n2','z2','ao','zo','zd')},
         cache=rng.integers(2,9,(kv,2,16))) for _ in range(layers)]
-    q=trellis(rng,dim,vocab);m=dict(table=(q,half(np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1)),rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
+    q=trellis(rng,dim,vocab);u=half(np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1));t=vocab//4;q[:dim//2,2*t:3*t]=q[:dim//2,:t];q[:,3*t:]=q[:,t:2*t];u[2*t:3*t]=u[:t];u[3*t:]=half(np.append(u[t:2*t]*1.002,u.max()))[:-1] # see ties()
+    m=dict(table=(q,u,rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
     cv.write_compact(path,m,positions,small=small);seal(path);return m
 def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,small=False):
     """A lossless file with random INT8 matrices, written through the same code as real exports."""
     rng=np.random.default_rng(seed);H=dim//64;f=lambda *s:rng.normal(size=s).astype('f')
     def w(k,n):
         a=np.clip(np.round(rng.normal(size=(k,n))*np.repeat(np.repeat(2.**rng.integers(-2,6,(k//4,n//32)),4,0),32,1)),-128,127).astype('i1');return a,np.float32(1/np.sqrt((a.astype('d')**2).sum(0).mean()))
+    t=vocab//4;e=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1');e[2*t:3*t,:dim//2]=e[:t,:dim//2];e[3*t:]=e[t:2*t];e[np.arange(3*t,4*t),rng.integers(0,dim,t)]^=1 # see ties()
     src=dict(layers=[dict(q_proj=w(dim,dim),k_proj=w(dim,kv*64),v_proj=w(dim,kv*64),o_proj=w(dim,dim),gate_proj=w(dim,hidden),up_proj=w(dim,hidden),down_proj=w(hidden,dim),n1=np.exp(.2*f(dim)),n2=np.exp(.2*f(dim))) for _ in range(layers)],
-        norm=np.exp(.2*f(dim)),table=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1'),scale=np.float32(.01),zero=(100,156)[seed%2])
+        norm=np.exp(.2*f(dim)),table=e,scale=np.float32(.01),zero=(100,156)[seed%2])
     old=cv.source;cv.source=lambda _:src
     try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,small=small,log=lambda s:None)
     finally:cv.source=old

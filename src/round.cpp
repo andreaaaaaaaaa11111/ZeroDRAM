@@ -1,6 +1,7 @@
 // Offline part of the compressor: rounds a matrix with error feedback over its inputs and a trellis over its outputs.
 #include "zerodram.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <thread>
@@ -27,21 +28,33 @@ struct Trellis{
     }
 };
 }
-// W [k][n]: real weights; on return the values that were rounded, feedback included. U [k][k]: upper factor of the inverse
-// covariance of the inputs. a, c: units of the inputs and outputs. q: integers, W ~ q*a*c.
-extern "C" void zd_round(float* W,int k,int n,const float* U,const float* a,const float* c,int threads,int16_t* q){
-    constexpr int B=64;auto part=[&](int lo,int hi){ // columns are independent of each other
-        const int w=hi-lo;std::vector<float> E(size_t(B)*size_t(w));Trellis trellis;auto row=[&](int i){return W+size_t(i)*size_t(n)+lo;};auto err=[&](int i){return E.data()+size_t(i)*size_t(w);};
+// W [k][n]: real weights; on return the values that were rounded, feedback from earlier inputs included. U [k][k]: upper factor
+// of the inverse covariance of the inputs. V [n][n]: how the error of an output is felt by the outputs of later panels, or null.
+// a, c: units of the inputs and outputs. q: integers, W ~ q*a*c.
+extern "C" void zd_round(float* W,int k,int n,const float* U,const float* V,const float* a,const float* c,int threads,int16_t* q){
+    constexpr int B=64;const int T=std::clamp(threads,1,n/C);std::vector<float> E(size_t(k)*size_t(n)); // errors of all rows
+    struct alignas(128) Cell{std::atomic<int> rows{0};};std::vector<Cell> done(static_cast<size_t>(T));
+    auto part=[&](int t,int lo,int hi){ // columns lo..hi. A row waits for the columns before it
+        const int w=hi-lo;Trellis trellis;auto row=[&](int i){return W+size_t(i)*size_t(n)+lo;};auto err=[&](int i){return E.data()+size_t(i)*size_t(n)+lo;};
+        std::vector<std::vector<float>> near;if(V)for(int p=lo;p<hi;p+=C){near.emplace_back(size_t(p)*C);for(int j=0;j<p;j++)std::memcpy(near.back().data()+size_t(j)*C,V+size_t(j)*size_t(n)+p,C*4);}
         for(int s=0;s<k;s+=B){
             const int e=std::min(k,s+B);
             for(int i=s;i<e;i++){
-                float *x=row(i),*d=err(i-s);int16_t* o=q+size_t(i)*size_t(n)+lo;const float f=1.f/U[size_t(i)*size_t(k)+size_t(i)];
-                for(int p=0;p<w;p+=C){float t[C];int32_t y[C];for(int j=0;j<C;j++)t[j]=x[p+j]/(a[i]*c[lo+p+j]);trellis.run(t,y);for(int j=0;j<C;j++){o[p+j]=int16_t(y[j]);d[p+j]=(x[p+j]-float(y[j])*(a[i]*c[lo+p+j]))*f;}}
-                for(int l=i+1;l<e;l++){float* y=row(l);const float h=U[size_t(i)*size_t(k)+size_t(l)];for(int j=0;j<w;j+=4)vst1q_f32(y+j,vfmsq_n_f32(vld1q_f32(y+j),vld1q_f32(d+j),h));}
+                if(V&&t)for(int spin=0;done[size_t(t-1)].rows.load(std::memory_order_acquire)<=i;)if(++spin>2000)std::this_thread::yield();
+                float *x=row(i),*d=err(i);int16_t* o=q+size_t(i)*size_t(n)+lo;const float f=1.f/U[size_t(i)*size_t(k)+size_t(i)];
+                for(int p=0;p<w;p+=C){
+                    float g[C],r[C];int32_t y[C];for(int j=0;j<C;j++)g[j]=x[p+j];
+                    if(V){const float *m=near[size_t(p/C)].data(),*z=E.data()+size_t(i)*size_t(n);float32x4_t v[8];for(int j=0;j<8;j++)v[j]=vld1q_f32(g+4*j);
+                        for(int j=0;j<lo+p;j++,m+=C)for(int h=0;h<8;h++)v[h]=vfmaq_n_f32(v[h],vld1q_f32(m+4*h),z[j]);
+                        for(int j=0;j<8;j++)vst1q_f32(g+4*j,v[j]);}
+                    for(int j=0;j<C;j++)r[j]=g[j]/(a[i]*c[lo+p+j]);
+                    trellis.run(r,y);for(int j=0;j<C;j++){o[p+j]=int16_t(y[j]);d[p+j]=x[p+j]-float(y[j])*(a[i]*c[lo+p+j]);}}
+                done[size_t(t)].rows.store(i+1,std::memory_order_release);
+                for(int l=i+1;l<e;l++){float* y=row(l);const float h=U[size_t(i)*size_t(k)+size_t(l)]*f;for(int j=0;j<w;j+=4)vst1q_f32(y+j,vfmsq_n_f32(vld1q_f32(y+j),vld1q_f32(d+j),h));}
             }
             for(int l=e;l<k;l++){float* y=row(l);
-                for(int i=s;i<e;i+=4){const float *h=U+size_t(i)*size_t(k)+size_t(l),*d=err(i-s);const float h0=h[0],h1=h[k],h2=h[2*size_t(k)],h3=h[3*size_t(k)];
-                    for(int j=0;j<w;j+=4){float32x4_t t=vld1q_f32(y+j);t=vfmsq_n_f32(t,vld1q_f32(d+j),h0);t=vfmsq_n_f32(t,vld1q_f32(d+w+j),h1);t=vfmsq_n_f32(t,vld1q_f32(d+2*w+j),h2);vst1q_f32(y+j,vfmsq_n_f32(t,vld1q_f32(d+3*w+j),h3));}}}
+                for(int i=s;i<e;i+=4){float h[4];const float* d[4];for(int j=0;j<4;j++){h[j]=U[size_t(i+j)*size_t(k)+size_t(l)]/U[size_t(i+j)*size_t(k)+size_t(i+j)];d[j]=err(i+j);}
+                    for(int j=0;j<w;j+=4){float32x4_t z=vld1q_f32(y+j);for(int b=0;b<4;b++)z=vfmsq_n_f32(z,vld1q_f32(d[b]+j),h[b]);vst1q_f32(y+j,z);}}}
         }};
-    const int T=std::clamp(threads,1,n/C);std::vector<std::thread> v;for(int t=1;t<T;t++)v.emplace_back(part,n/C*t/T*C,n/C*(t+1)/T*C);part(0,n/C/T*C);for(auto& t:v)t.join();
+    std::vector<std::thread> v;for(int t=1;t<T;t++)v.emplace_back(part,t,n/C*t/T*C,n/C*(t+1)/T*C);part(0,0,n/C/T*C);for(auto& t:v)t.join();
 }
