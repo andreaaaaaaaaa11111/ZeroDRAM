@@ -44,6 +44,13 @@ void neon_pv1(const float* p,const float* v,size_t n,float* y);
 // Three queries that share one key/value head, one pass over the cache. q: [3][64], s, p: [3][stride], y: [3][64].
 void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride);
 void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y);
-// Integer cache, 1 to 6 rows of signed codes at once: acc[r][32*panel+column] for panels of [k/4][32][4].
+// Compressed cache. A record holds 32 positions of one key/value head: 16 blocks of 4 dimensions x 32 positions. A block has
+// a fixed width, packed like the weights, for every position. Decoded bytes are aligned to the top: multiples of 2^(8-bits).
+// Lane j of a block holds positions 4j..4j+3, [position][dimension] for keys and [dimension][position] for values.
+struct Stream{uint8_t bits[16];uint16_t at[16];int bytes=0;float limit[HD],fine[HD];int8_t up[HD];}; // limit: 1/largest byte, fine: 2^(bits-8), up: 8-bits
+struct Strides{size_t half,group,lane;};                                                       // of decoded lanes, for groups (8*half+group)
+void cache_read(const Stream&,const uint8_t* record,int8_t* out,Strides);
+void cache_write(const Stream&,uint8_t* record,int first,int count,const int8_t* rows,bool value); // rows: [count][64]
+// Decoded cache, 1 to 6 rows of signed codes at once: acc[r][32*panel+column] for panels of [k/4][32][4].
 void neon_scores(const int8_t* x,int rows,size_t k,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride);
 }

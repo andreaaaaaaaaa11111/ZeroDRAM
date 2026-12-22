@@ -30,6 +30,29 @@ template<int B> inline void unpack(const uint8_t* p,uint8x16_t* o){
         }else for(int i=0;i<2;i++){o[2+i]=vandq_u8(vshrq_n_u8(v[i],2),m);o[4+i]=vandq_u8(vshrq_n_u8(v[i],4),m);o[6+i]=vshrq_n_u8(v[i],6);}
     }
 }
+template<int B> inline void pack(const uint8x16_t* o,uint8_t* p){ // the inverse
+    uint8x16_t v[B];for(int i=0;i<B;i++)v[i]=o[i];
+#define OR(i,...) v[i]=vorrq_u8(v[i],__VA_ARGS__);
+    if constexpr(B==7){
+        OR(0,vshlq_n_u8(vshrq_n_u8(o[7],6),7)) OR(1,vshlq_n_u8(vshrq_n_u8(o[7],5),7)) OR(2,vshlq_n_u8(vshrq_n_u8(o[7],4),7)) OR(3,vshlq_n_u8(vshrq_n_u8(o[7],3),7))
+        OR(4,vshlq_n_u8(vshrq_n_u8(o[7],2),7)) OR(5,vshlq_n_u8(vshrq_n_u8(o[7],1),7)) OR(6,vshlq_n_u8(o[7],7))
+    }else if constexpr(B==6)for(int k=0;k<2;k++){OR(3*k,vshlq_n_u8(vshrq_n_u8(o[6+k],4),6)) OR(3*k+1,vshlq_n_u8(vshrq_n_u8(o[6+k],2),6)) OR(3*k+2,vshlq_n_u8(o[6+k],6))}
+    else if constexpr(B==5){
+        for(int k=0;k<2;k++){OR(2*k,vshlq_n_u8(vshrq_n_u8(o[5+k],2),5)) OR(2*k+1,vshlq_n_u8(o[5+k],6))}
+        const uint8x16_t bit=vdupq_n_u8(32);OR(4,vshlq_n_u8(vshrq_n_u8(o[7],2),5)) OR(1,vandq_u8(vshlq_n_u8(o[7],4),bit)) OR(3,vandq_u8(vshlq_n_u8(o[7],5),bit))
+    }else if constexpr(B==4){for(int i=0;i<4;i++)OR(i,vshlq_n_u8(o[4+i],4))}
+    else if constexpr(B==3){
+        for(int i=0;i<3;i++)OR(i,vshlq_n_u8(o[3+i],3))
+        OR(0,vshlq_n_u8(vshrq_n_u8(o[6],1),6)) OR(1,vshlq_n_u8(vshrq_n_u8(o[7],1),6)) OR(2,vshlq_n_u8(o[6],7)) OR(2,vandq_u8(vshlq_n_u8(o[7],6),vdupq_n_u8(64)))
+    }else if constexpr(B==2){for(int i=0;i<2;i++){OR(i,vshlq_n_u8(o[2+i],2)) OR(i,vshlq_n_u8(o[4+i],4)) OR(i,vshlq_n_u8(o[6+i],6))}}
+    else if constexpr(B==1){OR(0,vshlq_n_u8(o[1],1)) OR(0,vshlq_n_u8(o[2],2)) OR(0,vshlq_n_u8(o[3],3)) OR(0,vshlq_n_u8(o[4],4)) OR(0,vshlq_n_u8(o[5],5)) OR(0,vshlq_n_u8(o[6],6)) OR(0,vshlq_n_u8(o[7],7))}
+#undef OR
+    for(int i=0;i<B;i++)vst1q_u8(p+16*i,v[i]);
+}
+template<class Fn> inline void width(int b,Fn&& f){ // f<b>()
+    switch(b){case 1:f.template operator()<1>();break;case 2:f.template operator()<2>();break;case 3:f.template operator()<3>();break;case 4:f.template operator()<4>();break;
+        case 5:f.template operator()<5>();break;case 6:f.template operator()<6>();break;case 7:f.template operator()<7>();break;default:f.template operator()<8>();}
+}
 inline int offset(const Tree& t,int b){return t.odd?(1<<b)-1:b==8?t.top:1<<(b-1);}
 template<int B,int N,class I> inline const uint8_t* klass(const Tree& t,const uint8_t* p,const I*& ix,int n,const int8_t* const* x,const int32_t* const* xs,int32x4_t (*a)[8],int64_t* fix){
     int64_t s[N]={};
@@ -143,6 +166,27 @@ template<int N> void score(const int8_t* x,size_t k,const int8_t* w,int32_t* acc
 void neon_scores(const int8_t* x,int rows,size_t k,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride){
     for(size_t p=0;p<panels;p++)for(int r=0;r<rows;r+=3){
         const int n=rows-r;(n==1?score<1>:n==2?score<2>:score<3>)(x+size_t(r)*k,k,w+p*step,acc+size_t(r)*stride+p*R,stride);}
+}
+void cache_read(const Stream& s,const uint8_t* record,int8_t* out,Strides d){
+    for(int g=0;g<16;g++){
+        int8_t* o=out+size_t(g/8)*d.half+size_t(g%8)*d.group;const uint8_t* p=record+s.at[g];
+        width(s.bits[g],[&]<int B>(){uint8x16_t v[8];unpack<B>(p,v);const uint8x16_t top=vdupq_n_u8(128);for(int j=0;j<8;j++)vst1q_s8(o+size_t(j)*d.lane,vreinterpretq_s8_u8(veorq_u8(vshlq_n_u8(v[j],8-B),top)));});
+    }
+}
+void cache_write(const Stream& s,uint8_t* record,int first,int count,const int8_t* rows,bool value){
+    static constexpr uint8_t turn[16]={0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15};const uint8x16_t t=vld1q_u8(turn),top=vdupq_n_u8(128);
+    for(int g=0;g<16;g++){
+        uint8_t* p=record+s.at[g];
+        width(s.bits[g],[&]<int B>(){
+            uint8x16_t v[8];if(count<R)unpack<B>(p,v);
+            for(int j=first/4;j<(first+count+3)/4;j++){
+                uint32_t w[4];const uint8x16_t old=count<R?v[j]:top;vst1q_u8(reinterpret_cast<uint8_t*>(w),value?vqtbl1q_u8(old,t):old);
+                for(int i=0;i<4;i++){const int r=4*j+i-first;if(r<0||r>=count)continue;uint8x8_t x=vdup_n_u8(0);x=vreinterpret_u8_u32(vld1_lane_u32(reinterpret_cast<const uint32_t*>(rows+r*HD+4*g),vreinterpret_u32_u8(x),0));
+                    x=veor_u8(x,vdup_n_u8(128));if constexpr(B<8)x=vshr_n_u8(x,8-B);vst1_lane_u32(w+i,vreinterpret_u32_u8(x),0);}
+                const uint8x16_t n=vld1q_u8(reinterpret_cast<uint8_t*>(w));v[j]=value?vqtbl1q_u8(n,t):n;
+            }
+            pack<B>(v,p);});
+    }
 }
 void tree_dot1(const Tree& t,int p,const int8_t* x,const int32_t* xs,int32_t* acc){dot<1>(t,p,&x,&xs,acc);}
 void tree_dot2(const Tree& t,int p,const int8_t* x,const int8_t* y,const int32_t* xs,const int32_t* ys,int32_t* acc){

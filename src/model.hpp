@@ -31,8 +31,8 @@ struct Map{ // anonymous pages, touched on demand, or a file
 // File layout. kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine.
 struct MatrixFile{int64_t tree,sum,scale,bias;};
 struct Header{char magic[8];int64_t version,kind,layers,dim,hidden,kv,heads,vocab,positions,bytes;MatrixFile table;int64_t tnorm,order,place,inv,cos,sin,norm,input,layer;float scale,eps;int32_t zero,pad;};
-struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd;float q,k,v,so,g,u,d;int32_t pad;};
-static_assert(sizeof(Header)==208&&sizeof(LayerFile)==216);
+struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
+static_assert(sizeof(Header)==208&&sizeof(LayerFile)==224);
 struct Matrix{
     Tree t;const int32_t* sum=nullptr;const float *scale=nullptr,*bias=nullptr;
     std::vector<uint16_t> wide;std::vector<int16_t> slot;std::vector<int32_t> rank; // input groups and panels that have second digits
@@ -41,9 +41,10 @@ struct Matrix{
     int extra()const{return int(wide.size())*4;}
 };
 // Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
-struct Layer{Matrix m[4];const float *n1,*z1,*n2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down
+struct Slot{Stream k,v;size_t at;static constexpr size_t scales=2*R*sizeof(float16_t);}; // record of one head: scales of keys and values, keys, values
+struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*z1,*n2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
-    Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t* fold;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
+    Map raw;uint8_t *codes,*packed,*codes2,*packed2;int8_t *fold,*open;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp,*w;bool tree=false;std::atomic<int>* crowd=nullptr;int seats=1; // crowd: threads now on the matrix unit
     explicit Arena(const Header&);
 };
 struct Scratch{
@@ -52,7 +53,8 @@ struct Scratch{
 };
 }
 struct zd_model{
-    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};size_t fold=0;bool compact=false;const zd::Isa* isa=nullptr;int threads=1,flags=0;
+    zd::Map file;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
+    const zd::Isa* isa=nullptr;int threads=1,flags=0;
     std::atomic<int> refs{1};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
     template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(file.p+o):nullptr;}

@@ -54,10 +54,22 @@ class File:
         a=np.ascontiguousarray(a);self.at=(self.at+align-1)//align*align;self.f.seek(self.at);self.f.write(memoryview(a).cast('B'));self.at+=a.nbytes;return self.at-a.nbytes
     def finish(self,kind,dim,hidden,kv,heads,vocab,positions,theta,head,layers):
         cos,sin=rotary(positions,theta);head=dict(head,cos=self.put(cos),sin=self.put(sin))
-        rec=[struct.pack('<23q7fi',*sum(l['m'],()),*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd')],*l.get('scales',[1]*7),0) for l in layers]
+        rec=[struct.pack('<24q7fi',*[x for y in l['m'] for x in y],*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd','cache')],*l.get('scales',[1]*7),0) for l in layers]
         head['layer']=self.put(np.frombuffer(b''.join(rec),'u1'));size=(self.at+PAGE-1)//PAGE*PAGE;self.f.truncate(size);self.f.seek(0)
         self.f.write(struct.pack('<8s23q2f2i',b'ZDARBOR\0',2,kind,len(rec),dim,hidden,kv,heads,vocab,positions,size,*head['table'],
             *[head.get(k,0) for k in ('tnorm','order','place','inv','cos','sin','norm','input','layer')],head.get('scale',1),1e-5,head.get('zero',0),0));return size
+def write_compact(path,m,positions=8192,theta=1e5):
+    """Write a compact model. A matrix is (q, scale, bias): odd integers [inputs, columns] (or blocks of zeros) with a scale
+    and a bias per column. The token table is stored in the given order of tokens and has no bias."""
+    D,V=m['table'][0].shape
+    with File(path) as f:
+        def tree(q,scale,bias=None):
+            need(np.abs(q).sum(0,dtype='i8').max()*255<2**31,'weights too large for 32-bit sums')
+            return f.put(pack(q,f.put,odd=True).view('u1')),f.put(q.sum(0,dtype='<i4')),f.put(scale.astype('f')),0 if bias is None else f.put(bias.astype('f'))
+        q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V)
+        head=dict(table=tree(q,scale),tnorm=f.put(upward(np.sqrt((q.astype('i8')**2).sum(0).astype('d')))),order=f.put(order.astype('<u4')),place=f.put(place),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
+        rec=[dict(m=[tree(*x) for x in l['m']],cache=f.put(l['cache'].astype('u1')),**{k:f.put(l[k].astype('f')) for k in ('n1','z1','n2','z2','ao','zo','zd')}) for l in m['layers']]
+        l=m['layers'][0];kv=len(l['cache']);return f.finish(1,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec)
 def convert(path,dest,positions=8192,theta=1e5,log=lambda s:print(s,file=sys.stderr)):
     path,dest=Path(path),Path(dest);m=source(path);D=m['table'].shape[1];V=len(m['table']);first=m['layers'][0]
     heads=first['q_proj'][0].shape[1]//64;kv=first['k_proj'][0].shape[1]//64;hidden=first['gate_proj'][0].shape[1]

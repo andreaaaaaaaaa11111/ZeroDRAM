@@ -38,8 +38,8 @@ class Model:
             if h.hexdigest()!=json.loads(info.read_text())['sha256']:raise Error('the weight file does not match its checksum')
         self.dll=library();self.threads=threads or min(4,os.cpu_count() or 1);self.h=self.dll.zd_open(str(path).encode(),self.threads,flags)
         if not self.h:raise Error(self.dll.zd_error().decode())
-        a=np.zeros(9,'i8');self.dll.zd_info(self.h,a.ctypes.data)
-        self.layers,self.dim,self.hidden,self.kv_heads,self.heads,self.vocab,self.positions,self.bytes,kind=a.tolist();self.kind=('exact','compact')[kind];self.tier=self.dll.zd_tier(self.h).decode()
+        a=np.zeros(10,'i8');self.dll.zd_info(self.h,a.ctypes.data)
+        self.layers,self.dim,self.hidden,self.kv_heads,self.heads,self.vocab,self.positions,self.bytes,kind,cache=a.tolist();self.kind=('exact','compact')[kind];self.cache_bytes=cache/32;self.tier=self.dll.zd_tier(self.h).decode()
     def session(self,capacity=2048,domain='row'):return Session(self,capacity,domain)
     def select(self,hidden,k=1):
         """The k best tokens and scores of each row, identical to scoring the whole vocabulary."""

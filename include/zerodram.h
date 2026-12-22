@@ -17,7 +17,7 @@ enum { ZD_ROW = 0, ZD_PROMPT = 1 };
 const char* zd_error(void);
 zd_model* zd_open(const char* pack, int threads, int flags); /* threads used by one call */
 void zd_close(zd_model*);                                    /* sessions keep the weights alive */
-int zd_info(const zd_model*, int64_t out[9]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind */
+int zd_info(const zd_model*, int64_t out[10]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind, cache bytes of 32 tokens */
 const char* zd_tier(const zd_model*);
 zd_session* zd_session_open(zd_model*, int capacity);
 void zd_session_close(zd_session*);

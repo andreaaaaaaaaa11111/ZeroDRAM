@@ -103,14 +103,25 @@ inline void rope(const float* in,float* o,const float* c,const float* s,int half
         vst1q_f32(o+b+half+d,vaddq_f32(vmulq_f32(v,k),vmulq_f32(u,j)));
     }
 }
-// Integer cache: a row of keys, values or queries becomes signed bytes and one scale.
-inline float bytes(const float* x,int8_t* y,int n){
-    F m=vdupq_n_f32(0);for(int i=0;i<n;i+=4)m=vmaxq_f32(m,vabsq_f32(vld1q_f32(x+i)));
-    const float peak=vmaxvq_f32(m),s=peak>1e-30f?peak/127.f:1.f;const F u=vdupq_n_f32(1.f/s);auto f=[&](const float* p){return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(p),u)));};
-    for(int i=0;i<n;i+=16)vst1q_s8(y+i,vcombine_s8(vqmovn_s16(vcombine_s16(f(x+i),f(x+i+4))),vqmovn_s16(vcombine_s16(f(x+i+8),f(x+i+12)))));
+// Compressed cache: a row of keys or values becomes bytes that are multiples of 2^up, and one half precision scale.
+inline float16_t bytes(const float* x,const Stream& s,int8_t* y){
+    F m=vdupq_n_f32(0);for(int i=0;i<HD;i+=4)m=vmaxq_f32(m,vmulq_f32(vabsq_f32(vld1q_f32(x+i)),vld1q_f32(s.limit+i)));
+    const float peak=vmaxvq_f32(m);const float16_t h=vgetq_lane_f16(vcombine_f16(vcvt_f16_f32(vdupq_n_f32(peak>1e-4f?std::min(peak,65504.f):1.f)),vdup_n_f16(0)),0);const F u=vdupq_n_f32(1.f/float(h));
+    auto f=[&](int i){return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(x+i),u),vld1q_f32(s.fine+i))));};
+    for(int i=0;i<HD;i+=16)vst1q_s8(y+i,vqshlq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(f(i),f(i+4))),vqmovn_s16(vcombine_s16(f(i+8),f(i+12)))),vld1q_s8(s.up+i)));
+    return h;
+}
+// A query as 14-bit integers in two signed digits, 128*hi+lo.
+inline float digits(const float* x,int8_t* hi,int8_t* lo){
+    F m=vdupq_n_f32(0);for(int i=0;i<HD;i+=4)m=vmaxq_f32(m,vabsq_f32(vld1q_f32(x+i)));
+    const float peak=vmaxvq_f32(m),s=peak>1e-30f?peak/8127.f:1.f;const F u=vdupq_n_f32(1.f/s);auto f=[&](int i){return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x+i),u)));};
+    for(int i=0;i<HD;i+=16){
+        const int16x8_t a=vcombine_s16(f(i),f(i+4)),b=vcombine_s16(f(i+8),f(i+12)),p=vrshrq_n_s16(a,7),q=vrshrq_n_s16(b,7);
+        vst1q_s8(hi+i,vcombine_s8(vmovn_s16(p),vmovn_s16(q)));vst1q_s8(lo+i,vcombine_s8(vmovn_s16(vsubq_s16(a,vshlq_n_s16(p,7))),vmovn_s16(vsubq_s16(b,vshlq_n_s16(q,7)))));}
     return s;
 }
-inline void rescale(const int32_t* a,const float* s,float* y,int n){for(int i=0;i<n;i+=4)vst1q_f32(y+i,vmulq_f32(vcvtq_f32_s32(vld1q_s32(a+i)),vld1q_f32(s+i)));}
+inline void rescale(const int32_t* hi,const int32_t* lo,const float* s,float* y,int n){
+    for(int i=0;i<n;i+=4)vst1q_f32(y+i,vmulq_f32(vfmaq_n_f32(vcvtq_f32_s32(vld1q_s32(lo+i)),vcvtq_f32_s32(vld1q_s32(hi+i)),128.f),vld1q_f32(s+i)));}
 // Attention weights times the scales of the values, as 14-bit integers in two 7-bit digits. Entries n..m are zero.
 inline float digits(const float* p,const float* v,int n,int m,int8_t* hi,int8_t* lo){
     F t=vdupq_n_f32(0);float peak=0;int i=0;for(;i+4<=n;i+=4)t=vmaxq_f32(t,vmulq_f32(vld1q_f32(p+i),vld1q_f32(v+i)));

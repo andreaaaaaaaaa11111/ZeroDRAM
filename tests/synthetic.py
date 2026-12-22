@@ -1,0 +1,58 @@
+"""Small random models of both kinds, and an independent evaluation of compact files in NumPy."""
+import json,hashlib
+from pathlib import Path
+import numpy as np
+from zerodram import convert as cv
+from zerodram.tree import pack
+def seal(path,info=None):Path(str(path)+'.json').write_text(json.dumps(dict(info or {},sha256=cv.digest(path))))
+def odd(rng,k,n,zeros=.1,wide=.02):
+    """Blocks of 4 inputs x 32 columns with widths 0 to 13."""
+    w=rng.integers(1,8,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;w[(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10)]=rng.integers(8,14)
+    b=np.repeat(np.repeat(w,4,0),32,1);top=2.**b;q=2*np.floor(rng.random((k,n))*top/1)-top+1;q[b==0]=0;return q.astype('i4')
+def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,calm=False):
+    """calm: no wide blocks and small layer outputs, so one flipped rounding stays small."""
+    rng=np.random.default_rng(seed);H=dim//64;W=(H+2*kv)*64;f=lambda *s:rng.normal(size=s).astype('f')
+    def matrix(k,n,size):q=odd(rng,k,n,wide=0 if calm else .02);return q,(size*(.3 if calm else 1)*np.exp(.3*f(n))/np.sqrt((q.astype('d')**2).sum(0)+1)).astype('f'),(.1*f(n)).astype('f')
+    L=[dict(m=[matrix(dim,W,2),matrix(dim,dim,1),matrix(dim,2*hidden,2),matrix(hidden,dim,1)],n1=np.exp(.2*f(dim)),z1=.1*f(dim),n2=np.exp(.2*f(dim)),z2=.1*f(dim),ao=np.exp(.2*f(dim)),zo=.1*f(dim),zd=.1*f(hidden),
+        cache=rng.integers(2,9,(kv,2,16))) for _ in range(layers)]
+    q=odd(rng,dim,vocab);m=dict(table=(q,(np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1)).astype('f'),rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
+    cv.write_compact(path,m,positions);seal(path);return m
+def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1):
+    """A lossless file with random INT8 matrices, written through the same code as real exports."""
+    rng=np.random.default_rng(seed);H=dim//64;f=lambda *s:rng.normal(size=s).astype('f')
+    def w(k,n):
+        a=np.clip(np.round(rng.normal(size=(k,n))*np.repeat(np.repeat(2.**rng.integers(-2,6,(k//4,n//32)),4,0),32,1)),-128,127).astype('i1');return a,np.float32(1/np.sqrt((a.astype('d')**2).sum(0).mean()))
+    src=dict(layers=[dict(q_proj=w(dim,dim),k_proj=w(dim,kv*64),v_proj=w(dim,kv*64),o_proj=w(dim,dim),gate_proj=w(dim,hidden),up_proj=w(dim,hidden),down_proj=w(hidden,dim),n1=np.exp(.2*f(dim)),n2=np.exp(.2*f(dim))) for _ in range(layers)],
+        norm=np.exp(.2*f(dim)),table=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1'),scale=np.float32(.01),zero=121)
+    old=cv.source;cv.source=lambda _:src
+    try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,log=lambda s:None)
+    finally:cv.source=old
+    return src
+class Reference:
+    """Compact model in FP64 with the integer steps of the engine: UINT8 activations per row, bytes in the cache, 14-bit queries and attention."""
+    def __init__(self,m,positions=512,theta=1e5):
+        self.m=m;self.D=len(m['norm']);t=cv.rotary(positions,theta).astype('d');self.c,self.s=t;self.kv=len(m['layers'][0]['cache']);self.H=self.D//64
+    def product(self,x,w):
+        lo,hi=min(0,x.min()),max(0,x.max());s=np.float32(np.float32(hi)-np.float32(lo))/np.float32(255);s=s if s else np.float32(1);z=np.clip(np.rint(-np.float32(lo)/s),0,255);c=np.clip(np.rint(x.astype('f')/s)+z,0,255)
+        q,scale,bias=w;return bias+((c-z)@q.astype('d'))*float(s)*scale
+    def rope(self,x,t):
+        o=x.copy()
+        for h in range(2):a,b=x[32*h:32*h+16],x[32*h+16:32*h+32];c,s=self.c[t,16*h:16*h+16],self.s[t,16*h:16*h+16];o[32*h:32*h+16]=a*c-b*s;o[32*h+16:32*h+32]=b*c+a*s
+        return o
+    def store(self,x,b):
+        b=np.repeat(b,4);lim=(2.**(b-1)-1)*2.**(8-b);s=float(np.float16(np.abs(x/lim).max()));return np.clip(np.rint(x/s*2.**(b-8)),-128,127)*2.**(8-b)*s
+    def run(self,ids):
+        m=self.m;q,scale,order=m['table'];place=np.empty(len(order),int);place[order]=np.arange(len(order));L=len(m['layers']);D=self.D;K=[[] for _ in range(L)];V=[[] for _ in range(L)];out=[];norm=lambda x:x/np.sqrt((x*x).mean()+1e-5)
+        for t,i in enumerate(ids):
+            x=q[:,place[i]]*m['input'].astype('d')*scale[place[i]]
+            for l,w in enumerate(m['layers']):
+                a=self.product(norm(x)*w['n1']-w['z1'],w['m'][0]);y=np.empty(D);n=self.H*64
+                K[l].append([self.store(self.rope(a[n+64*g:n+64*g+64],t),w['cache'][g,0]) for g in range(self.kv)]);V[l].append([self.store(a[n+64*(self.kv+g):n+64*(self.kv+g)+64],w['cache'][g,1]) for g in range(self.kv)])
+                for h in range(self.H):
+                    g=h*self.kv//self.H;u=self.rope(a[64*h:64*h+64],t);s=np.abs(u).max()/8127;u=np.rint(u/s)*s;z=np.array([k[g] for k in K[l]])@u*.125;p=np.exp(z-z.max());p/=p.sum()
+                    v=np.array([k[g] for k in V[l]]);y[64*h:64*h+64]=p@v
+                x=x+self.product(y*w['ao']-w['zo'],w['m'][1]);a=self.product(norm(x)*w['n2']-w['z2'],w['m'][2]).reshape(-1,2,16);g,u=a[:,0].ravel(),a[:,1].ravel()
+                x=x+self.product(g/(1+np.exp(-g))*u-w['zd'],w['m'][3])
+            out.append(norm(x)*m['norm'])
+        return np.array(out)
+    def scores(self,h):q,scale,order=self.m['table'];o=np.empty(len(order));o[order]=(h@q)*scale;return o
