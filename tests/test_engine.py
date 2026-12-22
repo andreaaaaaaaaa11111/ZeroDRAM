@@ -18,9 +18,11 @@ class Engine(unittest.TestCase):
             ids=np.random.default_rng(seed).integers(0,VOCAB,75);ref=None
             for small in (True,False):
                 p=self.model(kind,seed=seed,dim=dim,kv=kv,small=small,layers=5 if dim<500 else 2);size=os.path.getsize(p)
-                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,.5),(zd.SCALAR,1,.75),(0,3,.9),*(((zd.DISK,1,0),(zd.DISK,4,1),(zd.DISK|zd.NEON,3,1),(zd.DISK|zd.SCALAR,2,.5)) if kind=='compact' else ())):
-                    if 0<memory<1: # this part of the weights stays in memory
-                        with zd.Model(p,threads,flags,1) as m:least=m.stats()['least'];floor=m.stats()['weights_held'];memory=int(least+memory*size)
+                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,.5),(zd.SCALAR,1,.75),(0,3,.9),(0,2,1.4),*(((zd.DISK,1,0),(zd.DISK,4,1),(zd.DISK|zd.NEON,3,1),(zd.DISK|zd.SCALAR,2,.5)) if kind=='compact' else ())):
+                    if 0<memory<1 or memory>1: # this part of the weights stays in memory
+                        with zd.Model(p,threads,flags,1) as m:least=m.stats()['least'];floor=m.stats()['weights_held']
+                        memory=int(least+memory*size)
+                        with zd.Model(p,threads,flags,memory) as m:self.assertGreater(m.stats()['weights_held'],floor);self.assertLessEqual(m.stats()['weights_held']-floor,memory-least)
                     with self.subTest(seed=seed,kind=kind,small=small,flags=flags,threads=threads,memory=memory),zd.Model(p,threads,flags,memory) as m:
                         ok,h,r=results(m,ids);self.assertTrue(ok,'splits');ref=ref or r;self.assertEqual([i for i,(a,b) in enumerate(zip(r,ref)) if a!=b],[])
                         held=m.stats()['weights_held'];self.assertEqual(held>0,memory>0)

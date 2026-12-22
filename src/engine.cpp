@@ -347,7 +347,7 @@ void zd_model::open(const char* path,int64_t memory){
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads, rows of a prompt, one unfolded layer.
     const int64_t W=(h.heads+2*h.kv)*HD,longest=std::min<int64_t>((h.positions+R-1)/R*R,2048);
     least=threads*(R*(4*W+7*std::max(h.dim,h.hidden))+longest*328+65536)+SEGMENT*h.dim*4+h.dim*(W+h.dim+3*h.hidden)*5/4;
-    const bool whole=memory<=0||memory>=h.bytes+least;const Piece rest{h.small,h.bytes};
+    const bool whole=memory<=0||memory>=2*(h.bytes+least);const Piece rest{h.small,h.bytes};
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}
     else{
 #if defined(__APPLE__)
