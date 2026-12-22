@@ -1,0 +1,16 @@
+# Tools and bindings. The library is built by ./build.sh, there is nothing to compile here.
+[project]
+name = "zerodram"
+version = "1.0.0"
+description = "Small language models in very little memory, for arm64"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools.packages.find]
+where = ["python"]
+[tool.setuptools.package-data]
+zerodram = ["*.npz", "*.dylib", "*.so", "zerodram"]

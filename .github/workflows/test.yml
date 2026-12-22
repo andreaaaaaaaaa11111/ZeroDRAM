@@ -1,0 +1,37 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy
+      - run: ./build.sh
+      - run: PYTHONPATH=../python python -m unittest -v
+        working-directory: tests
+  checked: # address, undefined behaviour and thread checks of the program itself
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        check: ['address,undefined', thread]
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy
+      - run: ./build.sh
+      - run: ./build.sh checked -g -O1 -fsanitize=${{ matrix.check }} -fno-sanitize-recover=all -fno-omit-frame-pointer
+      - run: ZERODRAM_PROGRAM=../checked/zerodram PYTHONPATH=../python python -m unittest -v test_server
+        working-directory: tests

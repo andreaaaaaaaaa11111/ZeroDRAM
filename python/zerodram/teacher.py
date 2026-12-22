@@ -1,9 +1,9 @@
 """Floating point model for the compressor: loading, forward pass and gradients in NumPy. Weights are [inputs, outputs]."""
 import struct
 import numpy as np
-def load_gguf(path):
-    """Llama-type GGUF files with F32, F16 or Q8_0 tensors and tied embeddings."""
-    f=open(path,'rb');kinds={0:'B',1:'b',2:'H',3:'h',4:'I',5:'i',6:'f',7:'?',10:'Q',11:'q',12:'d'}
+def header(f):
+    """Metadata of a GGUF file and its tensors: name, shape, type, offset."""
+    kinds={0:'B',1:'b',2:'H',3:'h',4:'I',5:'i',6:'f',7:'?',10:'Q',11:'q',12:'d'}
     if f.read(4)!=b'GGUF':raise ValueError('not a GGUF file')
     _,tensors,keys=struct.unpack('<IQQ',f.read(20))
     def text():n,=struct.unpack('<Q',f.read(8));return f.read(n).decode('utf8','replace')
@@ -15,7 +15,14 @@ def load_gguf(path):
     for _ in range(keys):k=text();t,=struct.unpack('<I',f.read(4));meta[k]=value(t)
     info=[]
     for _ in range(tensors):n=text();d,=struct.unpack('<I',f.read(4));shape=struct.unpack(f'<{d}Q',f.read(8*d));info.append((n,shape,*struct.unpack('<IQ',f.read(12))))
-    a=meta.get('general.alignment',32);base=(f.tell()+a-1)//a*a;w={}
+    return meta,info
+def metadata(path):
+    with open(path,'rb') as f:return header(f)[0]
+def load_gguf(path):
+    """Llama-type GGUF files with F32, F16 or Q8_0 tensors and tied embeddings."""
+    with open(path,'rb') as f:return tensors(f)
+def tensors(f):
+    meta,info=header(f);a=meta.get('general.alignment',32);base=(f.tell()+a-1)//a*a;w={}
     for n,shape,t,at in info:
         f.seek(base+at);c=int(np.prod(shape))
         if t==0:x=np.frombuffer(f.read(4*c),'<f4')

@@ -16,7 +16,7 @@ class Server(unittest.TestCase):
         cls.process=cls.start('--sessions','6');cls.single=[cls.text(cls.call(cls.ask(q,temperature=0))) for q in TEXT]+[cls.text(cls.call(cls.ask(q,temperature=.8,seed=i))) for i,q in enumerate(TEXT)]
     @classmethod
     def tearDownClass(cls):
-        cls.process.terminate();code=cls.process.wait(20);cls.process.stderr.close();cls.dir.cleanup();assert code==0,code
+        cls.process.terminate();text=cls.process.communicate(timeout=20)[1].decode();cls.dir.cleanup();assert cls.process.returncode==0,(cls.process.returncode,text[-6000:])
     @classmethod
     def start(cls,*args,env=None):
         with socket.socket() as s:s.bind(('127.0.0.1',0));cls.port=s.getsockname()[1]

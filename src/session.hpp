@@ -36,8 +36,8 @@ public:
         s->sealed=first/R;guests.push_back({s,first,first+count,0,first/R!=full&&(first+count)%R?Map(m.segment):Map()});}
     void run(){ // the pass starts
         size_t size=0,used=0;for(auto& g:guests){g.at=size;size+=size_t(g.s->region(1));used+=size_t((g.after+R-1)/R)*m.widest;}
-        if(window.n<2*size||used*4<peak){window=Map(2*size);peak=0;}
-        peak=std::max(peak,used);half=size;{std::lock_guard<std::mutex> g(lock);loaded=freed=0;failed=skip=false;busy=true;}wake.notify_all();}
+        size_t most=peak.load(std::memory_order_relaxed);if(window.n<2*size||used*4<most){window=Map(2*size);most=0;} // give back what one long conversation needed
+        peak.store(std::max(most,used),std::memory_order_relaxed);half=size;{std::lock_guard<std::mutex> g(lock);loaded=freed=0;failed=skip=false;busy=true;}wake.notify_all();}
     bool ready(int l)const{return loaded.load(std::memory_order_acquire)>l;} // the views are those of layer l
     bool broken()const{return failed.load(std::memory_order_relaxed);}
     void acquire(int l){std::unique_lock<std::mutex> g(lock);done.wait(g,[&]{return ready(l)||failed;});need(ready(l),NO_FILE);}
@@ -46,7 +46,7 @@ public:
         {std::unique_lock<std::mutex> g(lock);if(!good){skip=true;freed=int(m.h.layers);wake.notify_all();}done.wait(g,[&]{return !busy;});good&=!failed;}
         if(good)for(auto& g:guests){if(g.tail.p)std::swap(g.s->kv,g.tail);g.s->stored=g.after;}
         guests.clear();need(!failed,NO_FILE);}
-    size_t bytes()const{return 2*peak;}
+    size_t bytes()const{return 2*peak.load(std::memory_order_relaxed);} // pages of the window that were used
     Cipher cipher;
 private:
     struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished panel after this pass, if it is another one. Until the end nothing in the session is lost
@@ -76,7 +76,7 @@ private:
             }
             busy=false;done.notify_all();}
     }
-    zd_model& m;std::vector<Guest> guests;Map window;size_t half=0,peak=0;uint64_t number=0;
+    zd_model& m;std::vector<Guest> guests;Map window;size_t half=0;std::atomic<size_t> peak{0};uint64_t number=0;
     std::mutex lock;std::condition_variable wake,done;std::atomic<int> loaded{0};std::atomic<bool> failed{false};int freed=0;bool stop=false,busy=false,skip=false;std::thread helper;
 };
 }

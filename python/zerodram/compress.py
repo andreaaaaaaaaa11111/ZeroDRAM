@@ -152,6 +152,10 @@ def export(path,m,S,P,L,table,w,positions=8192,small=True,text=None,note=None):
         rec.append(dict(m=[(a['q'],a['c']*unit,a['bias']*unit),(o['q'],o['c'],o['bias']),(g['q'],g['c']*up,g['bias']*up),(d['q'],d['c'],d['bias'])],n1=t['n1'][r]*a['a'],z1=a['mean']*a['a'],n2=t['n2'][r]*g['a'],z2=g['mean']*g['a'],
             ao=o['a']*np.concatenate([uv[j*G//H] for j in range(H)]),zo=o['mean']*o['a'],zd=d['mean']*d['a'],cache=w[l]))
     return write_compact(path,dict(table=(table['q'],table['c'],table['order']),input=table['a'],norm=m['norm'][r]*table['a'],layers=rec),positions,m['theta'],small,text,note)
+def build(path,m,ids,delta=1.28e-4,tdelta=2.1e-4,bits=5.25,floor=1e-5,small=True,positions=8192,text=None,note=None,log=print):
+    """All steps. m: see teacher.py. ids [N, T]: samples; the first 256 rows are used for the statistics."""
+    S=statistics(m,ids[:256]);log('statistics');P=order(m,S);w,kl=widths(m,S,P,bits);T=token_table(m,S,P,tdelta,floor);log(f"token table: {T['bytes']/1e6:.1f} MB")
+    L,_=layers(m,S,P,ids,T['float'],delta,log=log);n=export(path,m,S,P,L,T,w,positions,small,text,note);log(f'{path}: {n/1e6:.1f} MB');return n
 def simulate(m,S,P,L,table,w,ids,exact=()):
     """Hidden states of the compressed model in floating point. exact: parts to leave unrounded, among codes, cache."""
     N,T=ids.shape;net=Net(m,T);G=m['kv'];x=table[ids.ravel()]
