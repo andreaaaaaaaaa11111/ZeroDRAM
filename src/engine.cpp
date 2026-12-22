@@ -187,7 +187,7 @@ struct Decoder{
     template<class Fn> bool layer(int l,Block& k,Scratch* team,Arena& a,const int8_t* ring,Fn&& ready){
         const Layer& f=m.l[l];const bool last=l+1==m.h.layers;Quant q[R];
         auto scale=[&](int from){for(int r=from;r<k.c;r++)q[r]=quant(k.range[r]);};
-        if(l==1&&(m.flags&ZD_FAULT)){m.flags&=~ZD_FAULT;return false;}
+        if(l==1&&m.fault.exchange(false,std::memory_order_relaxed))return false;
         if(!l)embed(k);
         scale(0);project(l,k,q,team,a,ring,a.w);if(!ready())return false;
         int from=0;if(last)while(from<k.c&&!k.hidden[from])from++; // later layers do not exist, so other rows end here
@@ -269,7 +269,7 @@ struct Decoder{
         auto each=[&](auto&& f){pool.run(B,[&](int i,int id){i=B-1-i;f(v[size_t(i)],size_t(i)*R,z.arena[size_t(id)]);});}; // longest attention rows first
         each([&](Block& k,size_t,Arena&){embed(k);});
         for(int l=0;l<L;l++){
-            need(!(cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED)),"cancelled");if(l==1&&(m.flags&ZD_FAULT)){m.flags&=~ZD_FAULT;fail("interrupted");}
+            need(!(cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED)),"cancelled");if(l==1&&m.fault.exchange(false,std::memory_order_relaxed))fail("interrupted");
             const Layer& f=m.l[l];const bool last=l+1==L;pool.run(U,[&](int j,int){unfold(l,j,U,reinterpret_cast<int8_t*>(z.ring.p));});
             merge();each([&](Block& k,size_t r,Arena& a){project(l,k,q,nullptr,a,ring,w+r*D);});
             each([&](Block& k,size_t r,Arena& a){attention(l,k,0,a,w+r*D,t);for(int i=0;i<k.c;i++)k.range[i]=span(k.b+size_t(i)*D,D);});
@@ -299,7 +299,7 @@ void zd_model::open(const char* path,int64_t memory){
     alignas(64) uint8_t top[HEAD];need(!fstat(f.n,&s)&&S_ISREG(s.st_mode)&&s.st_size>=HEAD&&pread(f.n,top,HEAD,0)==HEAD,"cannot read the weight file");std::memcpy(&h,top,sizeof h);
     need(!std::memcmp(h.magic,"ZDARBOR",8)&&h.version==4&&(h.kind==0||h.kind==1)&&(h.storage==0||h.storage==1),"not a ZeroDRAM weight file of this version");compact=h.kind==1;
     need(h.bytes==s.st_size&&h.small>=HEAD&&h.small%64==0&&h.small<=h.bytes-SPARE,"the weight file is not complete");
-    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads*HD==h.dim&&
+    need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads<=h.dim&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
     const bool whole=memory<=0||memory>=h.bytes;const Piece rest{h.small,h.bytes};
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}
@@ -322,9 +322,9 @@ void zd_model::open(const char* path,int64_t memory){
     const int64_t turns=compact?128+(h.positions+127)/128:h.positions;
     table=matrix(h.table,h.dim,h.vocab,compact?0:h.zero-128);floats(h.cos,turns*32);floats(h.sin,turns*32);floats(h.norm,h.dim);inside(h.layer,h.layers*int64_t(sizeof(LayerFile)),64);
     if(compact){
-        halves(h.tnorm,h.vocab);floats(h.input,h.dim);const bool wide=h.vocab>65536;inside(h.order,h.vocab*(wide?4:2),64);inside(h.place,h.vocab*(wide?4:2),64);order={base+h.order,wide};place={base+h.place,wide};need(table.unit>0,DAMAGED);
+        halves(h.tnorm,h.vocab);floats(h.input,h.dim);const bool wide=h.vocab>65536;inside(h.order,h.vocab*(wide?4:2),64);inside(h.place,h.vocab*(wide?4:2),64);order={base+h.order,wide};place={base+h.place,wide};need(table.unit>0&&!h.inv,DAMAGED);
         for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&float(table.scale[i])>0,DAMAGED); // two permutations that undo each other
-    }else{floats(h.tnorm,h.vocab);floats(h.inv,h.vocab);need(!h.order&&!h.place,DAMAGED);}
+    }else{floats(h.tnorm,h.vocab);floats(h.inv,h.vocab);need(!h.order&&!h.place&&!h.input,DAMAGED);}
     if(h.text){inside(h.text,sizeof(TextFile),8);const int64_t n=at<TextFile>(h.text)->bytes;inside(h.text,n,8);text.open(at<uint8_t>(h.text),n,h.vocab);}
     if(h.note){inside(h.note,4,8);const uint32_t n=*at<uint32_t>(h.note);inside(h.note,int64_t(n)+4,8);note.assign(at<char>(h.note)+4,n);}
     const int64_t W=(h.heads+2*h.kv)*HD;
@@ -377,7 +377,7 @@ extern "C" {
 const char* zd_error(void){return message.c_str();}
 zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){
     zd_model* out=nullptr;
-    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~7)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;
+    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~7)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;m->fault=flags&ZD_FAULT;
         m->isa=flags&ZD_SCALAR?scalar_isa():flags&ZD_NEON||!sme_isa()?neon_isa():sme_isa();m->open(path,memory);out=m.release();});
     return out;
 }

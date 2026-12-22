@@ -54,7 +54,7 @@ struct zd_model{
     zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,place;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
     std::vector<zd::Part> parts;std::unique_ptr<zd::Feed> feed;std::mutex pass;zd::Text text;std::string note; // with a feed one pass runs at a time
     const zd::Isa* isa=nullptr;int threads=1,flags=0;
-    std::atomic<int> refs{1};std::atomic<int64_t> selections{0},exact{0};
+    std::atomic<int> refs{1};std::atomic<bool> fault{false};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
     template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(base+o):nullptr;}
     float score(const int16_t* row,const float* x,int spot)const; // reference score of the token at a place of the table
