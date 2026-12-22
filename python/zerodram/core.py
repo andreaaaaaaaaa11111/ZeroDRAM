@@ -3,7 +3,7 @@ import ctypes as C,json,os,sys,threading
 from pathlib import Path
 import numpy as np
 V,I=C.c_void_p,C.c_int
-NEON,SCALAR,FAULT=1,2,4
+NEON,SCALAR,FAULT,DISK=1,2,4,8
 class Error(RuntimeError):pass
 class Cancelled(Error):pass
 class Lane(C.Structure):_fields_=[('session',V),('token',C.c_int64),('hidden',V)]
@@ -58,7 +58,7 @@ class Model:
         k=len(messages);r=(C.c_char_p*k)(*[m['role'].encode() for m in messages]);t=(C.c_char_p*k)(*[m['content'].encode() for m in messages]);return self._text(lambda p,n:self.dll.zd_chat(self.h,r,t,k,p,n),'i8',256+sum(len(x) for x in t))
     def note(self):return json.loads(self.dll.zd_note(self.h) or b'{}')
     def stats(self):
-        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held'),a.tolist()))
+        a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held','disk_workspace'),a.tolist()))
     def close(self):
         if self.h:self.dll.zd_close(self.h);self.h=None
     def __enter__(self):return self

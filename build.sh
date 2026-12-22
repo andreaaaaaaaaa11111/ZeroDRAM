@@ -13,6 +13,7 @@ pids=()
 sha=(); [[ $(uname) = Darwin ]] && sha=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
 for f in engine head neon round pack text scheduler server main; do "${CXX:-c++}" "${flags[@]}" ${sha[@]+"${sha[@]}"} -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
 "${CXX:-c++}" "${flags[@]}" ${sme[@]+"${sme[@]}"} -c src/sme.cpp -o "$obj/sme.o" & pids+=($!)
+"${CXX:-c++}" "${flags[@]}" -march=armv8.2-a+dotprod+crypto -c src/cipher.cpp -o "$obj/cipher.o" & pids+=($!) # used only if the CPU has these instructions
 for p in "${pids[@]}"; do wait "$p"; done
 if [[ $(uname) = Darwin ]]; then kind=-dynamiclib; ext=dylib; else kind=-shared; ext=so; fi
 "${CXX:-c++}" "${flags[@]}" "$obj"/*.o -pthread -o "$out/zerodram"

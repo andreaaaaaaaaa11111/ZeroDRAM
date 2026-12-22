@@ -1,5 +1,5 @@
 """Every way to compute a result must give the same bits: storages, kernel tiers, thread counts, splits, memory limits."""
-import threading,unittest,os,tempfile
+import os,subprocess,sys,tempfile,threading,unittest
 import numpy as np
 import synthetic as sy,zerodram as zd
 VOCAB=1024
@@ -18,7 +18,7 @@ class Engine(unittest.TestCase):
             ids=np.random.default_rng(seed).integers(0,VOCAB,75);ref=None
             for small in (True,False):
                 p=self.model(kind,seed=seed,dim=dim,kv=kv,small=small,layers=5 if dim<500 else 2);size=os.path.getsize(p)
-                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,size//2),(zd.SCALAR,1,size*3//4),(0,3,size*9//10)):
+                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,size//2),(zd.SCALAR,1,size*3//4),(0,3,size*9//10),*(((zd.DISK,1,0),(zd.DISK,4,1),(zd.DISK|zd.NEON,3,1),(zd.DISK|zd.SCALAR,2,size//2)) if kind=='compact' else ())):
                     with self.subTest(seed=seed,kind=kind,small=small,flags=flags,threads=threads,memory=memory),zd.Model(p,threads,flags,memory) as m:
                         ok,h,r=results(m,ids);self.assertTrue(ok,'splits');ref=ref or r;self.assertEqual([i for i,(a,b) in enumerate(zip(r,ref)) if a!=b],[])
                         held=m.stats()['weights_held'];self.assertEqual(held>0,memory>0)
@@ -37,23 +37,59 @@ class Engine(unittest.TestCase):
     def test_sessions(self):
         for kind in ('compact','exact'):
             p=self.model(kind,seed=5);ids=np.random.default_rng(5).integers(0,VOCAB,120)
-            for memory in (0,1):
-                with zd.Model(p,3,memory=memory) as m:
+            for flags,memory in ((0,0),(0,1),*(((zd.DISK,0),(zd.DISK,1)) if kind=='compact' else ())):
+                with zd.Model(p,3,flags,memory) as m:
                     s=m.session(130);s.append(ids[:50]);want=[m.session(130) for _ in range(2)];a=want[0].append(ids);b=want[1].append(np.r_[ids[:50],ids[60:90]]);f=s.fork();self.assertEqual(s.append(ids[50:]).tobytes(),a.tobytes());self.assertEqual(f.append(ids[60:90]).tobytes(),b.tobytes());self.assertEqual((len(s),len(f)),(120,80))
                     s.rewind(50);self.assertEqual(s.append(ids[60:90]).tobytes(),b.tobytes());g=f.fork();f.close();g.rewind(33);self.assertEqual(g.append(np.r_[ids[33:50],ids[60:90]]).tobytes(),b.tobytes())
                     s.rewind(0);s.append(ids[:7]);before=s.kv().tobytes();c=zd.Cancel();c.set()
                     for wrong,kind_ in ((lambda:s.append(ids,c),zd.Cancelled),(lambda:s.append([VOCAB]),zd.Error),(lambda:s.append([-1]),zd.Error),(lambda:s.append(np.zeros(124,int)),zd.Error),(lambda:s.append([]),zd.Error),(lambda:s.rewind(8),zd.Error),(lambda:m.session(100000),zd.Error)):
                         with self.assertRaises(kind_):wrong()
                     self.assertEqual((len(s),s.kv().tobytes()),(7,before))
-                with zd.Model(p,3,zd.FAULT,memory) as m: # the first call fails in the second layer
+                with zd.Model(p,3,flags|zd.FAULT,memory) as m: # the first call fails in the second layer
                     s=m.session(130)
                     with self.assertRaises(zd.Error):s.append(ids)
                     self.assertEqual(len(s),0);self.assertEqual(s.append(ids).tobytes(),a.tobytes())
+    def test_random_histories(self):
+        """The same random operations with the cache in memory and in a file."""
+        for seed in range(6):
+            rng=np.random.default_rng(100+seed);p=self.model(seed=seed,kv=(1,3)[seed%2],layers=(1,2,3)[seed%3])
+            with zd.Model(p,1+seed%4) as a,zd.Model(p,1+seed%3,zd.DISK,seed%2) as b:
+                pairs=[(a.session(400),b.session(400))]
+                for _ in range(120):
+                    k=int(rng.integers(len(pairs)));x,y=pairs[k];n=len(x);room=400-n;what=rng.random()
+                    if what<.35 and room:t=rng.integers(0,VOCAB,min(room,int(rng.choice([1,1,2,3,31,32,33,64,90]))));self.assertEqual(x.append(t).tobytes(),y.append(t).tobytes())
+                    elif what<.6:
+                        some=[i for i in rng.permutation(len(pairs))[:3] if len(pairs[i][0])<360];jobs=[rng.integers(0,VOCAB,int(rng.integers(1,40))) for _ in some]
+                        if some:self.assertEqual(*[[h.tobytes() for h in zd.run([(pairs[i][j],t) for i,t in zip(some,jobs)])] for j in (0,1)])
+                    elif what<.8:c=int(rng.integers(max(0,n-50) if rng.random()<.7 else 0,n+1));x.rewind(c);y.rewind(c)
+                    elif what<.88 and len(pairs)<6:pairs.append((x.fork(),y.fork()))
+                    elif what<.92 and len(pairs)>1:x.close();y.close();pairs.pop(k);continue
+                    elif what<.96 and room>40:
+                        stop=zd.Cancel();stop.set();t=rng.integers(0,VOCAB,40)
+                        for s in (x,y):
+                            with self.assertRaises(zd.Cancelled):s.append(t,stop)
+                    self.assertEqual(len(x),len(y))
+                    if rng.random()<.2:self.assertEqual(x.kv().tobytes(),y.kv().tobytes())
+    def test_full_disk(self):
+        """A write that fails changes nothing: the session keeps its length and can go on."""
+        p=self.model(seed=7);code="""
+import sys,signal,resource,numpy as np,zerodram as zd
+signal.signal(signal.SIGXFSZ,signal.SIG_IGN);ids=np.random.default_rng(0).integers(0,1024,300)
+with zd.Model(sys.argv[1],2) as a,zd.Model(sys.argv[1],2,zd.DISK,1) as b:
+    x,y=a.session(400),b.session(400);assert x.append(ids[:70]).tobytes()==y.append(ids[:70]).tobytes()
+    resource.setrlimit(resource.RLIMIT_FSIZE,(4096,resource.RLIM_INFINITY))
+    for t in (ids[70:],ids[70:100]):
+        try:y.append(t);raise SystemExit('no error')
+        except zd.Error as e:assert 'temporary file' in str(e),e
+        assert len(y)==70
+    resource.setrlimit(resource.RLIMIT_FSIZE,(resource.RLIM_INFINITY,resource.RLIM_INFINITY))
+    assert x.append(ids[70:]).tobytes()==y.append(ids[70:]).tobytes() and x.kv().tobytes()==y.kv().tobytes();print('fine')"""
+        r=subprocess.run([sys.executable,'-c',code,p],capture_output=True,text=True,timeout=60);self.assertEqual(r.stdout,'fine\n',r.stderr)
     def test_threads(self):
         """Callers that share a model, also one session, and answers that do not depend on the company."""
         p=self.model(seed=6);ids=np.random.default_rng(6).integers(0,VOCAB,60)
-        for memory in (0,1):
-            with zd.Model(p,2,memory=memory) as m:
+        for flags,memory in ((0,0),(0,1),(zd.DISK,0),(zd.DISK,1)):
+            with zd.Model(p,2,flags,memory) as m:
                 s=m.session(200);want=s.append(ids).tobytes(),*(x.tobytes() for x in m.select(s.append(ids[:1]),5));bad=[]
                 def work(i):
                     for _ in range(6):

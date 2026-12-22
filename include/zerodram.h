@@ -9,7 +9,9 @@ extern "C" {
 #endif
 typedef struct zd_model zd_model;
 typedef struct zd_session zd_session;
-enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4 }; /* test hooks: force a kernel tier, fail once in layer 1 */
+/* Flags of zd_open. ZD_DISK: sessions keep the finished parts of their cache in an unnamed temporary file (in TMPDIR), encrypted
+   with a key that exists only in memory. Compact models only. The others are test hooks: force a kernel tier, fail once in layer 1. */
+enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
 /* Quantisation domain of the activations. The two give different, individually reproducible, results.
    ZD_ROW:    every token has its own scale. Results do not depend on how a prompt is split into calls.
    ZD_PROMPT: one scale for the whole prompt, as in the original ONNX graph. Only for an empty session. */
@@ -49,7 +51,8 @@ int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
 int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, int64_t base, uint8_t* out, void* dir, int64_t* counts);
-int zd_stats(zd_model*, int64_t out[8]); /* file, scratch bytes, scratch sets, selections, exact scores, bytes of weights held by the process */
+/* file, scratch bytes, scratch sets, selections, exact scores, bytes of weights held by the process, workspace of ZD_DISK */
+int zd_stats(zd_model*, int64_t out[8]);
 #ifdef __cplusplus
 }
 #endif

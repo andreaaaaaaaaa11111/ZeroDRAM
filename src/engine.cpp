@@ -1,4 +1,4 @@
-#include "model.hpp"
+#include "session.hpp"
 #include "sha.hpp"
 #include <sys/stat.h>
 #if defined(__APPLE__)
@@ -36,15 +36,29 @@ Arena::Arena(const Header& h){
     row=f(5);q=f(6);score=f(7);y=f(8);tmp=f(9);w=f(10);codes2=p+o[11];packed2=p+o[12];open=reinterpret_cast<int8_t*>(p+o[13]);rest=reinterpret_cast<int8_t*>(p+o[14]);
 }
 Scratch::Scratch(const Header& h,int threads):pool(threads){for(int i=0;i<threads;i++){arena.emplace_back(h);arena.back().crowd=&crowd;arena.back().seats=std::max(1,threads/2);}}
-struct zd_session{
-    zd_model* m;int limit,cap,n=0;Map kv;std::atomic<bool> busy{false};
-    zd_session(zd_model* model,int c):m(model),limit(c),cap((c+R-1)/R*R),kv(model->compact?size_t(cap/R)*model->segment:size_t(model->h.layers*model->h.kv)*size_t(cap)*2*HD*4){m->refs.fetch_add(1,std::memory_order_relaxed);}
-    ~zd_session(){zd_close(m);}
-    // Kind 0 stores FP32 rows, kind 1 one record per layer, head and 32 positions. Records of the same positions are neighbours.
-    float* keys(int l,int g)const{return reinterpret_cast<float*>(kv.p)+(size_t(l)*2*m->h.kv+g)*cap*HD;} // [cap/16][64][16]
-    float* values(int l,int g)const{return keys(l,int(m->h.kv)+g);}                                       // [cap][64]
-    uint8_t* record(const Slot& s,int panel)const{return kv.p+size_t(panel)*m->segment+s.at;}
-};
+zd_model::zd_model()=default;
+zd_model::~zd_model()=default;
+zd_session::zd_session(zd_model* model,int c):m(model),limit(c),cap((c+R-1)/R*R),
+    kv(!model->compact?size_t(model->h.layers*model->h.kv)*size_t(cap)*2*HD*4:model->spill?model->segment:size_t(cap/R)*model->segment),view{{kv.p,model->segment},{kv.p,model->segment}}{
+    if(m->spill){
+        const char* d=std::getenv("TMPDIR");std::string path=std::string(d&&*d?d:"/tmp")+"/zerodram-XXXXXX";file=mkstemp(path.data());need(file>=0,NO_FILE);unlink(path.c_str());fcntl(file,F_SETFD,FD_CLOEXEC);
+#if defined(__APPLE__)
+        fcntl(file,F_NOCACHE,1);
+#endif
+    }
+    m->refs.fetch_add(1,std::memory_order_relaxed);}
+int64_t zd_session::region(int l)const{return int64_t(l)*((int64_t(cap/R)*int64_t(m->widest)+PAGE-1)/PAGE*PAGE);}
+const uint8_t* zd_session::open(const Slot& c,int panel,size_t from,size_t bytes,uint8_t* room)const{
+    const uint8_t* p=record(c,panel)+from;if(panel>=sealed)return p;
+    m->spill->cipher.apply(stamp[size_t(panel)],(uint64_t(c.layer)<<32)+c.at-m->place[size_t(c.layer)]+from,p,room,bytes);return room;}
+void zd_session::fetch(const Slot& c,int panel,uint8_t* to)const{
+    const size_t w=Slot::scales+size_t(c.k.bytes+c.v.bytes),in=c.at-m->place[size_t(c.layer)];
+    if(file<0||panel>=stored/R){std::memcpy(to,file<0?record(c,panel):kv.p+c.at,w);return;}
+    transfer(file,false,to,w,region(c.layer)+int64_t(size_t(panel)*m->width(c.layer)+in),NO_FILE);m->spill->cipher.apply(stamp[size_t(panel)],(uint64_t(c.layer)<<32)+in,to,to,w);}
+void zd_session::rewind(int k){
+    if(file<0)return;
+    if(k%R&&k/R!=stored/R){Map back(m->segment);for(auto& f:m->l)for(auto& c:f.slot)fetch(c,k/R,back.p+c.at);std::swap(kv,back);} // this panel is not finished any more
+    stored=k;}
 namespace {
 struct Busy{ // one caller per session, also for callers that bypass the Python locks
     std::vector<zd_session*> held;
@@ -58,7 +72,7 @@ struct Decoder{
     void embed(Block& k){
         const F sc=vdupq_n_f32(m.h.scale);const float *w=m.l[0].n1,*inv=m.at<float>(m.h.inv),*in=m.at<float>(m.h.input);alignas(16) int16_t e[8192];
         for(int r=0;r<k.c;r++){
-            const int64_t id=k.token[r],t=m.compact?m.place[id]:id;m.column(int(t),e);float *x=k.x+size_t(r)*D,*b=k.b+size_t(r)*D;
+            const int64_t id=k.token[r],t=m.compact?m.where[id]:id;m.column(int(t),e);float *x=k.x+size_t(r)*D,*b=k.b+size_t(r)*D;
             if(m.compact){
                 const F c=vdupq_n_f32(float(m.table.scale[t])*m.table.unit);for(int d=0;d<D;d+=4)vst1q_f32(x+d,vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(e+d))),vmulq_f32(vld1q_f32(in+d),c)));
                 norm(x,m.l[0].h1,m.l[0].z1,b,1,D,m.h.eps,k.range+r);continue;}
@@ -142,20 +156,20 @@ struct Decoder{
                 int8_t* codes=reinterpret_cast<int8_t*>(a.codes);const Slot& c=f.slot[size_t(j)];const int w=(end+3)&~3;
                 const auto scales=[&](const uint8_t* o,int first,float* to){const float16_t* v=reinterpret_cast<const float16_t*>(o)+first;for(int i=0;i<R;i+=4)vst1q_f32(to+i,vcvt_f32_f16(vld1_f16(v+i)));};
                 if(n<3&&!(m.flags&ZD_SCALAR)){ // 128 positions at a time, so the decoded cache does not leave the first level
-                    constexpr int C=4;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) int32_t sum[32*HD]={},y[32*HD];float qs[16],ks[C*R],*vs=a.tmp;const int Q=n*group;
+                    constexpr int C=4;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) uint8_t room[Slot::scales+16*128];alignas(16) int32_t sum[32*HD]={},y[32*HD];float qs[16],ks[C*R],*vs=a.tmp;const int Q=n*group;
                     for(int h=0;h<Q;h++)qs[h]=digits(queries+size_t(r+h/group)*D+(j*group+h%group)*HD,q+h*HD,q+(Q+h)*HD);
                     for(int p=0;p<panels;p+=C){
                         const int u=std::min(C,panels-p);
-                        for(int i=0;i<u;i++){const uint8_t* o=s->record(c,p+i);scales(o,0,ks+i*R);scales(o,R,vs+(p+i)*R);cache_read(c.k,o+Slot::scales,open+i*R*HD,{8*4*R,4*R,16});}
+                        for(int i=0;i<u;i++){const uint8_t* o=s->open(c,p+i,0,Slot::scales+size_t(c.k.bytes),room);scales(o,0,ks+i*R);scales(o,R,vs+(p+i)*R);cache_read(c.k,o+Slot::scales,open+i*R*HD,{8*4*R,4*R,16});}
                         neon_scores(q,2*Q,HD,HD,open,R*HD,size_t(u),a.acc,C*R);for(int h=0;h<Q;h++)rescale(a.acc+h*C*R,a.acc+(Q+h)*C*R,ks,a.score+size_t(h)*stride+p*R,u*R);}
                     for(int h=0;h<Q;h++){float* v=a.score+size_t(h)*stride;const int t=last(h/group);softmax(v,t,t,qs[h]*.125f);qs[h]=digits(v,vs,t,w,codes+h*w,codes+(Q+h)*w);}
                     for(int p=0;p<panels;p+=C){
-                        for(int i=0;i<std::min(C,panels-p);i++)cache_read(c.v,s->record(c,p+i)+Slot::scales+c.k.bytes,open+i*R*R,{C*R*R,16,4*R});
+                        for(int i=0;i<std::min(C,panels-p);i++)cache_read(c.v,s->open(c,p+i,Slot::scales+size_t(c.k.bytes),size_t(c.v.bytes),room),open+i*R*R,{C*R*R,16,4*R});
                         neon_scores(codes+p*R,2*Q,size_t(std::min(C*R,w-p*R)),size_t(w),open,C*R*R,2,y,HD);for(int i=0;i<2*Q*HD;i+=4)vst1q_s32(sum+i,vaddq_s32(vld1q_s32(sum+i),vld1q_s32(y+i)));}
                     for(int h=0;h<Q;h++)merge(sum+h*HD,sum+(Q+h)*HD,qs[h],k.b+size_t(r+h/group)*D+(j*group+h%group)*HD,HD);
                     return;}
-                int8_t *key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;
-                for(int p=0;p<panels;p++){const uint8_t* o=s->record(c,p);scales(o,0,ks+p*R);scales(o,R,vs+p*R);cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{part,16,4*R});}
+                int8_t *key=a.open,*val=key+2*part;float *ks=reinterpret_cast<float*>(val+2*part),*vs=ks+stride;alignas(16) uint8_t room[Slot::scales+2*16*128];
+                for(int p=0;p<panels;p++){const uint8_t* o=s->open(c,p,0,Slot::scales+size_t(c.k.bytes+c.v.bytes),room);scales(o,0,ks+p*R);scales(o,R,vs+p*R);cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{part,16,4*R});}
                 for(int h=j*group;h<(j+1)*group;h++)for(int i=0;i<n;i+=R/2){
                     const int u=std::min(R/2,n-i);float qs[R/2];
                     for(int b=0;b<u;b++)qs[b]=digits(queries+size_t(r+i+b)*D+h*HD,codes+2*b*HD,codes+(2*b+1)*HD);
@@ -229,10 +243,19 @@ struct Decoder{
     // weights, then the blocks. A task depends only on lower numbers, so taking them in order cannot deadlock.
     // A block needs its own previous half and the cache rows of the blocks before it, not their results.
     void flow(std::vector<Block>& v,const int32_t* cancel){
+        Spill* spill=m.spill.get();if(!spill){pass(v,nullptr,cancel);return;}
+        zd_session* s=nullptr;int first=0,count=0;const auto next=[&]{if(s)spill->begin(s,first,count);};std::exception_ptr error; // the rows of a session follow each other
+        try{for(auto& k:v)for(int r=0;r<k.c;r++){if(k.s[r]!=s){next();s=k.s[r];first=k.pos[r];count=0;}count++;}next();spill->run();pass(v,spill,cancel);}catch(...){error=std::current_exception();}
+        spill->end(!error);if(error)std::rethrow_exception(error);
+    }
+    void pass(std::vector<Block>& v,Spill* spill,const int32_t* cancel){
         const int B=int(v.size()),N=int(2*m.h.layers);if(m.feed)m.feed->start(0);
         auto cancelled=[&]{return cancel&&__atomic_load_n(cancel,__ATOMIC_RELAXED);};
         if(B==1&&v[0].c<=2&&!(m.flags&ZD_SCALAR)){ // straight from the packed weights
-            Scratch* team=z.pool.size()>1?&z:nullptr;for(int u=0;u<N;u++){need(!cancelled(),"cancelled");need(half(u,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");}
+            Scratch* team=z.pool.size()>1?&z:nullptr;
+            for(int u=0;u<N;u++){
+                need(!cancelled(),"cancelled");const bool attention=spill&&u%2==0;if(attention)spill->acquire(u/2);
+                need(half(u,v[0],team,z.arena[0],nullptr,[]{return true;}),"interrupted");if(attention)spill->release(u/2);}
             return;
         }
         if(!z.ring.p)z.ring=Map(m.fold);
@@ -249,11 +272,12 @@ struct Decoder{
                     unfold(int(u),j,U,ring);fold[u].v.fetch_sub(1,std::memory_order_acq_rel);continue;
                 }
                 const size_t i=size_t(j-U);const int l=int(u/2);
-                if(!wait([&]{return !fold[u].v.load(std::memory_order_acquire)&&done[i].v.load(std::memory_order_acquire)==int(u);}))return;
+                if(!wait([&]{return !fold[u].v.load(std::memory_order_acquire)&&done[i].v.load(std::memory_order_acquire)==int(u)&&(!spill||spill->ready(l)||spill->broken());}))return;
+                if(spill&&!spill->ready(l)){halt();return;}
                 if(!half(int(u),v[i],nullptr,z.arena[size_t(id)],ring,[&]{
                     if(i&&!wait([&]{return cache[i-1].v.load(std::memory_order_acquire)>l;}))return false;
                     cache[i].v.store(l+1,std::memory_order_release);return true;})){halt();return;}
-                done[i].v.store(int(u)+1,std::memory_order_release);left[u].v.fetch_sub(1,std::memory_order_acq_rel);
+                done[i].v.store(int(u)+1,std::memory_order_release);if(left[u].v.fetch_sub(1,std::memory_order_acq_rel)==1&&spill&&u%2==0)spill->release(l);
             }}catch(...){if(!stop)broken=true;halt();}},T);
         need(!broken,"cannot read the weight file");need(!stop,cancelled()?"cancelled":"interrupted");
     }
@@ -341,8 +365,8 @@ void zd_model::open(const char* path,int64_t memory){
     const int64_t turns=compact?128+(h.positions+127)/128:h.positions;
     table=matrix(h.table,h.dim,h.vocab,compact?0:h.zero-128);floats(h.cos,turns*32);floats(h.sin,turns*32);floats(h.norm,h.dim);inside(h.layer,h.layers*int64_t(sizeof(LayerFile)),64);
     if(compact){
-        halves(h.tnorm,h.vocab);floats(h.input,h.dim);const bool wide=h.vocab>65536;inside(h.order,h.vocab*(wide?4:2),64);inside(h.place,h.vocab*(wide?4:2),64);order={base+h.order,wide};place={base+h.place,wide};need(table.unit>0&&!h.inv,DAMAGED);
-        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&place[order[i]]==i&&float(table.scale[i])>0,DAMAGED); // two permutations that undo each other
+        halves(h.tnorm,h.vocab);floats(h.input,h.dim);const bool wide=h.vocab>65536;inside(h.order,h.vocab*(wide?4:2),64);inside(h.place,h.vocab*(wide?4:2),64);order={base+h.order,wide};where={base+h.place,wide};need(table.unit>0&&!h.inv,DAMAGED);
+        for(int64_t i=0;i<h.vocab;i++)need(order[i]<h.vocab&&where[order[i]]==i&&float(table.scale[i])>0,DAMAGED); // two permutations that undo each other
     }else{floats(h.tnorm,h.vocab);floats(h.inv,h.vocab);need(!h.order&&!h.place&&!h.input,DAMAGED);}
     if(h.text){inside(h.text,sizeof(TextFile),8);const int64_t n=at<TextFile>(h.text)->bytes;inside(h.text,n,8);text.open(at<uint8_t>(h.text),n,h.vocab);}
     if(h.note){inside(h.note,4,8);const uint32_t n=*at<uint32_t>(h.note);inside(h.note,int64_t(n)+4,8);note.assign(at<char>(h.note)+4,n);}
@@ -355,10 +379,11 @@ void zd_model::open(const char* path,int64_t memory){
             inside(y.cache,h.kv*32,16);const uint8_t* b=at<uint8_t>(y.cache);
             auto stream=[&]{Stream c;for(int g=0;g<16;g++,b++){need(*b>=2&&*b<=8,DAMAGED);c.bits[g]=*b;c.at[g]=uint16_t(c.bytes);c.bytes+=16**b;
                 for(int d=4*g;d<4*g+4;d++){c.limit[d]=1.f/float(((1<<(*b-1))-1)<<(8-*b));c.fine[d]=1.f/float(1<<(8-*b));c.up[d]=int8_t(8-*b);}}return c;};
-            for(int g=0;g<h.kv;g++){Slot c{stream(),{},segment};c.v=stream();segment+=Slot::scales+size_t(c.k.bytes+c.v.bytes);o.slot.push_back(c);}
+            place.push_back(segment);for(int g=0;g<h.kv;g++){Slot c{stream(),{},segment,int(i)};c.v=stream();segment+=Slot::scales+size_t(c.k.bytes+c.v.bytes);o.slot.push_back(c);}
         }
         l.push_back(std::move(o));
     }
+    place.push_back(segment);for(size_t i=0;i+1<place.size();i++)widest=std::max(widest,place[i+1]-place[i]);
     // Pieces in the order of a pass: the layers, then the token table, which comes first in the file. The matrices follow each other.
     std::vector<Matrix*> all{&table};for(auto& y:l)for(auto& w:y.m)all.push_back(&w);
     std::vector<Piece> piece;size_t most=0;
@@ -397,8 +422,10 @@ extern "C" {
 const char* zd_error(void){return message.c_str();}
 zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){
     zd_model* out=nullptr;
-    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~7)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;m->fault=flags&ZD_FAULT;
-        m->isa=flags&ZD_SCALAR?scalar_isa():flags&ZD_NEON||!sme_isa()?neon_isa():sme_isa();m->open(path,memory);out=m.release();});
+    guard([&]{need(path&&threads>0&&threads<=64&&!(flags&~15)&&memory>=0,"invalid arguments");std::unique_ptr<zd_model> m(new zd_model);m->threads=threads;m->flags=flags;m->fault=flags&ZD_FAULT;
+        m->isa=flags&ZD_SCALAR?scalar_isa():flags&ZD_NEON||!sme_isa()?neon_isa():sme_isa();m->open(path,memory);
+        if(flags&ZD_DISK){need(m->compact,"only compact models can keep conversations on the disk");need(Cipher::usable(),"conversations on the disk need a CPU with AES instructions");m->spill.reset(new Spill(*m));}
+        out=m.release();});
     return out;
 }
 void zd_close(zd_model* m){if(m&&m->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete m;}
@@ -408,13 +435,14 @@ zd_session* zd_session_open(zd_model* m,int cap){
     zd_session* s=nullptr;guard([&]{need(m&&cap>0&&cap<=m->h.positions,"invalid capacity");s=new zd_session(m,cap);});return s;}
 void zd_session_close(zd_session* s){delete s;}
 int zd_length(const zd_session* s){return s->n;}
-int zd_truncate(zd_session* s,int n){return guard([&]{Busy b;b.take(s);need(n>=0&&n<=s->n,"invalid length");s->n=n;});}
+int zd_truncate(zd_session* s,int n){return guard([&]{Busy b;b.take(s);need(n>=0&&n<=s->n,"invalid length");s->rewind(n);s->n=n;});}
 int zd_append(zd_session* s,const int64_t* ids,int n,int domain,float* hidden,const int32_t* cancel){
     return guard([&]{
         need(s&&ids&&hidden&&n>0&&(domain==ZD_ROW||domain==ZD_PROMPT),"invalid arguments");Busy b;b.take(s);need(n<=s->limit-s->n,"the session is full");
         for(int i=0;i<n;i++)need(ids[i]>=0&&ids[i]<s->m->h.vocab,"invalid token");
         need(domain==ZD_ROW||(!s->m->compact&&!s->m->feed),"the prompt domain needs an exact weight file and no memory limit");need(domain==ZD_ROW||!s->n||n==1,"the prompt domain needs the whole prompt in one call");
-        Lease z(s->m);Decoder d(*s->m,*z);if(domain==ZD_PROMPT&&n>1)d.prompt(*s,ids,n,hidden,cancel);else d.rows(*s,ids,n,hidden,cancel);
+        try{Lease z(s->m);Decoder d(*s->m,*z);if(domain==ZD_PROMPT&&n>1)d.prompt(*s,ids,n,hidden,cancel);else d.rows(*s,ids,n,hidden,cancel);}
+        catch(...){try{s->rewind(s->n);}catch(...){s->stored=-1;}throw;} // a part of the prompt may be in the file already
         finite(hidden,s->m->h.dim);s->n+=n;});
 }
 int zd_run(const zd_lane* v,int n){
@@ -430,6 +458,10 @@ zd_session* zd_fork(const zd_session* s){
     zd_session* c=nullptr;
     guard([&]{
         Busy b;b.take(const_cast<zd_session*>(s));std::unique_ptr<zd_session> o(new zd_session(s->m,s->limit));
+        if(s->file>=0){
+            const size_t full=size_t(s->stored/R);std::vector<uint8_t> part(size_t(1)<<20);o->stamp=s->stamp;std::memcpy(o->kv.p,s->kv.p,s->m->segment);
+            for(int l=0;l<int(s->m->h.layers);l++)for(size_t at=0,all=full*s->m->width(l),k;at<all;at+=k){k=std::min(part.size(),all-at);transfer(s->file,false,part.data(),k,s->region(l)+int64_t(at),NO_FILE);transfer(o->file,true,part.data(),k,s->region(l)+int64_t(at),NO_FILE);}
+            o->stored=s->stored;o->n=s->n;c=o.release();return;}
 #if defined(__APPLE__)
         mach_vm_address_t a=reinterpret_cast<mach_vm_address_t>(o->kv.p);vm_prot_t cur,max; // pages are shared until either side writes
         need(mach_vm_remap(mach_task_self(),&a,o->kv.n,0,VM_FLAGS_FIXED|VM_FLAGS_OVERWRITE,mach_task_self(),reinterpret_cast<mach_vm_address_t>(s->kv.p),TRUE,&cur,&max,VM_INHERIT_DEFAULT)==KERN_SUCCESS,"cannot share the cache");
@@ -445,7 +477,7 @@ int zd_export_kv(const zd_session* s,int l,int value,float* o){
     return guard([&]{need(l>=0&&l<s->m->h.layers,"invalid layer");
         for(int g=0;g<s->m->h.kv;g++)for(int t=0;t<s->n;t++,o+=HD){
             if(s->m->compact){ // in the units of the file
-                const Slot& c=s->m->l[size_t(l)].slot[size_t(g)];const uint8_t* r=s->record(c,t/R);int8_t b[R*HD];cache_read(value?c.v:c.k,r+Slot::scales+(value?c.k.bytes:0),b,{8*4*R,4*R,16});
+                const Slot& c=s->m->l[size_t(l)].slot[size_t(g)];alignas(16) uint8_t r[Slot::scales+2*16*128];s->fetch(c,t/R,r);int8_t b[R*HD];cache_read(value?c.v:c.k,r+Slot::scales+(value?c.k.bytes:0),b,{8*4*R,4*R,16});
                 const float x=float(reinterpret_cast<const float16_t*>(r)[value*R+t%R]);for(int d=0;d<HD;d++)o[d]=x*float(b[d/4*128+t%R/4*16+(value?d%4*4+t%4:t%4*4+d%4)]);continue;}
             if(value)std::memcpy(o,s->values(l,g)+size_t(t)*HD,HD*4);
             else{const float* p=s->keys(l,g)+size_t(t&~15)*HD+(t&15);for(int d=0;d<HD;d++)o[d]=p[d*16];}}});
@@ -468,6 +500,6 @@ int64_t zd_chat(const zd_model* m,const char* const* roles,const char* const* te
 const char* zd_note(const zd_model* m){return m->note.c_str();}
 int zd_stats(zd_model* m,int64_t* o){
     std::fill_n(o,8,0);std::lock_guard<std::mutex> g(m->lock);o[0]=m->h.bytes;for(auto& s:m->idle){o[1]+=int64_t(s->ring.n+s->work.n);for(auto& a:s->arena)o[1]+=int64_t(a.raw.n);}
-    o[2]=m->sets;o[3]=m->selections;o[4]=m->exact;o[5]=m->feed?int64_t(m->file.n+m->held.n+m->feed->bytes()):0;return 0;
+    o[2]=m->sets;o[3]=m->selections;o[4]=m->exact;o[5]=m->feed?int64_t(m->file.n+m->held.n+m->feed->bytes()):0;o[6]=m->spill?int64_t(m->spill->bytes()):0;return 0;
 }
 }

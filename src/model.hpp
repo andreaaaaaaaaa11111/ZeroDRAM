@@ -28,6 +28,7 @@ struct Header{
 struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
 constexpr int64_t HEAD=4096; // the weights start here
 static_assert(sizeof(Header)==280&&sizeof(LayerFile)==224);
+class Spill;
 struct Part{int first,last,piece;}; // panels of a matrix that lie in one piece of the file
 struct Matrix{
     Tree t;std::vector<Part> part;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1;
@@ -37,7 +38,7 @@ struct Matrix{
     int extra()const{return int(wide.size())*4;}
 };
 // Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
-struct Slot{Stream k,v;size_t at;static constexpr size_t scales=2*R*sizeof(float16_t);}; // record of one head: scales of keys and values, keys, values
+struct Slot{Stream k,v;size_t at;int layer;static constexpr size_t scales=2*R*sizeof(float16_t);}; // record of one head: scales of keys and values, keys, values
 struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*n2;const float16_t *h1,*z1,*h2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down; n for kind 0, h for kind 1
 struct Index{const void* p=nullptr;bool wide=false;uint32_t operator[](int64_t i)const{return wide?static_cast<const uint32_t*>(p)[i]:static_cast<const uint16_t*>(p)[i];}};
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
@@ -51,8 +52,9 @@ struct Scratch{
 }
 struct zd_model{
     // file: the whole file, or with a memory limit its last part. base: where its offset 0 would be. held: pieces that stay in memory
-    zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,place;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
-    std::unique_ptr<zd::Feed> feed;std::mutex pass;zd::Text text;std::string note; // with a feed one pass runs at a time
+    zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,where;std::unique_ptr<zd::Codes> codes;size_t fold=0,segment=0,widest=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
+    std::vector<size_t> place;size_t width(int layer)const{return place[size_t(layer)+1]-place[size_t(layer)];} // of the layers in a segment. widest: the largest width
+    std::unique_ptr<zd::Feed> feed;std::unique_ptr<zd::Spill> spill;std::mutex pass;zd::Text text;std::string note; // feed: with a memory limit. spill: with conversations in files. With one of them a single pass runs at a time
     const zd::Isa* isa=nullptr;int threads=1,flags=0;
     std::atomic<int> refs{1};std::atomic<bool> fault{false};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
@@ -60,13 +62,15 @@ struct zd_model{
     float score(const int16_t* row,const float* x,int spot)const; // reference score of the token at a place of the table
     void column(int spot,int16_t* row)const;                      // its weights
     void open(const char* path,int64_t memory);
+    zd_model();
+    ~zd_model();
 };
 namespace zd {
 class Lease{ // scratch memory for one pass over the weights
     zd_model* m;std::unique_lock<std::mutex> turn;std::unique_ptr<Scratch> s;
 public:
     explicit Lease(zd_model* model):m(model){
-        if(m->feed)turn=std::unique_lock<std::mutex>(m->pass);
+        if(m->feed||m->spill)turn=std::unique_lock<std::mutex>(m->pass);
         {std::lock_guard<std::mutex> g(m->lock);if(!m->idle.empty()){s=std::move(m->idle.back());m->idle.pop_back();return;}m->idle.reserve(size_t(m->sets)+1);}
         s.reset(new Scratch(m->h,m->threads));std::lock_guard<std::mutex> g(m->lock);m->sets++;m->idle.reserve(size_t(m->sets));}
     ~Lease(){if(s){std::lock_guard<std::mutex> g(m->lock);m->idle.push_back(std::move(s));}}
