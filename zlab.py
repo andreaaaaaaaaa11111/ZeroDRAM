@@ -269,7 +269,7 @@ def level(x, axis):
 def nest(first, second, size):
     """An order for a dimension with two uses: sorted by `first`, then every group of `size` sorted by `second`."""
     x = first.argsort(stable=True).view(-1, size)
-    return x.gather(1, second[x].argsort(1, stable=True)).flatten()
+    return x.gather(1, second[x].argsort(dim=1, stable=True)).flatten()
 
 
 def spread(second, mean):
