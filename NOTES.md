@@ -145,3 +145,12 @@ same bytes: some sums on the GPU have no fixed order).
 B0.zdram (B without tuning) on the A100 machine: digest 0f5dc08468f759f0 with AVX-512, on the GPU, with a limit of 3 GB. 434 tokens with random
 numbers: 10.0 s on 10 threads, .58 s on the GPU, 22.9 s with 3 GB. join takes 50 s, opening .23 s.
 b.zdram on the Mac (mock2.py: random weights with the widths of B, 1.62 MB per expert): 22 ms per token, prompt 404 tokens per second.
+
+Whole answers with B0 on the A100 machine (speed.sh, 8 questions, 1,128 tokens, engine of 24ba8fd, the same text in all variants, another
+program used some of the processor): GPU without limit 87.8 tokens per second, first token after 54 ms. --gpu-memory 8000: 46.8, 4000:
+27.1, 2000: 14.1. RAM 4000 and GPU 4000: 18.9, 4,040 MB for the process. Without the GPU 14.5. The local disk there reads .74 GB/s with
+any number of threads, so tests with little RAM belong on the Mac.
+With 4,000 MB on the GPU about 33 experts per token are missing. One thread copied each of them to the pinned memory (about .2 ms). Since
+e3cfa83 up to eight threads do it. To be measured again.
+
+parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-256.
