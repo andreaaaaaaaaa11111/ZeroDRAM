@@ -185,3 +185,18 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * check.py on B0 (320 places): engine against simulation median .0107, simulation against the original .0120, KL engine .0732,
   simulation .0657. The engine agrees with the numpy reference of the tests, which has the same rounding, so this is probably how
   strongly routes react to any small change; the simulation has 16-bit states (--fast). To be settled with an exact simulation.
+
+## Dec 23, from 21:00 UTC
+
+* The tuning of C ran out of GPU memory (74.7 GB of 79.3 before the first step was done). tune.py keeps the weights as whole numbers of 8 bits
+  now: 34.8 GB instead of 62.3, 54.7 GB with 16 rows, products are exact like those of the engine. 14.2 s per step next to a comparison of
+  a GGUF.
+* C0 (untuned) by the engine on the unused texts (--after 4): KL chat .0635 world .0765 code .0296 math .0447 web .0471 wiki .1023 mmlu
+  .0949, all .0606, loss 1.4667 -> 1.4972, same first choice .910, right answers .773 (original .788). UD-IQ2_M (10.84 GB) .0718 / .763,
+  UD-Q2_K_XL (11.78 GB) .0732 / .767.
+* Exact simulation of C0 on the first 24 texts (whole-number products, bf16 states): all .0443, mmlu .0836, right .768. With 16-bit products it was
+  .0447. So the products are not the reason for the difference between engine and simulation.
+* Engine: conversations in memory within the limit (a2c15b0). one.zdram, 4,096 tokens, limit 2.5 GB: 103.4 -> 60.6 ms per token; with 6 GB at
+  1,024 tokens no difference (the disk of the Mac reads 39 MB in less time than the layers take).
+* Download through the browser: one part 2 to 4 MB/s, two together 6.5, three 7.3 (the line). patch.py: C differs from C0 only in scales and
+  biases, so only this difference has to be downloaded.
