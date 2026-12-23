@@ -14,7 +14,7 @@ k = torch.load(keep, weights_only=False)
 T = k['test'].shape[1]
 head, last = last_product(Files(model))
 head, last = head[:, k['resid'].to(dev)], last[k['resid'].to(dev)]
-unit = lambda x: x / x.square().mean(-1, keepdims=True)**.5
+unit = lambda x: x / np.sqrt(np.square(x).mean(-1, keepdims=True))
 pick = np.linspace(0, len(k['test']) - 1, min(rows, len(k['test']))).astype(int)
 ends = np.unique(np.linspace(T // places, T, places).astype(int))
 m = zd.Model(path)
