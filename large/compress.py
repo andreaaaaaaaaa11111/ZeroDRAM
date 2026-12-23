@@ -1129,12 +1129,12 @@ def compare(first, second, net, X, Y, ids, names):
         log(f'  mmlu   right answers {a:.3f} -> {b:.3f} of {len(right)} questions')
 
 
-def engine(path, test):
+def engine(path, test, skip):
     """What the engine answers with a weight file: a function that gives the scores for the test text with a number."""
     try:
-        m = zd.Model(path, gpu=0)
+        m = zd.Model(path, gpu=0, skip=skip)
     except zd.Error:
-        m = zd.Model(path)
+        m = zd.Model(path, skip=skip)
     log(f'{path}: {m.stats()["file"] / 1e9:.2f} GB, {m.tier}')
     table = torch.as_tensor(m.scores(np.eye(m.dim, dtype='f')), device=dev)  # a score is linear in the state
 
@@ -1145,7 +1145,7 @@ def engine(path, test):
     return scores
 
 
-def evaluate(files, other, test, names):
+def evaluate(files, other, test, names, skip=0):
     """Runs the original and something else over the test texts: other weights, or the engine with a weight file."""
     c, T = files.config, test.shape[1]
     net, n, start = Net(c, T), c['num_hidden_layers'], time.time()
@@ -1159,7 +1159,7 @@ def evaluate(files, other, test, names):
             for s in chunks(len(Z), 8 * T):
                 Z[s] = layer(net, W, Z[s])
     log(f'{time.time() - start:.0f} s')
-    compare(last_product(files), engine(other, test) if own else last_product(other), net, states[0],
+    compare(last_product(files), engine(other, test, skip) if own else last_product(other), net, states[0],
             None if own else states[1], ids, names)
 
 
@@ -1203,6 +1203,7 @@ def main():
     p.add_argument('--origin', help='join: where it comes from')
     p.add_argument('--gguf', help='compare: a GGUF file or its parts')
     p.add_argument('--file', help='compare: a weight file, for the engine')
+    p.add_argument('--skip', type=float, default=0, help='compare: the engine leaves out experts with a smaller share')
     o = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = o.fast
     if o.what == 'join':
@@ -1216,7 +1217,7 @@ def main():
             < (o.exam if x == 'mmlu' else o.after + o.tests)]
     test, names = data['test'][pick, :o.length], names[pick]
     if o.what == 'compare' and o.file:
-        return evaluate(files, o.file, test, names)
+        return evaluate(files, o.file, test, names, o.skip)
     if o.what == 'compare':
         g = Gguf(o.gguf.split(','), files.config)
         log(f'{o.gguf}: {g.size() / 1e9:.2f} GB')
