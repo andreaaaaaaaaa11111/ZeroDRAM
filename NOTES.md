@@ -75,6 +75,33 @@ The sample texts are fitted too closely. 12 layers, 4e-6/5e-6, 256 rows: error .
 every sample gets the error of a fit that has not seen it (leave one out), so later layers see errors of the usual size.
 data3.py: sample texts from more sources.
 
+Results of 12 layers (4e-6/5e-6, floor 4e-6, dense 1.5; error on sample texts / new texts / questions, bits per weight):
+
+| run | texts, rows | options | errors | bits |
+|---|---|---|---|---|
+| q0 | big2, 256 | damp .03 | .0092/.0425/.0768 | 2.146 |
+| q1 | big2, 256 | hold .3 | .0094/.0374/.0769 | 2.143 |
+| q2 | big2, 256 | broad .2 | .0096/.0348/.0777 | 2.140 |
+| q3 | big2, 256 | damp .1 | .0086/.0316/.0718 | 2.219 |
+| q4 | big2, 256 | correct 0 | .0160/.0374/.0823 | 2.135 |
+| q5 | big2, 256 | damp .01 | .0095/.0349/.0787 | 2.124 |
+| v0 | big3, 256 | damp .03 | .0096/.0428/.0494 | 2.141 |
+| q8 | big3, 256 | damp .1 | .0089/.0392/.0451 | 2.213 |
+| v1 | big3, 256 | damp .1, usage .5 | .0091/.0338/.0460 | 2.269 |
+| v2 | big3, 1,024 | damp .1 | .0139/.0289/.0383 | 2.226 |
+| w0 | big3, 256 | damp .1, apart | .0581/.0598/.0680 | 2.171 |
+
+Errors at equal bits: times 2^(2*difference). So the mix of the sample texts (big3.npz, data3.py) and their number matter, the
+other options hardly do. The new texts have the sources of big2.npz.
+
+apart (branch `apart`): every sample text gets the results of a fit without it (leave one text out, computed exactly from
+the moments). The errors on the sample texts are then as large as those on new texts, as intended, but both are larger than before:
+the later layers learn to correct errors that nobody can predict. Not used.
+
+Whole model, 256 rows of big2, 4e-6/5e-6 (e1, 8.13 GB): KL chat/world/code/math/web/wiki .0436/.0941/.0863/.1344/.1117/.1790,
+mmlu .2560, right answers .680. With prior 4096 (e2, 8.10 GB): .0449/.0905/.0844/.1377/.1120/.1854, .2660, .678.
+GGUF UD-Q3_K_XL (13.83 GB): KL .0375, same first choice .933, loss 1.6516, mmlu .0428, right answers .785.
+
 The first whole file (A.zdram, 4.57 GB) opens and writes sensible text. Its token table had columns longer than 65,504
 quarter steps: the lengths have a unit now.
 
