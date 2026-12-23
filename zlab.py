@@ -629,6 +629,15 @@ def fit(xx, xy, W0, damp, pull):
     return W, U if damp == pull else factor(xx.clone(), damp)[0], U
 
 
+def show(name, y, w, plain, other):
+    e = lambda v: (v - y).square().mean(1) / y.square().mean()
+    a, b = e(plain), e(other)
+    i = b.argmax().item()
+    log(f'{name}: {len(y)} samples, errors {a.mean().item():.5f} {b.mean().item():.5f}, largest {a.max().item():.4f} '
+        f'{b[i].item():.4f} at {i} with weight {(w[i] / w.mean()).item():.5f}, plain {a[i].item():.5f}, target '
+        f'{(y[i].square().mean() / y.square().mean()).item():.4f}')
+
+
 def apart(text, make, mean, U, total, weight, most=1 << 15):
     """What the samples of a text would get from a fit without this text. A fit follows its own samples too closely, so the
     layers after it would get used to errors that are too small.
@@ -930,6 +939,8 @@ def compress(files, S, train, test, names, o):
                 out = torch.empty_like(y)
                 for at, v in apart(torch.arange(len(x), device=dev) // T, pick, mx, V, weight, weight):
                     out[at] = v
+                if t.start == 0 and os.environ.get('DEBUG'):
+                    show('matrix', y, w, p(x), out)
                 return out
             return run
 
@@ -1076,6 +1087,9 @@ def compress(files, S, train, test, names, o):
                         return z, share[r, slot[at]].square(), zx(r) @ M, (z - mx[j]) @ W[j] + my[j], mm(z, j)
                     for at, v in apart(row[:known] // T, make, mx[j], V[j], *totals[j]):
                         hidden[at] = gated(v)
+                        if e < 3 and os.environ.get('DEBUG'):
+                            _, q, y, _, plain = make(at)
+                            show(f'gates {e}', y, q, plain, v)
                 hs.append(hidden)
                 m = Sums(h, h + net.D)
                 for t in chunks(known, PART):
@@ -1111,6 +1125,9 @@ def compress(files, S, train, test, names, o):
                         return (v, g.square() / rx[r, 0].square() * middle, gated(zx(r) @ M) @ D + left[r] * g[:, None],
                                 (v - mx[j]) @ W[j] + my[j], p(v, j))
                     for at, v in apart(row[:known] // T, make, mx[j], V[j], *totals2[j]):
+                        if e < 3 and os.environ.get('DEBUG'):
+                            _, q, y, _, plain = make(at)
+                            show(f'results {e}', y, q, plain, v)
                         r = row[at]
                         got_.index_add_(0, r, (v * share[r, slot[at], None]).to(small))
                 if out:
