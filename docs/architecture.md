@@ -87,7 +87,7 @@ how often the guesses of that source were right lately in this conversation. The
 8, .. tokens and the choice of a token take on this machine at this moment. From all this it takes the number of guesses that gives
 the most tokens per second. A pass whose weights come from the disk takes almost the same time with 1 and with 8 tokens, so there
 are more guesses. With weights in the cache of the system there are one or two, or none. The next token is then only looked up
-for the rows that are needed, or probably will be, because that takes a third of the time of a pass.
+for the rows that are needed, or probably will be, because it takes more than a quarter of the time of a pass.
 
 **Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a
 tree: after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most

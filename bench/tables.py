@@ -25,7 +25,7 @@ def name(x):
 
 
 def program(rows):
-    return (['file', 'limit', 'threads', 'peak, MB', 'afterwards, MB', 'prompt of 1,024 tokens, ms',
+    return (['file', 'limit', 'threads' if 'threads' in rows[0] else 'options', 'peak, MB', 'afterwards, MB', 'prompt of 1,024 tokens, ms',
              'next token after 32, ms', 'after 1,024, ms'],
             [[name(x), limit(x), x['threads'] if 'threads' in x else x['options'], mb(x['process_peak']),
               mb(x['process_bytes']), span(x, 'prompt_ms', 0), span(x, 'token_ms_at_32', 2),
@@ -53,7 +53,7 @@ def engine(rows):
 def quality(rows):
     return (['text', 'file', 'MB', 'divergence from the original', 'loss above the original', 'same best token'],
             [[x['set'], name(x), f"{x['mb']:.1f}", f"{x['kl']:.4f} ± {x['kl_se']:.4f}",
-              f"{x['dnll']:+.4f} ± {x['dnll_se']:.4f}", f"{x['top1']:.1%}"] for x in rows])
+              f"{x['dnll'] or 0:+.4f} ± {x['dnll_se']:.4f}", f"{x['top1']:.1%}"] for x in rows])
 
 
 def main(*paths):

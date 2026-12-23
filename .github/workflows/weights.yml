@@ -1,0 +1,24 @@
+# The steps of the README on a fresh computer: makes the exact 135M file and asks a question. Started by hand.
+name: weights
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  make:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy onnx
+      - run: ./build.sh
+      - run: EXACT=1 PYTHON=python tools/make.sh 135m
+      - run: openssl dgst -sha256 models/*.zdram
+      - run: python/zerodram/zerodram info models/exact-135m.zdram
+      - run: python/zerodram/zerodram run models/exact-135m.zdram --memory 20 --json "What is the capital of France?"
+      - run: python/zerodram/zerodram bench models/exact-135m-fast.zdram

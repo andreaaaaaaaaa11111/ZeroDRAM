@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="344" viewBox="0 0 760 344" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#191919">
+<title>Peak memory of the whole process, in MB: ZeroDRAM, compact file, smallest limit: 9; ZeroDRAM, exact file, smallest limit: 12; ZeroDRAM, compact file, no limit: 27; ZeroDRAM, exact file, no limit: 42; llama.cpp, Q8_0, GPU: 135; llama.cpp, Q4_0, small buffers: 194; llama.cpp, Q4_K_M: 197; llama.cpp, Q8_0: 284</title>
+<text x="16" y="28" font-size="16" font-weight="600">Peak memory of the whole process</text>
+<text x="16" y="49" fill="#666666">SmolLM2-135M, a prompt of 1,024 tokens and the tokens after it. Shorter is better.</text>
+<text x="16" y="87.5"><tspan font-weight="600">ZeroDRAM</tspan><tspan fill="#666666">  compact file, smallest limit</tspan></text>
+<path fill="#257de0" d="M268 74h9.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-9.5z"/>
+<text x="289.5" y="87.5" font-weight="600">9 MB</text>
+<text x="16" y="119.5"><tspan font-weight="600">ZeroDRAM</tspan><tspan fill="#666666">  exact file, smallest limit</tspan></text>
+<path fill="#257de0" d="M268 106h13.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-13.0z"/>
+<text x="293.0" y="119.5" font-weight="600">12 MB</text>
+<text x="16" y="151.5"><tspan font-weight="600">ZeroDRAM</tspan><tspan fill="#666666">  compact file, no limit</tspan></text>
+<path fill="#257de0" d="M268 138h35.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-35.8z"/>
+<text x="315.8" y="151.5" font-weight="600">27 MB</text>
+<text x="16" y="183.5"><tspan font-weight="600">ZeroDRAM</tspan><tspan fill="#666666">  exact file, no limit</tspan></text>
+<path fill="#257de0" d="M268 170h58.5a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-58.5z"/>
+<text x="338.5" y="183.5" font-weight="600">42 MB</text>
+<text x="16" y="215.5"><tspan>llama.cpp</tspan><tspan fill="#666666">  Q8_0, GPU</tspan></text>
+<path fill="#c4c4c4" d="M268 202h195.9a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-195.9z"/>
+<text x="475.9" y="215.5">135 MB</text>
+<text x="16" y="247.5"><tspan>llama.cpp</tspan><tspan fill="#666666">  Q4_0, small buffers</tspan></text>
+<path fill="#c4c4c4" d="M268 234h282.8a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-282.8z"/>
+<text x="562.8" y="247.5">194 MB</text>
+<text x="16" y="279.5"><tspan>llama.cpp</tspan><tspan fill="#666666">  Q4_K_M</tspan></text>
+<path fill="#c4c4c4" d="M268 266h287.6a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-287.6z"/>
+<text x="567.6" y="279.5">197 MB</text>
+<text x="16" y="311.5"><tspan>llama.cpp</tspan><tspan fill="#666666">  Q8_0</tspan></text>
+<path fill="#c4c4c4" d="M268 298h416.0a4.0 4.0 0 0 1 4.0 4.0v10.0a4.0 4.0 0 0 1 -4.0 4.0h-416.0z"/>
+<text x="696.0" y="311.5">284 MB</text>
+</svg>
