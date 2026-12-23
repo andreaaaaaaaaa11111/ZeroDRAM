@@ -10,7 +10,14 @@ format with a message.
   Python). With the smallest limit this saves another tenth of the passes with the same memory. Answers do not change.
 * The table of likely next tokens knows up to four tokens for a context. The format of the file is the same: tables of 1.0 work, but
   a new one guesses more often right. If a memory limit leaves room for the table, it stays in memory.
-* The selection of the token keeps far fewer candidates, which takes about 1 MB less memory.
+* **Less memory.** The selection of the token keeps far fewer candidates, and a pass keeps its buffers and copies nothing.
+* **Threads suit processors with fast and slow cores.** A step waits for its blocks instead of its threads, and slow cores leave the
+  last blocks to fast ones. More than four threads now help, also while other programs are busy. The number of threads follows from the
+  computer and the memory limit, unless `--threads` gives one.
+* **Faster.** Softmax, normalisation and the matrix kernels of compact files need fewer steps, and without a limit a pass takes up to
+  1,024 tokens of a prompt. The last bits of the results of compact files differ from 1.0, their quality is the same. Results of
+  exact files do not change.
+* `bench/` measures disk reads and the energy of the processor cores, and compares speed, memory and quality with llama.cpp.
 * The tests compare the sampling with a second implementation of its rules.
 
 ## 1.0.0

@@ -46,7 +46,7 @@ def engine(rows):
     ways = dict(prompt='prompt of {} tokens', token='next token after {}', sessions='one token for each of {} sessions',
                 selection='choice of the best token for {} states')
     return (['file', 'limit', 'threads', '', 'ms'],
-            [[name(x), limit(x), x['threads'], ways[x['what']].format(x['n']),
+            [[name(x), limit(x), x['threads'] or 'automatic', ways[x['what']].format(x['n']),
               f"{x['ms']:.2f} ({x['range'][0]:.2f} to {x['range'][1]:.2f})"] for x in rows])
 
 

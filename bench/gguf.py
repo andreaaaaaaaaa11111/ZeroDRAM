@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from common import append
+from common import append, known
 from zerodram.teacher import Net, load, logprob
 
 
@@ -52,19 +52,21 @@ def main(out, source, build, model, tokens, *kinds):
         scores = np.empty((256, vocab), 'f')
         for name in sets.files:
             r = []
-            for text in sets[name]:
+            for text, first in zip(sets[name], known(sets[name])):
                 text = text[text >= 0]
                 x, y = text[:-1].astype('i4'), text[1:]
                 want, sums = Net(teacher, len(x)).hidden(x[None]), np.zeros((len(kinds), 5))
-                sums[:, 4] = len(x)
+                sums[:, 4] = len(x) - first
                 for i in range(0, len(x), 256):
                     a, label, part = logprob(want[i:i + 256], teacher['table']), y[i:i + 256], x[i:i + 256].copy()
-                    at, share, n = np.arange(len(part)), np.exp(a), len(part)
+                    n, new = len(part), slice(max(0, first - i), None)
+                    a, label = a[new], label[new]
+                    at, share = np.arange(len(a)), np.exp(a)
                     sums[:, 1] -= a[at, label].sum()
                     for row, m in zip(sums, open_ones):
                         if lib.gguf_scores(m, part.ctypes.data, n, i, scores.ctypes.data):
                             raise SystemExit('llama.cpp failed')
-                        b = scores[:n] - scores[:n].max(1, keepdims=True)
+                        b = scores[:n][new] - scores[:n][new].max(1, keepdims=True)
                         b -= np.log(np.exp(b).sum(1, keepdims=True))
                         row[[0, 2, 3]] += (-b[at, label].sum(), (share * (a - b)).sum(),
                                            (a.argmax(1) == b.argmax(1)).sum())

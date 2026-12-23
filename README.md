@@ -3,8 +3,8 @@
 Small language models on a Mac or another arm64 computer, in very little memory. *([Italiano](README.it.md))*
 
 ZeroDRAM runs SmolLM2-135M, a chat model with 135 million parameters, with a peak of **@@peak@@ MB of memory for the whole
-process**: weights, conversation, tokenizer and program. It then writes about @@speed_low@@ tokens per second. Without that limit the
-same file gives about @@speed_high@@. The answers are the same in both cases, bit for bit.
+process**: weights, conversation, tokenizer and program. It then writes about @@speed_low@@ tokens per second. Without a limit, and with
+the larger `-fast` form of the file, it writes about @@speed_high@@. The answers are the same in both cases, bit for bit.
 
 @@table_main@@
 
@@ -22,7 +22,7 @@ them: [docs/results.md](docs/results.md).
 * **One pass, several tokens.** Reading the weights once for one token would be a waste. So the program guesses the next tokens, from the
   text itself, from a table in the weight file or with a smaller model, and checks all of them in one pass, also alternatives for
   the same place. A wrong guess costs a little time and never changes an answer.
-* **Compact files.** A compressor made for this engine stores the 135M model in 65 MB. In our measurements it is closer to the
+* **Compact files.** A compressor made for this engine stores the 135M model in 67 MB. In our measurements it is closer to the
   original than the usual INT8 export of 135 MB, on books, on other languages, and in the divergence on chats.
 
 [docs/architecture.md](docs/architecture.md) explains the engine and [docs/compression.md](docs/compression.md) the compressor.
@@ -48,7 +48,7 @@ weights.
 |---|---|---|
 | weights | the INT8 weights of the public export, unchanged | integers made by the compressor in `python/zerodram/compress.py` |
 | results | bit for bit those of the export¹ | close to the floating point original |
-| 135M, 360M | 93 MB, 229 MB | 65 MB, @@size360@@ MB |
+| 135M, 360M | 95 MB, 231 MB | 67 MB, @@size360@@ MB |
 | memory of a conversation | @@kv_exact@@ KB per token (135M) | 7.9 KB per token |
 
 ¹ With `domain='prompt'` in the Python interface, the arithmetic of ONNX Runtime. The program and the server use one scale per token
