@@ -7,67 +7,108 @@
 
 namespace zd {
 namespace {
+// Loads and stores of four vectors: with single ones the unit waits most of the time if a product is short.
+
 __arm_locally_streaming __arm_new("za") void pack(const uint8_t* x, int rows, size_t k, uint8_t* xp) {
-    const svbool_t all = svptrue_b32();
+    const svcount_t all = svptrue_c32();
     for (size_t c = 0; c < k; c += 64) {
         const svbool_t p = svwhilelt_b8_u64(c, k);
         const size_t groups = std::min<size_t>(16, (k - c + 3) / 4);
-        for (int h = 0; h < 2; h++) {
-            const int r = std::clamp(rows - 16 * h, 0, 16);
-            if (r < 16) svzero_za();
-            for (int i = 0; i < r; i++) svld1_hor_za32(0, i, p, x + (16 * h + i) * k + c);
-            for (size_t g = 0; g < groups; g++) svst1_ver_za32(0, g, all, xp + (c / 4 + g) * 128 + 64 * h);
+        if (rows < R) svzero_za();
+        for (int i = 0; i < std::min(rows, 16); i++) svld1_hor_za32(0, i, p, x + i * k + c);
+        for (int i = 16; i < rows; i++) svld1_hor_za32(1, i - 16, p, x + i * k + c);
+        for (size_t g = 0; g < groups; g += 4) {
+            const svuint32x4_t a = svread_ver_za32_u32_vg4(0, g), b = svread_ver_za32_u32_vg4(1, g);
+            uint32_t* o = reinterpret_cast<uint32_t*>(xp + (c / 4 + g) * 128);
+            svst1(all, o, svcreate4(svget4(a, 0), svget4(b, 0), svget4(a, 1), svget4(b, 1)));
+            if (g + 2 < groups) svst1(all, o + 64, svcreate4(svget4(a, 2), svget4(b, 2), svget4(a, 3), svget4(b, 3)));
         }
+    }
+}
+
+template <bool Signed> inline void add(svuint8_t x, svint8_t v, svint8_t w) __arm_streaming __arm_inout("za") {
+    const svbool_t p = svptrue_b8();
+    if constexpr (Signed) {
+        svmopa_za32_m(0, p, p, svreinterpret_s8(x), v);
+        svmopa_za32_m(1, p, p, svreinterpret_s8(x), w);
+    } else {
+        svusmopa_za32_m(0, p, p, x, v);
+        svusmopa_za32_m(1, p, p, x, w);
+    }
+}
+
+template <bool Signed> inline void below(svuint8_t x, svint8_t v, svint8_t w) __arm_streaming __arm_inout("za") {
+    const svbool_t p = svptrue_b8();
+    if constexpr (Signed) {
+        svmopa_za32_m(2, p, p, svreinterpret_s8(x), v);
+        svmopa_za32_m(3, p, p, svreinterpret_s8(x), w);
+    } else {
+        svusmopa_za32_m(2, p, p, x, v);
+        svusmopa_za32_m(3, p, p, x, w);
     }
 }
 
 // One panel into the four ZA tiles: rows 0-15 in 0 and 1, rows 16-31 in 2 and 3.
 template <bool Signed>
 inline void multiply(const uint8_t* xp, int rows, size_t groups, const int8_t* w) __arm_streaming __arm_inout("za") {
-    const svbool_t p = svptrue_b8();
     const svcount_t c = svptrue_c8();
+    const bool both = rows > 16;
     svzero_za();
-#define TILE(i, x, v)                                       \
-    {                                                       \
-        if constexpr (Signed)                               \
-            svmopa_za32_m(i, p, p, svreinterpret_s8(x), v); \
-        else                                                \
-            svusmopa_za32_m(i, p, p, x, v);                 \
+    size_t g = 0;
+    for (; g + 2 <= groups; g += 2) {
+        const svuint8x4_t x = svld1_u8_x4(c, xp + g * 128);
+        const svint8x4_t v = svld1_s8_x4(c, w + g * 128);
+        add<Signed>(svget4(x, 0), svget4(v, 0), svget4(v, 1));
+        if (both) below<Signed>(svget4(x, 1), svget4(v, 0), svget4(v, 1));
+        add<Signed>(svget4(x, 2), svget4(v, 2), svget4(v, 3));
+        if (both) below<Signed>(svget4(x, 3), svget4(v, 2), svget4(v, 3));
     }
-    if (rows > 16)
-        for (size_t g = 0; g < groups; g++) {
-            const svuint8x2_t x = svld1_u8_x2(c, xp + g * 128);
-            const svint8x2_t v = svld1_s8_x2(c, w + g * 128);
-            TILE(0, svget2(x, 0), svget2(v, 0))
-            TILE(1, svget2(x, 0), svget2(v, 1)) TILE(2, svget2(x, 1), svget2(v, 0)) TILE(3, svget2(x, 1), svget2(v, 1))
-        }
-    else
-        for (size_t g = 0; g < groups; g++) {
-            const svuint8_t x = svld1(p, xp + g * 128);
-            const svint8x2_t v = svld1_s8_x2(c, w + g * 128);
-            TILE(0, x, svget2(v, 0)) TILE(1, x, svget2(v, 1))
-        }
-#undef TILE
+    if (g < groups) {
+        const svuint8x2_t x = svld1_u8_x2(c, xp + g * 128);
+        const svint8x2_t v = svld1_s8_x2(c, w + g * 128);
+        add<Signed>(svget2(x, 0), svget2(v, 0), svget2(v, 1));
+        if (both) below<Signed>(svget2(x, 1), svget2(v, 0), svget2(v, 1));
+    }
 }
 
 template <bool Signed>
 __arm_locally_streaming __arm_new("za") void tiles(const uint8_t* xp, int rows, size_t k, const int8_t* w,
                                                    size_t panels, int32_t* acc) {
-    const svbool_t q = svptrue_b32();
+    const svcount_t q = svptrue_c32();
     const size_t groups = (k + 3) / 4;
     for (size_t n = 0; n < panels; n++, w += groups * 128)
         for (int r = 0; r < rows; r += R, acc += R * R) {
             const int c = std::min(R, rows - r);
             multiply<Signed>(xp + size_t(r) * 4 * groups, c, groups, w);
-            for (int i = 0; i < std::min(c, 16); i++) {
-                svst1_hor_za32(0, i, q, acc + i * R);
-                svst1_hor_za32(1, i, q, acc + i * R + 16);
-            }
-            for (int i = 16; i < c; i++) {
-                svst1_hor_za32(2, i - 16, q, acc + i * R);
-                svst1_hor_za32(3, i - 16, q, acc + i * R + 16);
-            }
+            // Rows beyond the last one stay inside the 32 rows.
+            for (int h = 0; h < c; h += 16)
+                for (int i = 0; i < std::min(16, c - h); i += 4) {
+                    const svint32x4_t a = h ? svread_hor_za32_s32_vg4(2, i) : svread_hor_za32_s32_vg4(0, i),
+                                      b = h ? svread_hor_za32_s32_vg4(3, i) : svread_hor_za32_s32_vg4(1, i);
+                    int32_t* o = acc + (h + i) * R;
+                    svst1(q, o, svcreate4(svget4(a, 0), svget4(b, 0), svget4(a, 1), svget4(b, 1)));
+                    svst1(q, o + 2 * R, svcreate4(svget4(a, 2), svget4(b, 2), svget4(a, 3), svget4(b, 3)));
+                }
         }
+}
+
+__arm_locally_streaming __arm_new("za") void pairs(const uint8_t* xp, int rows, size_t k, const int8_t* w,
+                                                   size_t panels, int32_t* acc) {
+    const svcount_t q = svptrue_c32();
+    const svbool_t p = svptrue_b32();
+    const size_t groups = (k + 3) / 4;
+    for (size_t n = 0; n < panels; n++, w += groups * 128, acc += R / 2 * R) {
+        multiply<true>(xp, rows, groups, w);
+        for (int h = 0; h < rows; h += 16)
+            for (int i = 0; i < std::min(16, rows - h); i += 4) {
+                const svint32x4_t a = h ? svread_hor_za32_s32_vg4(2, i) : svread_hor_za32_s32_vg4(0, i),
+                                  b = h ? svread_hor_za32_s32_vg4(3, i) : svread_hor_za32_s32_vg4(1, i);
+                const auto both = [&](svint32_t hi, svint32_t lo) __arm_streaming { return svmla_x(p, lo, hi, 128); };
+                svst1(q, acc + (h + i) / 2 * R,
+                      svcreate4(both(svget4(a, 0), svget4(a, 1)), both(svget4(b, 0), svget4(b, 1)),
+                                both(svget4(a, 2), svget4(a, 3)), both(svget4(b, 2), svget4(b, 3))));
+            }
+    }
 }
 
 __arm_locally_streaming __arm_new("za") void qk(const float* qp, int rows, const float* keys, size_t panels, float* s,
@@ -164,7 +205,7 @@ __arm_locally_streaming __arm_new("za") void pv(const float* pr, size_t stride, 
 
 __arm_locally_streaming uint64_t width() { return svcntb(); }
 
-const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, qk, pv};
+const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, pairs, qk, pv};
 } // namespace
 
 const Isa* sme_isa() {

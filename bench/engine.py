@@ -3,8 +3,8 @@ token.
 
     engine.py OUT.jsonl ROUNDS MODEL[,MEMORY[,THREADS]] ...
 
-MEMORY: limit in MB, 0 for none. The result has medians and ranges in milliseconds. All models take turns in every
-round."""
+MEMORY: limit in MB, 0 for none. THREADS: 0 for the choice of the library. The result has medians and ranges in
+milliseconds. All models take turns in every round."""
 import sys
 import time
 from pathlib import Path
@@ -51,7 +51,7 @@ def measure(m, ids, add):
 def main(out, rounds, *configs):
     first, runs, models = machine(), {}, {}
     for c in configs:
-        path, memory, threads = (c.split(',') + ['0', '4'][c.count(','):])[:3]
+        path, memory, threads = (c.split(',') + ['0', '0'][c.count(','):])[:3]
         models[Path(path).stem, float(memory), int(threads)] = zd.Model(path, int(threads), memory=float(memory) * 1e6,
                                                                         flags=zd.DISK if float(memory) else 0)
     ids = np.random.default_rng(1).integers(0, 49152, max(PROMPTS)).tolist()

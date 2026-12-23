@@ -1,6 +1,9 @@
 """The commands of the program. Draft models, tables of likely tokens, limits and thread counts change the speed, never
 an answer. ZERODRAM_PROGRAM: another build."""
+import bisect
+import itertools
 import json
+import math
 import os
 import re
 import subprocess
@@ -14,6 +17,7 @@ import synthetic
 import zerodram as zd
 from zerodram import guesses
 
+MASK = (1 << 64) - 1
 PROGRAM = os.environ.get('ZERODRAM_PROGRAM') or str(Path(zd.__file__).with_name('zerodram'))
 TEXT = ['Tell me a story about a fox.', 'What is 12 times 12?', 'Scrivi una poesia sul mare.',
         'Write a function that sorts a list.', 'Who was Albert Einstein?', 'List ten animals.', 'Explain gravity.',
@@ -24,6 +28,27 @@ def write_model(path, seed=3, tokens=3, **k):
     """A small random model with a tokenizer. Models with the same number `tokens` have the same tokens."""
     synthetic.compact(path, seed=seed, kv=1, calm=True, text=synthetic.tokenizer(np.random.default_rng(tokens))[0], **k)
     return str(path)
+
+
+def write(m, question, temperature, seed, most=60, top_k=40, top_p=.9):
+    """The tokens of a question and of its answer, found without the scheduler."""
+    ids = m.chat([dict(role='user', content=question)]).tolist()
+    with m.session(300) as s:
+        h = s.append(ids)
+        for _ in range(most):
+            token, score = (x[0].tolist() for x in m.select(h, top_k if temperature else 1, not temperature))
+            if temperature:
+                share = list(itertools.accumulate(math.exp((x - score[0]) / temperature) for x in score))
+                last = bisect.bisect_left(share, top_p * share[-1])
+                z = seed + 0x9E3779B97F4A7C15 * (len(ids) + 1) & MASK
+                z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & MASK
+                z = (z ^ z >> 27) * 0x94D049BB133111EB & MASK
+                token = token[bisect.bisect_right(share[:last], ((z ^ z >> 31) >> 11) / 2**53 * share[last]):]
+            ids.append(token[0])
+            if token[0] < 4:  # the special tokens of the synthetic tokenizer
+                break
+            h = s.append(ids[-1:])
+    return ids
 
 
 def call(*args, **k):
@@ -85,39 +110,49 @@ class Program(unittest.TestCase):
             self.assertEqual(r.returncode, code, args)
             self.assertTrue(r.stderr)
 
+    def test_sampling(self):
+        """The answers follow the rules: the best tokens up to top_k, of them the fewest with the share top_p."""
+        with zd.Model(self.model, 2) as m:
+            for i, (t, k, p) in enumerate(((0, 40, .9), (.8, 40, .9), (.2, 40, .9), (1.5, 5, 1), (1, 100, .5), (2, 1, .1))):
+                q, seed = TEXT[i], 7**i * 1234567
+                r = self.answer(self.model, q, '--temperature', str(t), '--top-k', str(k), '--top-p', str(p), '--seed',
+                                str(seed))
+                ids = write(m, q, t, seed, 60, k, p)
+                ids = ids[len(m.chat([dict(role='user', content=q)])):]
+                self.assertEqual((r['text'], r['tokens']), (m.decode(ids), len(ids)))
+
     def test_draft(self):
-        """Any draft gives the same answer. If it is the model itself, nearly every guess is right."""
+        """Any draft gives the same answer. If it knows as much as the large model, nearly every guess is right."""
         other = write_model(self.dir / 'other', seed=4, dim=128, hidden=192, layers=2)
+        large = write_model(self.dir / 'large', idle=15)
         guessed = right = 0
         for q, options in self.questions:
             want = self.answer(self.model, q, *options)
             for limit in ((), ('--memory', '1')):
-                for draft in (self.model, other):
-                    r = self.answer(self.model, q, *options, '--draft', draft, *limit)
-                    self.same(r, want)
-                    if draft == self.model:
-                        guessed += r['guessed']
-                        right += r['right']
+                self.same(self.answer(self.model, q, *options, '--draft', other, *limit), want)
+                r = self.answer(large, q, *options, '--draft', self.model, *limit)
+                self.same(r, want)
+                guessed += r['guessed']
+                right += r['right']
         self.assertGreater(guessed, 100)
-        self.assertGreater(right, guessed * .6)
+        self.assertGreater(right, guessed * .75)
         r = call('run', self.model, '--draft', write_model(self.dir / 'wrong', seed=4, tokens=4), 'hello')
         self.assertEqual(r.returncode, 1)
         self.assertIn(b'other tokens', r.stderr)
 
     def test_guesses(self):
-        """A table made of the answers themselves saves passes, a random one does not."""
+        """A table made of the answers themselves saves passes, also if it likes another token more. A random one does
+        not."""
         rows = np.full((len(TEXT), 200), -1)
         with zd.Model(self.model) as m:
-            for row, q in zip(rows, TEXT):  # the best tokens, as at temperature 0
-                ids = m.chat([dict(role='user', content=q)]).tolist()
-                with m.session(200) as s:
-                    h = s.append(ids)
-                    for _ in range(60):
-                        ids.append(int(m.select(h, 1)[0][0, 0]))
-                        h = s.append(ids[-1:])
+            for row, (q, options) in zip(rows, self.questions):
+                ids = write(m, q, float(options[1]), int(options[3]))
                 row[:len(ids)] = ids
+        second = [[*r[i:i + 3], (r[i + 3] + 1) % 1024] + [-1] * 196 for r in rows for i in range(196) if r[i + 3] >= 0]
         want, passes = [self.answer(self.model, q, *o) for q, o in self.questions], {}
-        for name, text in (('good', rows), ('bad', np.random.default_rng(1).integers(0, 1024, (50, 200)))):
+        for name, text in (('good', np.repeat(rows, 5, 0)),
+                           ('second', np.concatenate([np.repeat(rows, 3, 0), np.repeat(second, 5, 0)])),
+                           ('bad', np.random.default_rng(1).integers(0, 1024, (50, 200)))):
             path = str(self.dir / name)
             guesses.attach(self.model, path, guesses.pack(text, 1024))
             passes[name] = 0
@@ -125,9 +160,12 @@ class Program(unittest.TestCase):
                 for (q, options), w in zip(self.questions, want):
                     r = self.answer(path, q, *options, *limit)
                     self.same(r, w)
-                    if options[1] == '0':  # at .8 this model writes noise
+                    # Without a limit the time decides how many guesses are worth a try, and the best tokens repeat
+                    # themselves and are copied.
+                    if limit and options[1] != '0':
                         passes[name] += r['passes']
         self.assertLess(passes['good'], passes['bad'] * .75)
+        self.assertLess(passes['second'], passes['bad'] * .9)
 
 
 if __name__ == '__main__':

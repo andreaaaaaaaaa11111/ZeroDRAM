@@ -6,8 +6,14 @@
 namespace zd {
 namespace {
 constexpr int ROWS = 256;  // most tokens of a pass
-constexpr int AHEAD = 16;  // most guesses for one answer
+constexpr int AHEAD = 16;  // most tokens of the draft model for one answer
+constexpr int TREE = 23;   // most other guesses for one answer
+constexpr int DEEP = 24;   // and most of them behind each other
+constexpr double LEAST = .004; // chance of a guess that is worth a thought
+constexpr double SURE = .97;   // highest chance that the table gives
 constexpr int LONG = 1024; // tokens of a prompt that is alone in a pass
+constexpr double SOON = .35; // a row whose token is needed with this chance is looked up together with others
+constexpr double MORE = .2;  // time for another row of a pass in memory, against the first one, before it is measured
 
 double uniform(uint64_t seed, uint64_t n) {
     uint64_t z = seed + 0x9E3779B97F4A7C15ull * (n + 1);
@@ -36,6 +42,9 @@ int size(int rows) {
     const int e = 31 - __builtin_clz(unsigned(rows - 1));
     return std::min(15, 2 * e + ((rows - 1) >> (e - 1) & 1));
 }
+
+// Most rows of a class.
+int widest(int n) { return n < 2 ? n + 1 : (n & 1 ? 4 : 3) << (n / 2 - 1); }
 
 double odds(double p) { return std::log(p / (1 - p)); }
 
@@ -88,6 +97,8 @@ size_t Echo::find(const std::vector<int64_t>& all, const int64_t* end, int count
 }
 
 double Scheduler::Seat::chance(int kind, double p) const { return 1 / (1 + std::exp(-odds(p) - ease[kind])); }
+
+double Scheduler::Seat::expected(int kind, double p) const { return 1 / (1 + std::exp(ease[kind] - odds(p))); }
 
 Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), limits(l), draft(small) {
     int64_t v[10];
@@ -263,74 +274,104 @@ void Scheduler::admit() {
     }
 }
 
-// A size without a measurement counts like the next smaller one, so it will be tried.
+// A size without a measurement is judged by the nearest one that has one. If weights come from the disk, more rows are
+// expected to cost nothing, so they will be tried.
 double Scheduler::cost(int rows) const {
     const int n = size(rows);
-    double t = 0;
-    for (int i = 0; i <= n; i++) t = std::max(t, pace[i]);
-    for (int i = n + 1; i < 16 && t <= 0; i++) t = pace[i];
-    return t > 0 ? t : 1;
+    const double more = m->feed ? 0 : MORE;
+    int from = n;
+    while (from >= 0 && pace[from] <= 0) from--;
+    if (from < 0)
+        for (from = n; from < 16 && pace[from] <= 0;) from++;
+    if (from == 16) return 1 + more * (rows - 1);
+    double t = pace[from];
+    for (int i = 0; i < from && i < n; i++) t = std::max(t, pace[i]);
+    return from == n ? t : t * (1 + more * (rows - 1)) / (1 + more * (widest(from) - 1));
 }
 
-// Old measurements fade, so other sizes get another try.
+// Old measurements fade, so other sizes and the draft model get another try.
 void Scheduler::learn(int rows, double t) {
     for (double& c : pace) c *= .999;
+    step *= .999;
     double& c = pace[size(rows)];
     c = c > 0 ? c + .2 * (t - c) : t;
 }
 
-// Guesses for the tokens after the last one, each with the chance that it is right. A copy of what followed the last
-// three tokens goes on as long as it can. Otherwise the table answers, or what followed the last two tokens if that is
-// more likely.
+// Guesses for the tokens after the last one. After the last token and after every guess come a copy of what followed the
+// same three or two tokens before, and the tokens of the table. The most likely ones of the whole tree come first.
 void Scheduler::foresee(Plan& p) const {
-    // The end of the conversation, then the guesses.
     const Seat& s = *p.s;
     const auto& all = s.tokens;
     const size_t n = all.size();
-    std::vector<int64_t> text(all.end() - int64_t(std::min<size_t>(n, 24)), all.end());
-    size_t at = 0;
-    int match = 0;
-    double right = 1;
-    while (int(p.guess.size()) < p.most) {
-        const int64_t* end = text.data() + text.size();
-        int64_t token = -1;
-        int kind = 0;
-        double x = 0;
-        const auto look = [&](int count) {
-            at = text.size() < size_t(count) ? 0 : s.echo.find(all, end, count);
+
+    // A guess that may join, and where a copy goes on after it: 0 if it is not a copy.
+    struct Next {
+        Guess g;
+        size_t at;
+        int match, depth;
+    };
+    std::vector<Next> next;
+    std::vector<double> rank;
+    const auto later = [](const Next& a, const Next& b) { return a.g.all < b.g.all; };
+    int64_t text[DEEP];
+
+    const auto follow = [&](int after, double chance, size_t at, int match, int depth) {
+        // The last tokens before the place.
+        int64_t* const end = text + DEEP;
+        int64_t* begin = end;
+        for (int i = after; i >= 0 && begin > text; i = p.guess[size_t(i)].after) *--begin = p.guess[size_t(i)].token;
+        for (size_t i = n; i && begin > text; i--) *--begin = all[i - 1];
+        const int size = int(end - begin);
+        for (int count = 3; count > 1 && (!at || at >= n); count--) {
+            at = size < count ? 0 : s.echo.find(all, end, count);
+            if (!at) continue;
             match = count;
-            if (at)
-                while (match < 24 && size_t(match) < std::min(at, text.size()) &&
-                       all[at - size_t(match) - 1] == end[-match - 1])
-                    match++;
+            while (match < size && size_t(match) < at && all[at - size_t(match) - 1] == end[-match - 1]) match++;
+        }
+        const auto add = [&](int64_t token, int kind, double right, size_t go_on) {
+            // The end needs no guess: the row before it shows it.
+            if (chance * right < LEAST || m->text.special(token)) return;
+            next.push_back({{token, kind, after, right, chance * right}, go_on, match + 1, depth + 1});
+            std::push_heap(next.begin(), next.end(), later);
         };
-        if (!at || at >= n) look(3);
-        if (!at && !draft) {
-            float c = 0;
-            const int64_t t = m->likely(end, int(std::min<size_t>(3, text.size())), c);
-            look(2);
-            if (t >= 0 && (!at || s.chance(2, double(c)) >= s.chance(0, copied(2)))) {
-                token = t;
-                kind = 2;
-                x = s.chance(2, double(c));
-                at = 0;
-            }
+        double copy = 0;
+        if (at && at < n) {
+            copy = s.chance(0, copied(match));
+            add(all[at], 0, copy, at + 1);
         }
-        if (at) {
-            token = all[at++];
-            x = s.chance(0, copied(match++));
+        // The table may be on the disk. It is not asked if enough better guesses are waiting.
+        const size_t open = size_t(p.most) - p.guess.size();
+        double least = LEAST;
+        if (next.size() >= open) {
+            rank.clear();
+            for (const Next& x : next) rank.push_back(x.g.all);
+            std::nth_element(rank.begin(), rank.begin() + int64_t(open) - 1, rank.end(), std::greater<>());
+            least = std::max(least, rank[open - 1]);
         }
-        // The end needs no guess: the last row shows it.
-        right *= x;
-        if (token < 0 || right < .02 || m->text.special(token)) break;
-        p.guess.push_back({token, kind, x, right});
-        text.push_back(token);
+        const double share = chance * (1 - copy);
+        if (share * s.chance(2, SURE) <= least) return;
+        Likely list[8];
+        const int k = m->likely(end, std::min(3, size), list, 8, float(s.expected(2, least / share)));
+        for (int i = 0; i < k; i++)
+            if (!copy || list[i].token != all[at])
+                add(list[i].token, 2, (1 - copy) * s.chance(2, std::min(double(list[i].chance), SURE)), 0);
+    };
+
+    follow(-1, 1, 0, 0, 0);
+    while (!next.empty() && int(p.guess.size()) < p.most) {
+        std::pop_heap(next.begin(), next.end(), later);
+        const Next x = next.back();
+        next.pop_back();
+        p.guess.push_back(x.g);
+        const int last = int(p.guess.size());
+        if (x.depth < p.deep && last < p.most) follow(last - 1, x.g.all, x.at, x.match, x.depth);
     }
 }
 
-// Chooses the guesses with the most expected tokens per second. Those of a plan are worth less and less, so the best
-// set of any size consists of the most likely ones of all plans.
-void Scheduler::weigh(std::vector<Plan>& plan, int others) const {
+// Chooses the guesses with the most expected tokens per second. No guess is more likely than the one that it follows, so
+// the best set of any size consists of the most likely ones of all plans. Where the draft model writes, its tokens replace
+// the other guesses.
+void Scheduler::weigh(std::vector<Plan>& plan, int others) {
     std::vector<std::pair<double, size_t>> list;
     for (size_t i = 0; i < plan.size(); i++)
         for (auto& g : plan[i].guess) list.push_back({g.all, i});
@@ -349,23 +390,27 @@ void Scheduler::weigh(std::vector<Plan>& plan, int others) const {
             depth = std::max(depth, n);
         }
         if (length && !depth) break;
-        for (size_t i = 0;; i++) {
-            const double rate = tokens / (cost(rows + int(i)) + depth * step);
+        for (size_t i = 0, more = 0;; i++) {
+            const double rate = tokens / (cost(rows + int(more)) + depth * step + tokens * glance);
             if (rate > most * 1.001) {
                 most = rate;
                 write = length;
                 use = i;
             }
             if (i == list.size()) break;
+            if (length && plan[list[i].second].write) continue;
             tokens += list[i].first;
+            more++;
         }
     }
     std::vector<size_t> count(plan.size());
-    for (size_t i = 0; i < use; i++) count[list[i].second]++;
+    for (size_t i = 0; i < use; i++)
+        if (!write || !plan[list[i].second].write) count[list[i].second]++;
     for (size_t i = 0; i < plan.size(); i++) {
         plan[i].guess.resize(count[i]);
         plan[i].write = std::min(write, plan[i].write);
     }
+    if (!plan.empty()) wide = 2 * int(*std::max_element(count.begin(), count.end())) + 3;
 }
 
 // The draft model adds its guesses.
@@ -420,7 +465,8 @@ void Scheduler::write_ahead(std::vector<Plan>& plan) {
             const int64_t t = choose(&id[i * size_t(k)], &score[i * size_t(k)], p.s->answer->o,
                                      p.s->tokens.size() + p.guess.size());
             if (m->text.special(t)) continue;
-            p.guess.push_back({t, 1, p.s->chance(1, .7), 0});
+            const double right = p.s->chance(1, .7), before = p.guess.empty() ? 1 : p.guess.back().all;
+            p.guess.push_back({t, 1, int(p.guess.size()) - 1, right, before * right});
             if (int(p.guess.size()) < p.write) on[left++] = on[i];
         }
         on.resize(left);
@@ -437,6 +483,12 @@ void Scheduler::pass() {
         Seat* s;
         int first, count, given;
         const Plan* plan;
+        bool tree = false; // its guesses do not simply follow each other, so the session waits for zd_keep
+        // If the next token is wanted: the rows from the last token on have their results in `states`, from `at` on.
+        int rows = 0, at = 0;
+        bool greedy = false;
+        std::vector<int32_t> way{0}; // the last token, then the numbers of the guesses that were right, from 1 on
+        std::vector<int> spot{};     // where the best tokens after a row are in `found`, -1: they were not looked up
     };
 
     std::vector<Seat*> writers, readers;
@@ -452,40 +504,52 @@ void Scheduler::pass() {
     const size_t D = size_t(m->h.dim);
     std::vector<int64_t> feed;
     std::vector<Share> piece;
-    std::vector<float> state;
     std::vector<Plan> plan;
-    feed.reserve(ROWS);
+    // Greedy answers need the exact best token, the others the quick scores of the best ones, and come first.
+    std::vector<Share*> open;
+    double spent = 0;
+    const auto arrange = [&] {
+        size_t all = 0;
+        for (int greedy = 0; greedy < 2; greedy++)
+            for (auto& p : piece) {
+                p.greedy = p.s->answer->o.temperature <= 0;
+                if (p.greedy != (greedy == 1) || p.s->fed + size_t(p.given) < p.s->tokens.size()) continue;
+                p.rows = p.count - p.given + 1;
+                p.at = int(all);
+                all += size_t(p.rows);
+                open.push_back(&p);
+            }
+        states.resize(std::max<size_t>(1, all) * D);
+    };
     // A long prompt that is alone.
     if (writers.empty() && readers.size() == 1 && readers[0]->tokens.size() - readers[0]->fed > ROWS / 4) {
         Seat& s = *readers[0];
         const int n = int(std::min<size_t>(s.tokens.size() - s.fed, LONG));
-        state.resize(D);
+        piece.push_back({&s, 0, n, n, nullptr});
+        arrange();
         s.answer->numbers.passes++;
-        if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, state.data(), &s.answer->quit)) {
+        if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit)) {
             const bool quit = __atomic_load_n(&s.answer->quit, __ATOMIC_RELAXED);
             finish(s, quit ? Answer::CANCELLED : Answer::FAILED, zd_error());
             return;
         }
         s.fed += size_t(n);
-        feed.push_back(0);
-        piece.push_back({&s, 0, 1, 1, nullptr});
     } else {
         size_t others = 0;
         for (Seat* s : readers) others += s->tokens.size() - s->fed;
-        const int room = m->feed && !others && writers.size() < size_t(FEW) ? FEW
-                                                                            : ROWS; // more rows would need more memory
+        // More rows would need more memory.
+        const int room = m->feed && !others && writers.size() < size_t(FEW) ? FEW : ROWS;
         for (Seat* s : writers) {
-            const int most = s->answer->o.guess
-                                 ? std::max(0, std::min({AHEAD, room / int(writers.size()) - 1,
-                                                         limits.context - int(s->tokens.size()),
-                                                         s->answer->o.limit - s->answer->numbers.written - 1}))
-                                 : 0;
-            Plan p{s, most, 0, {}};
-            foresee(p);
-            if (draft && (p.guess.empty() || p.guess[0].right < s->chance(1, .7) - .1)) {
-                p.guess.clear();
-                p.write = most;
-            }
+            // A guess needs a row and, if it is right, a place in the answer.
+            const int deep = std::min(DEEP, s->answer->o.limit - s->answer->numbers.written - 1),
+                      most = !s->answer->o.guess || deep < 1
+                                 ? 0
+                                 : std::max(0, std::min({TREE, wide, room / int(writers.size()) - 1,
+                                                         limits.context - int(s->tokens.size())}));
+            Plan p{s, most, deep, 0, {}};
+            if (most) foresee(p);
+            if (draft && (p.guess.empty() || p.guess[0].right < s->chance(1, .7) - .1))
+                p.write = std::min({most, deep, AHEAD});
             plan.push_back(std::move(p));
         }
         weigh(plan, int(std::min<size_t>(others, ROWS)));
@@ -517,82 +581,122 @@ void Scheduler::pass() {
             left -= n;
         }
         std::vector<zd_lane> lane(feed.size());
-        state.resize(feed.size() * D);
+        std::vector<int32_t> parent(feed.size());
+        arrange();
         for (auto& p : piece) {
-            const bool ends = p.s->fed + size_t(p.given) == p.s->tokens.size();
+            p.tree = p.plan && !p.plan->chain();
             p.s->answer->numbers.passes++;
             for (int i = 0; i < p.count; i++) {
                 const size_t j = size_t(p.first + i);
-                lane[j] = {p.s->session, feed[j], ends && i >= p.given - 1 ? &state[j * D] : nullptr};
+                const int row = i - (p.count - p.rows);
+                lane[j] = {p.s->session, feed[j], row < 0 ? nullptr : &states[size_t(p.at + row) * D]};
+                parent[j] = !i                       ? (p.tree ? -1 : -2)
+                            : p.tree && i >= p.given ? p.first + p.given + p.plan->guess[size_t(i - p.given)].after
+                                                     : int32_t(j) - 1;
             }
         }
         const double start = now();
-        if (zd_run(lane.data(), int(lane.size()))) {
+        if (zd_run_tree(lane.data(), parent.data(), int(lane.size()))) {
             const std::string e = zd_error();
             for (auto& p : piece) finish(*p.s, Answer::FAILED, e.c_str());
             return;
         }
-        learn(int(lane.size()), now() - start);
+        spent = now() - start;
         for (auto& p : piece) p.s->fed += size_t(p.given);
     }
-    // Rows whose next token is wanted: greedy answers need the exact best token, the others the quick scores of the
-    // best ones.
+    // The next tokens. If the table of all tokens comes from the disk, one look at it serves all rows. In memory every row
+    // takes time, so a look is for the rows that are needed, and for those that probably will be.
     int64_t guessed = 0, right = 0, written = 0;
-    for (int greedy = 0; greedy < 2; greedy++) {
-        std::vector<int> row;
-        std::vector<Share*> of;
-        int k = 1;
-        for (auto& p : piece)
-            if (p.s->answer && p.s->fed == p.s->tokens.size() && (p.s->answer->o.temperature <= 0) == (greedy == 1)) {
-                if (!greedy) k = std::max(k, p.s->answer->o.top_k);
-                for (int i = p.given - 1; i < p.count; i++) {
-                    row.push_back(p.first + i);
-                    of.push_back(&p);
-                }
+    double looked = 0;
+    std::vector<int> ask;
+    while (!open.empty()) {
+        ask.clear();
+        int quick = 0, k = 1;
+        for (Share* p : open) {
+            const int last = p->way.back();
+            p->spot.assign(size_t(p->rows), -1);
+            const auto guess = [&](int row) -> const Guess& { return p->plan->guess[size_t(row) - 1]; };
+            const double least = m->feed ? 0 : SOON * (last ? guess(last).all : 1);
+            for (int i = last; i < p->rows; i++) {
+                int from = i;
+                while (from > last) from = guess(from).after + 1;
+                if (from != last || (i > last && guess(i).all < least)) continue;
+                p->spot[size_t(i)] = int(ask.size());
+                ask.push_back(p->at + i);
             }
-        if (row.empty()) continue;
-        std::vector<float> h(row.size() * D), score(row.size() * size_t(k));
-        std::vector<uint32_t> id(score.size());
-        for (size_t i = 0; i < row.size(); i++) std::memcpy(&h[i * D], &state[size_t(row[i]) * D], D * 4);
-        if (zd_select(m, h.data(), int(row.size()), k, greedy, id.data(), score.data())) {
+            if (p->greedy) continue;
+            quick = int(ask.size());
+            k = std::max(k, p->s->answer->o.top_k);
+        }
+        const float* x = states.data();
+        if (ask.size() < states.size() / D) {
+            asked.resize(ask.size() * D);
+            for (size_t i = 0; i < ask.size(); i++) std::copy_n(&states[size_t(ask[i]) * D], D, &asked[i * D]);
+            x = asked.data();
+        }
+        found.resize(ask.size() * size_t(k));
+        scores.resize(found.size());
+        const double start = now();
+        const auto look = [&](int from, int to, int best, int exact) {
+            const size_t at = size_t(from) * size_t(k);
+            return from < to && zd_select(m, x + size_t(from) * D, to - from, best, exact, &found[at], &scores[at]);
+        };
+        if (look(0, quick, k, 0) || look(quick, int(ask.size()), 1, 1)) {
             const std::string e = zd_error();
             for (auto& p : piece)
                 if (p.s->answer) finish(*p.s, Answer::FAILED, e.c_str());
             return;
         }
-        for (size_t i = 0; i < row.size();) {
+        looked += now() - start;
+        size_t left = 0;
+        for (Share* p : open) {
+            Seat& s = *p->s;
+            const int tried = p->count - p->given;
+            // So every kind gets another try after a while.
+            if (p->way.size() == 1)
+                for (double& e : s.ease) e *= .99;
             // Guesses that were right.
-            Share& p = *of[i];
-            Seat& s = *p.s;
-            const size_t first = i;
-            const int length = int(s.fed);
-            int used = 0;
-            for (;; i++) {
-                const int64_t t = choose(&id[i * size_t(k)], &score[i * size_t(k)], s.answer->o, s.tokens.size());
-                const int next = p.given + used;
-                const bool same = next < p.count && feed[size_t(p.first + next)] == t;
+            bool more = true;
+            while (more && p->spot[size_t(p->way.back())] >= 0) {
+                const int last = p->way.back();
+                const int row = p->spot[size_t(last)];
+                const size_t j = size_t(std::min(row, quick)) * size_t(k) + size_t(std::max(0, row - quick));
+                const int64_t t = choose(&found[j], &scores[j], s.answer->o, s.tokens.size());
+                int next = 0;
+                for (int g = last; g < tried; g++) {
+                    const Guess& y = p->plan->guess[size_t(g)];
+                    if (y.after != last - 1) continue;
+                    if (y.token == t) next = g + 1;
+                    double& e = s.ease[y.kind];
+                    e = std::clamp(e + .25 * ((y.token == t) - y.right), -4., 4.);
+                }
                 add(s, t);
                 written++;
-                if (!same || !s.answer) break;
-                used++;
+                more = next && s.answer;
+                if (!more) break;
+                p->way.push_back(next);
                 s.fed++;
             }
-            // So every kind gets another try after a while.
-            const int tried = p.count - p.given;
-            for (double& e : s.ease) e *= .99;
-            for (int j = 0; j < std::min(used + 1, tried); j++) {
-                const Guess& g = p.plan->guess[size_t(j)];
-                double& e = s.ease[g.kind];
-                e = std::clamp(e + .25 * ((j < used) - g.right), -4., 4.);
+            if (more) {
+                open[left++] = p;
+                continue;
             }
+            const int used = int(p->way.size()) - 1;
             guessed += tried;
             right += used;
-            if (tried > used && zd_truncate(s.session, length + used) && s.answer)
-                finish(s, Answer::FAILED, zd_error());
-            s.keep(size_t(length + used));
-            i = first + size_t(p.count - p.given + 1);
+            if (p->tree ? zd_keep(s.session, p->way.data(), used + 1)
+                        : tried > used && zd_truncate(s.session, int(s.fed))) {
+                if (s.answer)
+                    finish(s, Answer::FAILED, zd_error());
+                else
+                    restart(s);
+            }
+            s.keep(s.fed);
         }
+        open.resize(left);
     }
+    if (spent > 0) learn(int(feed.size()), m->feed ? spent + looked : spent);
+    if (written && !m->feed) glance += (glance > 0 ? .2 : 1) * (looked / double(written) - glance);
     std::lock_guard<std::mutex> g(lock);
     sum.passes++;
     sum.written += written;
@@ -650,6 +754,15 @@ void Scheduler::publish(Answer& a, bool all) {
     a.more.notify_all();
 }
 
+// Forgets the conversation of a seat.
+void Scheduler::restart(Seat& s) {
+    zd_session_close(s.session);
+    s.session = zd_session_open(m, limits.context);
+    s.tokens.clear();
+    s.fed = 0;
+    s.keep(0);
+}
+
 void Scheduler::finish(Seat& s, Answer::State state, const char* error) {
     std::shared_ptr<Answer> a = std::move(s.answer);
     s.answer = nullptr;
@@ -658,13 +771,7 @@ void Scheduler::finish(Seat& s, Answer::State state, const char* error) {
     s.used = ++clock;
     a->numbers.total = now() - a->start;
     publish(*a, true);
-    if (state == Answer::FAILED) {
-        zd_session_close(s.session);
-        s.session = zd_session_open(m, limits.context);
-        s.tokens.clear();
-        s.fed = 0;
-        s.keep(0);
-    }
+    if (state == Answer::FAILED) restart(s);
     {
         std::lock_guard<std::mutex> g(lock);
         sum.answers++;

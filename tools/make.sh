@@ -83,7 +83,8 @@ fi
 plain=$source/$size/compact.zdram # without the table of likely next tokens
 make "$plain" zd compress "${steps[0]}" "$plain" --samples "$samples" "${about[@]}" "${steps[@]:1}"
 
-# The table of likely next tokens. Text that the small model wrote is as good for the large one.
+# The table of likely next tokens, from text that the model writes itself. The large model takes that of the small one:
+# this saves time, and the table saves about as many passes in its answers.
 compact=$to/compact-$size.zdram
 written=$source/135m/written.npy
 [[ -e $written ]] || written=$source/$size/written.npy

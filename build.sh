@@ -18,11 +18,11 @@ cxx=${CXX:-c++}
 flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC
     -march=armv8.2-a+dotprod "$@")
 if [[ $(uname) = Darwin ]]; then
-    kind=-dynamiclib ext=dylib
+    kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
     wide=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
     matrix=(-march=armv8.6-a+sme2)       # used only if the CPU has the matrix unit
 else
-    kind=-shared ext=so
+    kind=(-shared -Wl,-soname,libzerodram.so) ext=so
     wide=(-march=armv8.2-a+dotprod)
     matrix=("${wide[@]}") # sme.cpp is empty without these instructions
 fi
@@ -45,5 +45,5 @@ for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 
 "$cxx" "${flags[@]}" "$obj"/*.o -pthread -o "$out/zerodram"
 rm "$obj"/{scheduler,server,main}.o
-"$cxx" "${flags[@]}" "$kind" "$obj"/*.o -pthread -o "$out/libzerodram.$ext"
+"$cxx" "${flags[@]}" "${kind[@]}" "$obj"/*.o -pthread -o "$out/libzerodram.$ext"
 echo "$out/zerodram $out/libzerodram.$ext"

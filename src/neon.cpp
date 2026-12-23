@@ -402,12 +402,13 @@ void turn(const uint8_t* x, int rows, size_t k, uint8_t* xp) {
 }
 
 // SDOT needs signed operands. x-128 is x with its top bit flipped. The caller adds 128*sum(w) back.
-template <bool Signed> void tiles(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc) {
+template <bool Signed, bool Pairs = false>
+void tiles(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc) {
     const size_t groups = k / 4;
     const uint32x4_t flip = vdupq_n_u32(Signed ? 0 : 0x80808080);
     // Two rows at a time, the second one may be empty.
     for (size_t n = 0; n < panels; n++, w += groups * 128)
-        for (int r = 0; r < rows; r += R, acc += R * R)
+        for (int r = 0; r < rows; r += R, acc += Pairs ? R / 2 * R : R * R)
             for (int i = 0; i < std::min(R, rows - r); i += 2) {
                 int32x4_t a[8] = {}, b[8] = {};
                 const uint8_t* x = xp + size_t(r) * k + 4 * i;
@@ -424,6 +425,10 @@ template <bool Signed> void tiles(const uint8_t* xp, int rows, size_t k, const i
                     }
                 }
                 for (int j = 0; j < 8; j++) {
+                    if (Pairs) {
+                        vst1q_s32(acc + i / 2 * R + 4 * j, vmlaq_n_s32(b[j], a[j], 128));
+                        continue;
+                    }
                     vst1q_s32(acc + i * R + 4 * j, a[j]);
                     vst1q_s32(acc + (i + 1) * R + 4 * j, b[j]);
                 }
@@ -445,6 +450,15 @@ __attribute__((no_sanitize("thread"))) void slow(const uint8_t* xp, int rows, si
                 }
                 acc[i * R + c] = s;
             }
+}
+
+void slow_pairs(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc) {
+    int32_t all[R * R];
+    for (size_t n = 0; n < panels; n++, w += k * R, acc += R / 2 * R) {
+        slow<true>(xp, rows, k, w, 1, all);
+        for (int i = 0; i < rows / 2; i++)
+            for (int c = 0; c < R; c++) acc[i * R + c] = 128 * all[2 * i * R + c] + all[(2 * i + 1) * R + c];
+    }
 }
 
 void qk(const float* qp, int rows, const float* keys, size_t panels, float* s, size_t stride) {
@@ -471,8 +485,8 @@ void pv(const float* p, size_t stride, int rows, const float* v, size_t n, float
     for (int i = 0; i < rows; i++) product(p + i * stride, v, n, y + i * HD, sum);
 }
 
-const Isa fast{"neon", 128, turn, tiles<false>, tiles<true>, qk, pv},
-    ref{"scalar", 0, turn, slow<false>, slow<true>, qk, pv};
+const Isa fast{"neon", 128, turn, tiles<false>, tiles<true>, tiles<true, true>, qk, pv},
+    ref{"scalar", 0, turn, slow<false>, slow<true>, slow_pairs, qk, pv};
 
 template <int N> void score(const int8_t* x, size_t k, size_t next, const int8_t* w, int32_t* acc, size_t stride) {
     // 16 columns at a time keep every sum in a register.

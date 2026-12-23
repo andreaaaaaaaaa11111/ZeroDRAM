@@ -123,6 +123,7 @@ private:
         }
 
         double chance(int kind, double expected) const;
+        double expected(int kind, double chance) const; // the other way round
 
         // The draft model forgets all tokens after the first n.
         void keep(size_t n) {
@@ -141,15 +142,24 @@ private:
     struct Guess {
         int64_t token;
         int kind;
-        double right, all; // chance that it is right, and that all up to it are
+        int after;         // the guess that it follows, -1: the last token of the conversation
+        double right, all; // chance that it is right there, and that all on the way to it are, too
     };
 
-    // The guesses for one answer in a pass.
+    // The guesses for one answer in a pass. They form a tree: only one of those with the same `after` can be right.
     struct Plan {
         Seat* s;
         int most;  // so many are allowed
+        int deep;  // so many behind each other
         int write; // so many come from the draft model
         std::vector<Guess> guess;
+
+        // Each follows the one before, so the session can take them as they are.
+        bool chain() const {
+            for (size_t i = 0; i < guess.size(); i++)
+                if (guess[i].after != int(i) - 1) return false;
+            return true;
+        }
     };
 
     void work();
@@ -157,9 +167,10 @@ private:
     void pass();
     void add(Seat&, int64_t token);
     void finish(Seat&, Answer::State, const char* error = "");
+    void restart(Seat&);
     void publish(Answer&, bool all);
     void foresee(Plan&) const;
-    void weigh(std::vector<Plan>&, int others) const;
+    void weigh(std::vector<Plan>&, int others);
     void write_ahead(std::vector<Plan>&);
     double cost(int rows) const;
     void learn(int rows, double seconds);
@@ -172,8 +183,13 @@ private:
     std::vector<std::unique_ptr<Seat>> seat;
     uint64_t clock = 0;
     zd_model* draft;
-    // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model.
-    double pace[16] = {}, step = 0;
+    // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, of a pass of the draft model, and for the choice
+    // of a token. The last one is in `pace` if the table of all tokens comes from the disk.
+    double pace[16] = {}, step = 0, glance = 0;
+    int wide = 7; // look for so many guesses for an answer, more than were worth a try lately
+    // Results of a pass, and the best tokens after its rows. Kept, so the heap stays small.
+    std::vector<float> states, asked, scores;
+    std::vector<uint32_t> found;
     std::mutex lock;
     std::condition_variable wake;
     std::deque<std::shared_ptr<Answer>> queue;

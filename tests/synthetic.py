@@ -71,9 +71,9 @@ def half(x):
 
 
 def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=512, kv=1, calm=False, small=True,
-            text=None, theta=1e5):
+            text=None, theta=1e5, idle=0):
     """Writes a random compact model and returns it. calm: no wide blocks and small layer outputs, so one flipped
-    rounding stays small."""
+    rounding stays small. idle: so many more layers that add nothing. They take time and change no result."""
     rng = np.random.default_rng(seed)
     noise = lambda *s: rng.normal(size=s).astype('f')
     length = lambda q: np.sqrt((q.astype('d')**2).sum(0) + 1)
@@ -86,10 +86,11 @@ def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=5
         x = np.exp(.2 * noise(dim)) if name in ('n1', 'n2', 'ao') else .1 * noise(hidden if name == 'zd' else dim)
         return x.astype('f2').astype('f')
 
-    parts = []
-    for _ in range(layers):
+    def layer():
         m = [matrix(dim, dim + 2 * kv * 64, 2), matrix(dim, dim, 1), matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1)]
-        parts.append(dict(m=m, **{k: vector(k) for k in cv.VECTORS}, cache=rng.integers(2, 9, (kv, 2, 16))))
+        return dict(m=m, **{k: vector(k) for k in cv.VECTORS}, cache=rng.integers(2, 9, (kv, 2, 16)))
+
+    parts = [layer() for _ in range(layers)]
     q = trellis(rng, dim, vocab)
     scale, t = np.exp(.3 * noise(vocab)) / length(q), vocab // 4
     q[:dim // 2, 2 * t:3 * t] = q[:dim // 2, :t]  # see ties()
@@ -98,6 +99,11 @@ def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=5
     scale[3 * t:] = scale[t:2 * t] * 1.002
     m = dict(table=(q, half(scale), rng.permutation(vocab)), norm=np.exp(.2 * noise(dim)),
              input=np.exp(.2 * noise(dim)) * 3, layers=parts, theta=theta)
+    for _ in range(idle):
+        parts.append(layer())
+        for i in 1, 3:
+            q, size, bias = parts[-1]['m'][i]
+            parts[-1]['m'][i] = 0 * q, size, 0 * bias
     cv.write_compact(path, m, positions, small=small, text=text)
     return m
 

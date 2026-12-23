@@ -3,6 +3,29 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 1.1.0
+
+* **Guesses form a tree.** A pass can check alternatives for the next tokens and what follows each of them. The rows of a pass see
+  only their own way, and one way is kept without another pass (`zd_run_tree` and `zd_keep` in C, `Session.tree` and `Session.keep` in
+  Python).
+* The table of likely next tokens knows up to four tokens for a context. The format of the file is the same: tables of 1.0 work, but
+  a new one guesses more often right. If a memory limit leaves room for the table, it stays in memory. With the smallest limit the
+  tree and this table save 8% to 18% of the passes. Answers do not change.
+* **Less memory.** The selection of the token keeps far fewer candidates, and a pass keeps its buffers and copies nothing.
+* **Threads suit processors with fast and slow cores.** A step waits for its blocks instead of its threads, and slow cores leave the
+  last blocks to fast ones. More than four threads now help, also while other programs are busy. The number of threads follows from the
+  computer and the memory limit, unless `--threads` gives one.
+* **The right number of guesses.** The scheduler also counts the time for the choice of a token. In memory it looks a row up only
+  when it needs or expects to need it, and starts with an estimate for passes that it has not measured yet. A draft model writes only
+  where that is faster than the other guesses.
+* **Faster.** Softmax, normalisation and the matrix kernels of compact files need fewer steps, and without a limit a pass takes up to
+  1,024 tokens of a prompt. The last bits of the results of compact files differ from 1.0, their quality is the same. Results of
+  exact files do not change.
+* Together, measured with the eight files in `docs/results.md`: whole answers come 18% to 47% faster than from 1.0.0 without a limit,
+  and 12% to 25% faster with the smallest one, with 3% to 21% less memory at the peak.
+* `bench/` measures disk reads and the energy of the processor cores, and compares speed, memory and quality with llama.cpp.
+* The tests compare the sampling with a second implementation of its rules.
+
 ## 1.0.0
 
 * **Conversations of exact files take less than half the memory.** Their cache keeps the integers behind the keys and values, with the

@@ -25,16 +25,20 @@ def name(x):
 
 
 def program(rows):
-    return (['file', 'limit', 'threads', 'peak, MB', 'afterwards, MB', 'prompt of 1,024 tokens, ms',
+    return (['file', 'limit', 'threads' if 'threads' in rows[0] else 'options', 'peak, MB', 'afterwards, MB', 'prompt of 1,024 tokens, ms',
              'next token after 32, ms', 'after 1,024, ms'],
-            [[name(x), limit(x), x['threads'], mb(x['process_peak']), mb(x['process_bytes']), span(x, 'prompt_ms', 0),
-              span(x, 'token_ms_at_32', 2), span(x, 'token_ms_at_1024', 2)] for x in rows])
+            [[name(x), limit(x), x['threads'] if 'threads' in x else x['options'], mb(x['process_peak']),
+              mb(x['process_bytes']), span(x, 'prompt_ms', 0), span(x, 'token_ms_at_32', 2),
+              span(x, 'token_ms_at_1024', 2)] for x in rows])
 
 
 def answers(rows):
-    return (['', 'limit', 'tokens per pass', 'tokens per second', 'peak, MB'],
+    counted = 'disk_read' in rows[0]
+    return (['', 'limit', 'tokens per pass', 'tokens per second', 'peak, MB'] +
+            ['read per 1,000 tokens, GB', 'processor cores per token, mJ'] * counted,
             [[x['name'], limit(x), f"{x['tokens_per_pass']:.2f}",
-              span(x, 'tokens_per_second', 0 if x['tokens_per_second'] > 100 else 1), mb(x['process_peak'])]
+              span(x, 'tokens_per_second', 0 if x['tokens_per_second'] > 100 else 1), mb(x['process_peak'])] +
+             ([f"{x['disk_read'] / x['tokens'] / 1e6:.1f}", f"{x['energy_mj'] / x['tokens']:.1f}"] if counted else [])
              for x in rows])
 
 
@@ -42,14 +46,14 @@ def engine(rows):
     ways = dict(prompt='prompt of {} tokens', token='next token after {}', sessions='one token for each of {} sessions',
                 selection='choice of the best token for {} states')
     return (['file', 'limit', 'threads', '', 'ms'],
-            [[name(x), limit(x), x['threads'], ways[x['what']].format(x['n']),
+            [[name(x), limit(x), x['threads'] or 'automatic', ways[x['what']].format(x['n']),
               f"{x['ms']:.2f} ({x['range'][0]:.2f} to {x['range'][1]:.2f})"] for x in rows])
 
 
 def quality(rows):
     return (['text', 'file', 'MB', 'divergence from the original', 'loss above the original', 'same best token'],
             [[x['set'], name(x), f"{x['mb']:.1f}", f"{x['kl']:.4f} ± {x['kl_se']:.4f}",
-              f"{x['dnll']:+.4f} ± {x['dnll_se']:.4f}", f"{x['top1']:.1%}"] for x in rows])
+              f"{x['dnll'] or 0:+.4f} ± {x['dnll_se']:.4f}", f"{x['top1']:.1%}"] for x in rows])
 
 
 def main(*paths):

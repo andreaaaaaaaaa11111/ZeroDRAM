@@ -91,6 +91,8 @@ struct Isa {
     void (*tiles)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
     // The same for signed codes.
     void (*scores)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
+    // Every two of up to 32 rows are the digits of one: 128*first+second, into acc [panels][16][32].
+    void (*pairs)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
     // q: [64][32 rows]. keys: [64][16 positions] panels, an even count. s: [32][stride].
     void (*qk)(const float* q, int rows, const float* keys, size_t panels, float* s, size_t stride);
     // p: [16][stride]. v: [n][64], n up to CHUNK. y: [16][64]. tmp: 16*(n+16) floats. Long sums come in pieces, see

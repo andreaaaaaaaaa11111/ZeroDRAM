@@ -3,47 +3,124 @@
 Measured on December 23, 2026 on one computer: a MacBook Air (Mac16,12) with an Apple M4 (4 performance and 6 efficiency cores),
 16 GB and no fan, macOS 27.3, on AC power and with nothing else running. The weight files are those of `tools/make.sh`. The raw
 results with the ranges of all runs are in [results/raw](../results/raw), and `bench/tables.py` turns them into these tables.
-Numbers are medians.
-
-## Memory and speed
-
-Every run is a new process of the program (`bench/program.py`, five rounds, all configurations in turns, four threads): it opens the
-file, reads a prompt of 1,024 tokens and then writes single tokens. *Peak* is the largest memory of the process as macOS counts it,
-including the code, the tokenizer and all buffers. *Afterwards* is what it still holds at the end, with the conversation.
-
-| file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| compact-135m (v1.0.0) | smallest | 4 | 9.1 | 5.5 | 299 (298 to 319) | 30.43 (30.31 to 31.98) | 34.34 (34.24 to 34.53) |
-| compact-135m-fast (v1.0.0) | none | 4 | 18.5 | 11.1 | 135 (134 to 136) | 1.68 (1.67 to 1.71) | 2.06 (2.06 to 2.08) |
-| exact-135m (v1.0.0) | smallest | 4 | 11.5 | 7.3 | 425 (419 to 426) | 41.90 (41.37 to 42.62) | 51.36 (50.79 to 59.15) |
-| exact-135m-fast (v1.0.0) | none | 4 | 33.1 | 26.2 | 125 (124 to 125) | 1.82 (1.81 to 1.82) | 2.72 (2.71 to 2.73) |
-| compact-360m (v1.0.0) | smallest | 4 | 11.6 | 6.5 | 772 (758 to 802) | 83.31 (83.15 to 84.44) | 92.52 (91.90 to 95.30) |
-| compact-360m-fast (v1.0.0) | none | 4 | 29.5 | 18.1 | 351 (347 to 366) | 4.42 (4.41 to 4.46) | 5.09 (5.07 to 5.11) |
-| exact-360m (v1.0.0) | smallest | 4 | 14.7 | 9.3 | 979 (974 to 1027) | 103.59 (102.39 to 104.51) | 119.84 (119.18 to 121.33) |
-| exact-360m-fast (v1.0.0) | none | 4 | 54.1 | 44.3 | 325 (323 to 329) | 4.24 (4.23 to 4.27) | 5.89 (5.85 to 5.94) |
-
-* "Smallest" is `--memory 1`: the program takes as much as it needs and not more. The weights then come from the disk in every pass,
-  at 2.3 GB per second. The files were not in the cache of the system, which the measurement checks before every run.
-* Without a limit the file is mapped. Its pages belong to the cache of the system and are not in these numbers: add the size of the file
-  to see what the computer has in memory. The system takes them back when another program needs memory.
+Numbers are medians, with the lowest and the highest value in parentheses.
 
 ## Whole answers
 
 Eight questions, answers of up to 150 tokens with the usual sampling (temperature 0.2), a new process for each answer
-(`bench/answers.py`). Here the program can guess tokens ahead. All variants of a model wrote the same texts.
+(`bench/answers.py`). All variants of a table wrote the same texts. *Peak* is the largest memory of the process as macOS counts it,
+including the code, the tokenizer and all buffers, for the worst of the eight answers.
 
 |  | limit | tokens per pass | tokens per second | peak, MB | read per 1,000 tokens, GB | processor cores per token, mJ |
 | --- | --- | --- | --- | --- | --- | --- |
-| compact-135m | smallest | 1.48 | 43.3 (40.0 to 70.5) | 8.3 | 47.2 | 101.7 |
-| compact-135m-fast | none | 1.33 | 546 (528 to 663) | 6.6 | 0.1 | 36.0 |
-| exact-135m | smallest | 1.49 | 32.9 (25.4 to 48.3) | 9.5 | 65.7 | 101.9 |
-| exact-135m-fast | none | 1.42 | 595 (509 to 726) | 10.3 | 0.0 | 31.6 |
-| compact-360m | smallest | 1.60 | 18.5 (13.0 to 41.0) | 9.4 | 124.7 | 241.0 |
-| compact-360m-fast | none | 1.50 | 239 (190 to 432) | 9.7 | 0.2 | 76.7 |
-| exact-360m | smallest | 1.47 | 12.6 (10.1 to 18.1) | 11.1 | 164.6 | 244.2 |
-| exact-360m-fast | none | 1.40 | 256 (236 to 323) | 14.5 | 0.3 | 74.3 |
+| compact-135m | smallest | 1.81 | 54.0 (23.9 to 71.0) | 6.6 | 38.6 | 95.1 |
+| compact-135m without the table | smallest | 1.18 | 34.6 (30.1 to 48.9) | 6.5 | 58.7 | 108.3 |
+| compact-135m | 20 MB | 1.83 | 59.9 (52.3 to 90.4) | 12.8 | 35.7 | 92.9 |
+| compact-135m | 30 MB | 1.82 | 77.3 (55.7 to 99.4) | 22.7 | 30.5 | 91.3 |
+| compact-135m | 50 MB | 1.83 | 115 (92 to 158) | 42.7 | 19.4 | 87.9 |
+| compact-135m-fast | none | 1.39 | 770 (701 to 827) | 6.9 | 0.0 | 27.7 |
+| exact-135m | smallest | 1.66 | 38.0 (27.6 to 43.2) | 9.0 | 59.0 | 101.5 |
+| exact-135m-fast | none | 1.39 | 703 (606 to 845) | 10.6 | 0.0 | 26.7 |
+| compact-360m | smallest | 1.87 | 21.6 (13.8 to 40.7) | 7.9 | 106.9 | 228.8 |
+| compact-360m without the table | smallest | 1.28 | 12.2 (9.9 to 37.8) | 7.9 | 155.6 | 253.6 |
+| compact-360m with the draft model compact-135m | smallest | 2.16 | 18.2 (12.7 to 36.9) | 12.9 | 115.4 | 236.0 |
+| compact-360m-fast | none | 1.50 | 351 (288 to 684) | 9.7 | 0.0 | 60.8 |
+| exact-360m | smallest | 1.60 | 14.1 (12.0 to 23.0) | 10.8 | 150.9 | 248.1 |
+| exact-360m-fast | none | 1.38 | 338 (294 to 399) | 14.4 | 0.0 | 58.5 |
 
-* `-fast` files are for use without a limit, the others for use with one.
+* "Smallest" is `--memory 1`: the program takes as much as it needs and not more. The weights then come from the disk in every pass, at
+  2.3 GB per second. The files were not in the cache of the system, which the measurement checks before every run.
+* The disk decides the speed with a limit, and it varies: it read copies of the same files at 3.3 GB per second when they had just
+  been written. A pass then takes about a quarter less time.
+* Without a limit the file is mapped. Its pages belong to the cache of the system and are not in these numbers: add the size of the file
+  to see what the computer has in memory. The system takes them back when another program needs memory.
+* The energy is what macOS counts for the processor cores of the process. The disk, the memory chips and other units are not in it.
+* The draft model saves passes of the large model, but it is not faster here: both share the limit, and the draft model reads its own
+  weights for every token that it writes. It is meant for models that are much larger than their draft.
+
+## One prompt, one token
+
+Every run is a new process (`bench/program.py`, five rounds, all configurations in turns, the number of threads that the program
+chooses): it opens the file, reads a prompt of 1,024 tokens and then writes single tokens, without guessing. *Afterwards* is the
+memory that it still holds at the end, with the conversation.
+
+| file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| compact-135m (v1.1.0) | smallest | 4 | 9.1 | 5.5 | 289 (285 to 309) | 30.21 (30.09 to 31.22) | 34.30 (33.90 to 86.76) |
+| compact-135m-fast (v1.1.0) | none | 8 | 26.9 | 11.8 | 101 (101 to 102) | 1.38 (1.34 to 1.40) | 1.78 (1.73 to 1.90) |
+| exact-135m (v1.1.0) | smallest | 4 | 11.5 | 7.5 | 443 (428 to 460) | 41.17 (40.90 to 41.80) | 50.55 (50.23 to 57.24) |
+| exact-135m-fast (v1.1.0) | none | 8 | 42.3 | 27.0 | 100 (98 to 101) | 1.57 (1.54 to 1.58) | 2.27 (2.23 to 2.49) |
+| compact-360m (v1.1.0) | smallest | 4 | 11.6 | 6.4 | 768 (745 to 800) | 83.65 (83.09 to 90.11) | 93.08 (92.26 to 98.90) |
+| compact-360m-fast (v1.1.0) | none | 8 | 42.6 | 18.7 | 234 (232 to 234) | 3.26 (3.24 to 3.35) | 3.84 (3.80 to 3.94) |
+| exact-360m (v1.1.0) | smallest | 4 | 14.6 | 9.3 | 1002 (973 to 1088) | 103.87 (102.40 to 189.23) | 118.47 (117.57 to 125.86) |
+| exact-360m-fast (v1.1.0) | none | 8 | 67.0 | 44.9 | 226 (225 to 233) | 3.38 (3.33 to 3.47) | 4.71 (4.68 to 4.81) |
+
+Fewer threads need less memory, and more memory for weights gives more speed. With the small compact 135M file:
+
+| file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| compact-135m (v1.1.0) | smallest | 1 | 6.8 | 5.0 | 600 (597 to 600) | 32.15 (32.01 to 32.92) | 35.90 (35.28 to 38.96) |
+| compact-135m (v1.1.0) | smallest | 2 | 7.6 | 5.2 | 357 (352 to 361) | 30.30 (30.27 to 84.70) | 34.36 (34.10 to 34.41) |
+| compact-135m (v1.1.0) | 20 MB | 4 | 16.9 | 11.7 | 193 (189 to 199) | 27.58 (27.46 to 27.75) | 30.76 (30.25 to 30.95) |
+| compact-135m (v1.1.0) | 30 MB | 4 | 26.9 | 21.7 | 185 (184 to 187) | 23.37 (23.24 to 23.43) | 26.39 (26.16 to 28.14) |
+| compact-135m (v1.1.0) | 50 MB | 4 | 46.9 | 41.7 | 173 (172 to 175) | 15.73 (15.65 to 16.33) | 18.87 (18.62 to 20.07) |
+
+And without a limit, by the number of threads:
+
+| file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| compact-135m-fast (v1.1.0) | none | 1 | 21.1 | 10.8 | 340 (338 to 341) | 4.86 (4.78 to 4.86) | 5.63 (5.51 to 5.65) |
+| compact-135m-fast (v1.1.0) | none | 2 | 22.1 | 11.0 | 177 (177 to 180) | 2.74 (2.73 to 2.75) | 3.29 (3.28 to 3.29) |
+| compact-135m-fast (v1.1.0) | none | 4 | 23.7 | 11.3 | 132 (122 to 142) | 2.09 (2.07 to 2.13) | 2.61 (2.25 to 2.66) |
+| compact-135m-fast (v1.1.0) | none | 6 | 25.3 | 11.5 | 107 (106 to 110) | 1.47 (1.45 to 1.49) | 1.88 (1.83 to 1.98) |
+| compact-135m-fast (v1.1.0) | none | 8 | 26.9 | 11.8 | 99 (99 to 100) | 1.34 (1.31 to 1.35) | 1.70 (1.69 to 1.77) |
+| compact-135m-fast (v1.1.0) | none | 10 | 28.4 | 12.0 | 99 (98 to 99) | 1.17 (1.16 to 1.17) | 1.53 (1.53 to 1.54) |
+
+Without a limit the program takes eight threads on this computer and leaves two cores to other programs. With a limit it takes four,
+because then the disk decides. The single tokens of these tables follow directly after the prompt. For about 0.2 s macOS then still
+spreads the threads that have used the matrix unit over fast and slow cores, which makes a few threads slower than they are later.
+
+## Several conversations
+
+One pass over the weights with one token for each conversation (`bench/engine.py`), 128 tokens in each:
+
+| file | limit | threads |  | ms |
+| --- | --- | --- | --- | --- |
+| compact-135m-fast | none | automatic | one token for each of 2 sessions | 1.55 (1.46 to 1.99) |
+| compact-135m-fast | none | automatic | one token for each of 4 sessions | 2.04 (1.90 to 2.33) |
+| compact-135m-fast | none | automatic | one token for each of 8 sessions | 3.00 (2.83 to 3.29) |
+| compact-135m-fast | none | automatic | one token for each of 16 sessions | 4.84 (4.64 to 5.22) |
+| compact-135m-fast | none | automatic | one token for each of 32 sessions | 7.00 (6.68 to 7.71) |
+| exact-135m-fast | none | automatic | one token for each of 2 sessions | 2.15 (1.92 to 2.33) |
+| exact-135m-fast | none | automatic | one token for each of 4 sessions | 2.15 (2.04 to 2.40) |
+| exact-135m-fast | none | automatic | one token for each of 8 sessions | 3.35 (3.24 to 3.67) |
+| exact-135m-fast | none | automatic | one token for each of 16 sessions | 5.30 (5.04 to 5.62) |
+| exact-135m-fast | none | automatic | one token for each of 32 sessions | 9.44 (9.13 to 9.81) |
+
+## Compared with llama.cpp
+
+The same tokens in `llama-server` of llama.cpp (`bench/llama.py`), build 10434 from Ollama 0.32.14: a prompt of 1,024 tokens and
+single tokens after it, with a new process for every run. The models are the public Q8_0 file and files that llama.cpp made from
+it.
+
+| file | limit | options | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q8_0 | none | -ngl 0 -t 4 -c 2048 -np 1 | 284.4 | 248.9 | 1334 (1307 to 1337) | 2.48 (2.46 to 2.48) | 4.09 (4.05 to 4.23) |
+| Q4_K_M | none | -ngl 0 -t 4 -c 2048 -np 1 | 197.4 | 161.5 | 1229 (1208 to 1283) | 2.25 (2.24 to 2.27) | 3.81 (3.81 to 3.83) |
+| Q4_0 | none | -ngl 0 -t 4 -c 2048 -np 1 | 231.2 | 195.7 | 1113 (1110 to 1127) | 1.76 (1.75 to 1.77) | 3.31 (3.29 to 3.34) |
+| Q4_0 small buffers | none | -ngl 0 -t 4 -c 2048 -np 1 --cache-ram 0 -ub 64 -b 64 -ctk q8_0 -ctv q8_0 --no-warmup | 194.2 | 158.4 | 964 (962 to 970) | 1.80 (1.79 to 1.86) | 3.75 (3.74 to 3.77) |
+| Q8_0 GPU | none | -ngl 99 -c 2048 -np 1 | 135.3 | 135.3 | 151 (149 to 164) | 4.86 (4.68 to 6.21) | 3.64 (3.61 to 3.65) |
+| Q8_0 8 threads | none | -ngl 0 -t 8 -c 2048 -np 1 | 284.6 | 265.6 | 981 (981 to 981) | 2.38 (2.32 to 2.40) | 4.71 (4.56 to 4.71) |
+| Q4_0 8 threads | none | -ngl 0 -t 8 -c 2048 -np 1 | 232.0 | 212.9 | 871 (868 to 880) | 1.89 (1.75 to 1.94) | 4.23 (4.21 to 4.40) |
+| Q4_K_M 8 threads | none | -ngl 0 -t 8 -c 2048 -np 1 | 197.5 | 178.1 | 1268 (1252 to 1274) | 2.31 (2.29 to 2.36) | 4.50 (4.46 to 4.53) |
+
+* The pages of the mapped weight file are not in these numbers, the same as for ZeroDRAM without a limit. On the processor llama.cpp
+  also makes its own copy of the weights in another order, which is.
+* Eight threads instead of four make llama.cpp faster for the prompt with two of the three files, and slower for single tokens in a
+  long conversation with all of them. ZeroDRAM takes eight, and its times with four are in the table above.
+* Prompts depend on the build. An older one (b5046) that uses Apple's Accelerate library for them, measured with its own `llama-bench`
+  and four threads: 469 ms for the prompt and 2.5 ms for a token with Q8_0 and 508 ms for the prompt and 1.9 ms for a token with Q4_0.
+* llama.cpp runs far more models on far more computers. This says how the two do with one small model on one computer.
 
 ## Quality of the compact files
 
@@ -53,24 +130,52 @@ the same token. ± is the standard error over the texts.
 
 | text | file | MB | divergence from the original | loss above the original | same best token |
 | --- | --- | --- | --- | --- | --- |
-| books | exact-135m | 94.5 | 0.0663 ± 0.0008 | +0.0575 ± 0.0019 | 83.1% |
+| books | exact-135m | 94.6 | 0.0663 ± 0.0008 | +0.0575 ± 0.0019 | 83.1% |
 | books | compact-135m | 66.8 | 0.0485 ± 0.0012 | +0.0408 ± 0.0023 | 87.2% |
+| books | llama.cpp Q8_0 | 144.8 | 0.0000 ± 0.0000 | +0.0000 ± 0.0000 | 99.9% |
+| books | llama.cpp Q6_K | 138.4 | 0.0039 ± 0.0001 | +0.0038 ± 0.0006 | 95.9% |
+| books | llama.cpp Q5_K_M | 112.1 | 0.0312 ± 0.0004 | +0.0283 ± 0.0012 | 88.6% |
+| books | llama.cpp Q4_K_M | 105.5 | 0.0541 ± 0.0009 | +0.0406 ± 0.0018 | 85.6% |
+| books | llama.cpp IQ4_XS | 91.3 | 0.1527 ± 0.0019 | +0.1269 ± 0.0029 | 76.4% |
+| books | llama.cpp Q4_0 | 91.7 | 0.2293 ± 0.0029 | +0.2033 ± 0.0046 | 72.3% |
+| books | llama.cpp Q3_K_M | 93.5 | 0.1439 ± 0.0015 | +0.1245 ± 0.0027 | 77.0% |
+| books | llama.cpp Q2_K | 88.2 | 0.2828 ± 0.0046 | +0.2473 ± 0.0054 | 68.4% |
 | books | exact-360m | 230.7 | 0.0191 ± 0.0003 | +0.0152 ± 0.0011 | 93.8% |
-| books | compact-360m | 190.9 | 0.0302 ± 0.0009 | +0.0285 ± 0.0016 | 90.1% |
-| languages | exact-135m | 94.5 | 0.1033 ± 0.0028 | +0.0847 ± 0.0042 | 79.8% |
-| languages | compact-135m | 66.8 | 0.0929 ± 0.0052 | +0.0697 ± 0.0051 | 82.5% |
+| books | compact-360m | 190.9 | 0.0301 ± 0.0009 | +0.0287 ± 0.0016 | 90.1% |
+| languages | exact-135m | 94.6 | 0.1033 ± 0.0028 | +0.0847 ± 0.0042 | 79.8% |
+| languages | compact-135m | 66.8 | 0.0930 ± 0.0052 | +0.0686 ± 0.0049 | 82.5% |
+| languages | llama.cpp Q8_0 | 144.8 | 0.0000 ± 0.0000 | +0.0000 ± 0.0000 | 99.9% |
+| languages | llama.cpp Q6_K | 138.4 | 0.0079 ± 0.0003 | +0.0064 ± 0.0010 | 93.9% |
+| languages | llama.cpp Q5_K_M | 112.1 | 0.0497 ± 0.0016 | +0.0419 ± 0.0030 | 86.1% |
+| languages | llama.cpp Q4_K_M | 105.5 | 0.0746 ± 0.0021 | +0.0547 ± 0.0036 | 82.8% |
+| languages | llama.cpp IQ4_XS | 91.3 | 0.2407 ± 0.0080 | +0.1972 ± 0.0081 | 71.1% |
+| languages | llama.cpp Q4_0 | 91.7 | 0.3559 ± 0.0096 | +0.3107 ± 0.0088 | 65.1% |
+| languages | llama.cpp Q3_K_M | 93.5 | 0.2307 ± 0.0075 | +0.1993 ± 0.0068 | 71.0% |
+| languages | llama.cpp Q2_K | 88.2 | 0.4626 ± 0.0145 | +0.3723 ± 0.0126 | 60.5% |
 | languages | exact-360m | 230.7 | 0.0269 ± 0.0009 | +0.0179 ± 0.0017 | 91.9% |
-| languages | compact-360m | 190.9 | 0.0609 ± 0.0036 | +0.0460 ± 0.0029 | 86.3% |
-| chats | exact-135m | 94.5 | 0.0555 ± 0.0018 | +0.0662 ± 0.0025 | 88.6% |
-| chats | compact-135m | 66.8 | 0.0527 ± 0.0019 | +0.0577 ± 0.0025 | 89.8% |
+| languages | compact-360m | 190.9 | 0.0610 ± 0.0035 | +0.0459 ± 0.0030 | 86.2% |
+| chats | exact-135m | 94.6 | 0.0555 ± 0.0018 | +0.0662 ± 0.0025 | 88.6% |
+| chats | compact-135m | 66.8 | 0.0525 ± 0.0019 | +0.0568 ± 0.0026 | 89.5% |
+| chats | llama.cpp Q8_0 | 144.8 | 0.0000 ± 0.0000 | +0.0000 ± 0.0000 | 100.0% |
+| chats | llama.cpp Q6_K | 138.4 | 0.0039 ± 0.0001 | +0.0044 ± 0.0006 | 96.9% |
+| chats | llama.cpp Q5_K_M | 112.1 | 0.0308 ± 0.0008 | +0.0309 ± 0.0017 | 91.6% |
+| chats | llama.cpp Q4_K_M | 105.5 | 0.0508 ± 0.0014 | +0.0630 ± 0.0028 | 89.3% |
+| chats | llama.cpp IQ4_XS | 91.3 | 0.1486 ± 0.0040 | +0.1530 ± 0.0053 | 82.5% |
+| chats | llama.cpp Q4_0 | 91.7 | 0.2093 ± 0.0065 | +0.2249 ± 0.0072 | 79.3% |
+| chats | llama.cpp Q3_K_M | 93.5 | 0.1354 ± 0.0034 | +0.1394 ± 0.0054 | 83.0% |
+| chats | llama.cpp Q2_K | 88.2 | 0.2664 ± 0.0079 | +0.3105 ± 0.0102 | 76.7% |
 | chats | exact-360m | 230.7 | 0.0083 ± 0.0004 | +0.0084 ± 0.0008 | 95.8% |
-| chats | compact-360m | 190.9 | 0.0303 ± 0.0012 | +0.0354 ± 0.0019 | 92.2% |
+| chats | compact-360m | 190.9 | 0.0304 ± 0.0012 | +0.0361 ± 0.0020 | 92.4% |
 
 The texts were not used for the calibration: 48 parts of four books (Austen, Melville, Carroll, Chesterton), the Universal Declaration of
 Human Rights in 13 languages, and 64 chats that the original model wrote.
 
 * The reference for 135M is its public 8-bit GGUF file with floating point activations. It is the closest to the original that we had
-  here. The reference for 360M is the INT8 export with floating point activations, so the numbers for 360M say what our compressor adds
+  here. llama.cpp gives the same predictions for this file: its row Q8_0 is a check of the whole measurement.
+* The other GGUF types were made by llama.cpp from that file, with its usual settings and without an importance matrix, and
+  evaluated by llama.cpp itself (`bench/gguf.py`). Its K types need rows of 256 numbers, which this small model does not have, so
+  llama.cpp takes a larger type for most of its matrices. For larger models its files are smaller in proportion.
+* The reference for 360M is the INT8 export with floating point activations, so the numbers for 360M say what our compressor adds
   to the errors of that export.
 * The compact 135M file is closer to the original than the INT8 export on all three kinds of text and by all three measures. The
   differences in divergence are 0.018 ± 0.001 on books, 0.010 ± 0.004 on languages and 0.003 ± 0.001 on chats.
@@ -78,15 +183,41 @@ Human Rights in 13 languages, and 64 chats that the original model wrote.
   happen to round in its 24 tokens would move the average of all chats, by up to 0.006 for the loss.
 * This says nothing about whether the answers are true. A model of this size is often wrong, in every format.
 
+## Compared with earlier versions
+
+The same Python process with either library: memory beyond the interpreter, a prompt of 1,024 tokens, and the median time for a
+token with its selection. Version 0.9.7 mapped nothing and had no limit. Exact files choose the same tokens in both.
+
+| version | file | size, MB | threads | peak, MB | afterwards, MB | prompt, ms | token, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.9.7 | INT8 135M | 138.3 | 4 | 66.1 | 66.1 | 134 (127 to 141) | 3.70 (3.64 to 3.73) |
+| 1.1.0 | exact-135m-fast | 111.7 | 4 | 35.5 | 23.7 | 134 (125 to 139) | 2.93 (2.77 to 3.00) |
+| 1.1.0 | exact-135m-fast | 111.7 | automatic | 39.3 | 24.2 | 107 (106 to 109) | 2.25 (2.24 to 2.35) |
+| 1.1.0 | compact-135m-fast | 83.1 | automatic | 25.1 | 10.0 | 104 (104 to 104) | 1.76 (1.75 to 1.77) |
+| 0.9.7 | INT8 360M | 366.2 | 4 | 114.2 | 114.2 | 314 (314 to 317) | 7.69 (7.59 to 7.76) |
+| 1.1.0 | exact-360m-fast | 275.1 | 4 | 58.6 | 40.5 | 327 (322 to 330) | 5.82 (5.79 to 5.86) |
+| 1.1.0 | exact-360m-fast | 275.1 | automatic | 62.9 | 41.2 | 242 (241 to 244) | 4.68 (4.67 to 4.70) |
+| 1.1.0 | compact-360m-fast | 234.9 | automatic | 40.8 | 16.9 | 240 (239 to 244) | 3.92 (3.89 to 4.01) |
+
+## A model with 1.7 billion parameters
+
+`bench/shape.py` makes a file with the shape of SmolLM2-1.7B out of weights that mean nothing (861 MB). It shows how memory and
+time grow, not whether the model would work.
+
+| file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| shape-1.7b (v1.1.0) | smallest | 4 | 24.1 | 13.2 | 3296 (3290 to 3337) | 381.99 (380.15 to 387.76) | 407.16 (405.98 to 411.31) |
+| shape-1.7b (v1.1.0) | 500 MB | 4 | 491.3 | 473.3 | 1392 (1391 to 1406) | 201.49 (200.33 to 202.33) | 222.03 (220.73 to 223.83) |
+
 ## Exactness
 
 What was checked for this version, beyond the tests of the repository:
 
 * Exact files against version 0.9.7, which computes bit for bit like ONNX Runtime: 3,840 comparisons with the 135M and 360M files, both
-  storages, all three sets of kernels and 1 to 6 threads. Prompts of 1 to 1,100 tokens with one scale for the whole prompt and with one
+  storages, all three sets of kernels and 1 to 10 threads. Prompts of 1 to 1,100 tokens with one scale for the whole prompt and with one
   per token, single tokens, the conversations, the best tokens and all 49,152 scores. No bit was different.
-* Ten combinations of kernels, threads, limits and storages for each of the 135M files and the exact 360M file: the same bits every
-  time, and the same as with version 0.9.9.
+* Ten or eleven combinations of kernels, threads, limits and storages for each of the 135M files and the exact 360M file: the same
+  bits every time. The bits of the exact files are also those of version 0.9.9.
 * All tests of the repository, also with the compiler's checks for wrong memory accesses, undefined behaviour and races between
   threads.
 * All tests of the repository with a build that uses only the portable code paths, the ones for Linux, on macOS.
@@ -95,7 +226,5 @@ What was checked for this version, beyond the tests of the repository:
 
 * Other computers. Linux on arm64 is supported by the code and its tests are part of the workflow in `.github`, but we could not run
   it. We only compiled and tested the portable code paths on macOS.
-* Other programs. Nothing here was compared with llama.cpp, MLX or ONNX Runtime running on the same computer in the same way.
 * The traffic of the memory and the energy of the disk. macOS gives no counters for them to normal programs.
-* The compact 360M file from the original weights, and a real 1.7B model. The file of the shape of a 1.7B model was measured with
-  version 0.9.9 only (`results/raw`).
+* The compact 360M file from the original weights, and a real 1.7B model.

@@ -26,6 +26,14 @@ def tokens(seed, n):
     return np.random.default_rng(seed).integers(0, VOCAB, n)
 
 
+def opened(path, flags, threads, memory):
+    """A model with one of the WAYS."""
+    if 0 < memory < 1:
+        with zd.Model(path, threads, flags, 1) as m:
+            memory = m.stats()['least'] + memory * os.path.getsize(path)
+    return zd.Model(path, threads, flags, memory)
+
+
 def same(*arrays):
     return len({np.asarray(a).tobytes() for a in arrays}) == 1
 
@@ -225,6 +233,48 @@ class Engine(unittest.TestCase):
             m.session(100000)
         self.assertEqual(len(s), 7)
         self.assertTrue(same(s.kv(), before))
+
+    def test_branches(self):
+        """Every token of a tree gets the state that it has alone, any way can be kept, and nothing else changes."""
+        rng = np.random.default_rng(12)
+        for kind in ('compact', 'exact'):
+            path = self.model(kind, seed=12, kv=1 + 2 * (kind == 'exact'))
+            with zd.Model(path, 2) as m:
+                for i, (flags, threads, memory) in enumerate(WAYS):
+                    with self.subTest(kind=kind, way=i), opened(path, flags, threads, memory) as other:
+                        for old, n in ((0, 9), (5, 2), (31, 1 + i), (32, 33), (60, 90 - i), (63, 249), (100 + i, 20)):
+                            self.tree(rng, m, other, old, n)
+
+    def tree(self, rng, m, other, old, n):
+        ids, history = rng.integers(0, VOCAB, n), rng.integers(0, VOCAB, old)
+        back = rng.integers(1, 1 + rng.choice([1, 3, 300]), n)
+        parents = np.maximum(np.arange(n) - back, 0) - (np.arange(n) == 0)
+        a, b, company = m.session(400), other.session(400), other.session(400)
+        if old:
+            a.append(history)
+            b.append(history)
+        nodes, want = [], []
+        for t, p in zip(ids, parents):  # the tree as a family of sessions
+            s = (nodes[p] if nodes else a).fork()
+            want.append(s.append([t]))
+            nodes.append(s)
+        text = rng.integers(0, VOCAB, 7)
+        got, x = zd.run([(b, ids, parents), (company, text)])
+        self.assertTrue(same(got, np.stack(want)))
+        self.assertTrue(same(x[-1], other.session(9).append(text)))
+        self.assertEqual((len(b), len(company)), (old, 7))
+        if old:
+            self.assertTrue(same(a.kv(), b.kv()))
+        way = [int(rng.integers(n))]
+        while way[0]:
+            way.insert(0, int(parents[way[0]]))
+        b.keep(way)
+        kept = nodes[way[-1]]
+        self.assertEqual(len(b), len(kept))
+        self.assertTrue(same(b.kv(), kept.kv()))
+        self.assertTrue(same(b.append(text), kept.append(text)))
+        with self.assertRaises(zd.Error):  # they are forgotten
+            b.keep(way)
 
     def test_random_histories(self):
         """The same random operations with the cache in memory and in a file."""

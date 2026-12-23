@@ -28,7 +28,7 @@ pass took a quarter longer with pieces of 256 KB, and the disk was not faster wi
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
 pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
-128 to 512 tokens per pass, depending on the limit.
+128 to 1024 tokens per pass, depending on the limit.
 
 ## 3. Conversations: small and outside memory
 
@@ -75,20 +75,34 @@ the speed, never the text. There are three sources:
 * *The text itself.* If the last tokens already occurred in the conversation, the tokens that followed them there are tried again. This
   costs nothing and helps where text repeats, such as quotes, code or tables.
 * *A table in the weight file*, made once from about a million tokens that the model wrote itself (`python -m zerodram guesses`). It
-  knows what usually follows one, two or three tokens in the language of this model. It is not loaded: a question reads 4 KB from
-  the file, so it costs no memory.
+  knows up to four tokens that often follow one, two or three tokens in the language of this model. With the smallest limit it is
+  not loaded: a question reads 4 or 8 KB from the file, so it costs no memory. If the limit leaves room for it, it stays in memory,
+  because there it saves more time than the same amount of weights.
 * *A draft model* (`--draft`), a smaller model with the same tokens, which writes ahead. With sampling, two models usually disagree
   even if their probabilities are almost equal, because each one rolls its own dice. Here the random number of a token depends only
   on the seed and on its position, so the draft model chooses with the same number as the large one and agrees more often.
 
 Every guess has a chance to be right: from the length of the repeated text, from the table, or from the draft model, corrected by
 how often the guesses of that source were right lately in this conversation. The scheduler also measures how long passes with 1, 2, 4,
-8, .. tokens take on this machine at this moment. From both it takes the number of guesses that gives the most tokens per second. A
-pass whose weights come from the disk takes almost the same time with 1 and with 12 tokens, so there the guesses are long. With
-weights in the cache of the system they are shorter, or none.
+8, .. tokens and the choice of a token take on this machine at this moment. From all this it takes the number of guesses that gives
+the most tokens per second. A pass whose weights come from the disk takes almost the same time with 1 and with 8 tokens, so there
+are more guesses. With weights in the cache of the system there are one or two, or none. The next token is then only looked up
+for the rows that are needed, or probably will be, because it takes more than a quarter of the time of a pass.
+
+**Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a
+tree: after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most
+likely ones of the whole tree. The chance of a guess is the product of the chances on the way to it, and the table is only asked
+where its answer can still matter. One pass computes the whole tree (`zd_run_tree`). Every row sees the conversation and the
+guesses on its own way, with the numbers of a pass that has only this way: in compact files the integer softmax and the weights of
+the values skip the other rows, in exact files the additions happen in the order of the text. The new keys and values wait outside
+of the cache. When the tokens are chosen, `zd_keep` appends those of the way that was right, without another pass. With the same
+number of rows this gives about a tenth more tokens per pass than one line. SpecInfer and Sequoia check trees of guesses from a
+draft model in a similar way. Here no second model is needed, and the results are those of one pass per token, bit for bit.
 
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
-because it reads its weights once per guessed token and the large model only once per pass.
+because it reads its weights once per guessed token and the large model only once per pass. The draft model writes only where this
+promises more tokens per second than the other guesses. For the 360M model the 135M model never paid in our measurements: it
+saves passes, but it needs memory that the large model could use. It is meant for models that are much larger than their draft.
 
 **Reuse.** A new prompt that starts like an earlier one continues from its cache. Only requests with the same `user` field use each
 other's cache, so a client cannot find out from the speed whether another `user` asked the same. Requests without that field
@@ -98,6 +112,18 @@ count as one user.
 
 Only the best token matters, not 49,152 exact scores. An integer pass over the packed table bounds every score, and about 1.4 scores
 are computed exactly. The result is proven to be equal to the full evaluation: [selection.md](selection.md).
+
+## 7. Cores of different speed
+
+A pass has some hundred steps, and a step ends when all its blocks are done. Processors with fast and slow cores make this hard:
+if every step waited for every thread, the slowest core, or a program that takes a core away, would set the speed. Ten threads
+were often slower than four.
+
+So the caller waits for blocks, not for threads. A thread that comes late finds nothing to do, and nobody waited for it. Every
+thread also compares its time per block with that of the caller, and a slow one leaves the last blocks of a step to the others.
+Without a memory limit the engine takes all cores but two, from four to eight threads (`--threads` changes this), and also with
+other busy programs eight are faster than four here. With a memory limit that makes it read weights again, four threads are enough:
+the disk decides, and every thread needs its own workspace.
 
 ## Source files
 

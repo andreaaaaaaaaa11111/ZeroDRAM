@@ -1,17 +1,26 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04-arm]
+        include:
+          - {os: macos-26, cxx: clang++}
+          - {os: macos-15, cxx: clang++}
+          - {os: ubuntu-24.04-arm, cxx: clang++}
+          - {os: ubuntu-24.04-arm, cxx: g++}
     runs-on: ${{ matrix.os }}
     env:
-      CXX: clang++
+      CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install numpy
@@ -21,13 +30,14 @@ jobs:
   checked: # address, undefined behaviour and thread checks of the program itself
     runs-on: ubuntu-24.04-arm
     strategy:
+      fail-fast: false
       matrix:
         check: ['address,undefined', thread]
     env:
       CXX: clang++
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install numpy

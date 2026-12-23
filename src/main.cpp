@@ -23,7 +23,7 @@ zerodram version
 --ram-only        with --memory: conversations stay in memory, on top of the limit
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
---threads N       threads that work on a pass (4)
+--threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
@@ -46,7 +46,7 @@ struct Arguments {
     Options o;
     Scheduler::Limits limits;
     Site site;
-    int threads = 4;
+    int threads = 0;
     int64_t memory = 0;
     bool raw = false, json = false, seeded = false, ram = false;
 
@@ -391,7 +391,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "{\"file\":%s,\"tier\":\"%s\",\"threads\":%d,\"open_ms\":%.1f,\"prompt_tokens\":%d,\"prompt_ms\":%.2f,"
             "\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_"
             "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s}\n",
-            quote(a.model).c_str(), m->isa->name, a.threads, opening * 1e3, n, prompt, early, n, late,
+            quote(a.model).c_str(), m->isa->name, m->threads, opening * 1e3, n, prompt, early, n, late,
             (long long)footprint(), (long long)footprint(true), (long long)v[0], (long long)v[5], (long long)cache,
             m->spill ? "true" : "false");
     else
@@ -399,7 +399,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per "
             "second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, "
             "at most %s\nweights in memory %s, conversation %s%s\n",
-            a.site.name.c_str(), a.threads, m->isa->name, opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
+            a.site.name.c_str(), m->threads, m->isa->name, opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
             1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
             footprint(true) < 0 ? "unknown" : size(footprint(true)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
