@@ -86,17 +86,20 @@ class Program(unittest.TestCase):
             self.assertTrue(r.stderr)
 
     def test_draft(self):
-        """With the model itself as the draft nearly every guess is right, with another one hardly any is."""
+        """Any draft gives the same answer. If it is the model itself, nearly every guess is right."""
         other = write_model(self.dir / 'other', seed=4, dim=128, hidden=192, layers=2)
+        guessed = right = 0
         for q, options in self.questions:
             want = self.answer(self.model, q, *options)
             for limit in ((), ('--memory', '1')):
                 for draft in (self.model, other):
                     r = self.answer(self.model, q, *options, '--draft', draft, *limit)
                     self.same(r, want)
-                    if draft == self.model and r['tokens'] > 30:
-                        self.assertGreater(r['guessed'], 9)
-                        self.assertGreater(r['right'], r['guessed'] * .4)
+                    if draft == self.model:
+                        guessed += r['guessed']
+                        right += r['right']
+        self.assertGreater(guessed, 100)
+        self.assertGreater(right, guessed * .6)
         r = call('run', self.model, '--draft', write_model(self.dir / 'wrong', seed=4, tokens=4), 'hello')
         self.assertEqual(r.returncode, 1)
         self.assertIn(b'other tokens', r.stderr)

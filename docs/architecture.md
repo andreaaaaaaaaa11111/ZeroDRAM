@@ -5,42 +5,50 @@ Each has its own answer here.
 
 ## 1. Weights: multiplied while they are packed
 
-A weight file is a sequence of blocks of 4 inputs × 32 outputs ([format.md](format.md)). A block is decoded into registers and
-multiplied at once, so for the next token no unpacked copy of a matrix ever exists. For prompts and for many conversations at once a
-pass has many rows. Then every thread unpacks one panel of 32 columns (49 KB for 135M), multiplies it with all rows and forgets it. The
-working space therefore depends on the number of rows, not on the size of a layer: a layer of a model with 1.7 billion parameters
-would need 58 MB in unpacked form, one panel of it 262 KB.
+A weight file is a sequence of blocks of 4 inputs × 32 outputs ([format.md](format.md)). For the next token, and for up to eight
+tokens at once, a block is decoded into registers and multiplied right away, so an unpacked copy of a matrix never exists. For
+prompts and for many conversations at once a pass has more rows. Then every thread unpacks one panel of 32 columns (49 KB for
+135M), multiplies it with all rows and forgets it. The working space therefore depends on the number of rows, not on the size of a
+layer: a layer of a model with 1.7 billion parameters would need 58 MB in unpacked form, one panel of it 262 KB.
 
-There are three kernel tiers: scalar, NEON with dot products, and SME2. All arithmetic on activations is integer until a fixed FP32
-step at the end of each product, so the three tiers, any number of threads, any split of a prompt, and any company in a batch give
-the same bits.
+There are three sets of kernels: scalar, NEON with dot products, and SME2 for the matrix unit of newer Apple chips. All arithmetic
+on activations is integer until a fixed FP32 step at the end of each product, so all three, any number of threads, any split of a
+prompt, and any company in a batch give the same bits.
 
 Without a limit the file is mapped. The system then owns those pages: it shares them between processes and drops them when memory
 is short, because they can be read again from the file.
 
 ## 2. Weights that do not fit: read again in every pass
 
-With `--memory`, as many pieces of the file as the limit allows are held in memory. The rest is read again for every token. A pass
+With `--memory`, as many pieces of the file as the limit allows are held in memory. The rest is read again for every pass. A pass
 uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into
 three slots (four if the limit leaves room), and a slot is free again as soon as its last block was multiplied. The reads bypass the
 cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured,
 pieces of 256 KB made the disk five times slower.
 
-Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several conversations should share
-a pass (see 5): one read of the weights then gives one token to each of them. A prompt is processed with 128 to 512 tokens per pass,
-depending on the limit.
+Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
+pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
+128 to 512 tokens per pass, depending on the limit.
 
 ## 3. Conversations: small and outside memory
 
-*Exact files* keep keys and values in FP32, as the original does: 46,080 bytes per token.
+A model remembers a conversation as keys and values, two sets of numbers for every token and layer. In FP32, as the original keeps
+them, this is 46,080 bytes per token for the 135M model.
 
-*Compact files* store them with 2 to 8 bits. Every group of 4 dimensions has its own width, chosen by what an error there does to the
-output. Each row has one half precision scale. 32 positions form one record. Attention decodes at most 128 positions at a time into
-a small buffer that is used at once, so a long conversation is never unpacked as a whole. A token needs 7,920 bytes, 5.8 times less.
+*Exact files* must not lose a bit. But every number of this cache is an integer, the sum that a matrix product gave, times a scale
+that its row shares. So the engine stores the integers and the scale: 32 positions form a record, and every block of 4 dimensions ×
+32 positions gets the number of bits that its largest integer needs, about 15 on average. That is less than half of FP32, and the numbers
+that come back are the same bit for bit.
 
-With `--memory` these records leave memory too. When 32 positions are complete they go to a temporary file. A pass then has at
+*Compact files* store 2 to 8 bits. Every group of 4 dimensions has its own width, chosen by what an error there does to the output.
+Each row has one half precision scale. A token needs 7,920 bytes, 5.8 times less than FP32.
+
+Attention decodes a small part of the cache at a time into a buffer that is used at once, so a long conversation is never unpacked
+as a whole.
+
+With `--memory` the records leave memory too. When 32 positions are complete they go to a temporary file. A pass then has at
 most two layers of the conversation in memory: the one in use and the next one, which a helper thread reads ahead. Only the last,
-incomplete panel (253 KB) stays.
+incomplete records stay.
 
 **Privacy of that file.** It has no name: it is created with access for its owner only and unlinked at once, so it disappears with
 the process, also after a crash. Its content is encrypted with AES-128 in counter mode. The key comes from the random source of
@@ -54,7 +62,7 @@ A call changes a session only at its very end. If it is cancelled, runs out of d
 throws, the session is still exactly what it was before. `tests/test_engine.py` tries this with random histories, compared with
 the same history in memory, and with a disk that is full.
 
-## 5. Several conversations, one pass
+## 5. Many tokens, one pass
 
 The server has one thread that owns all sessions. Every pass carries the next token of each conversation, guesses for the tokens
 after it, and pieces of new prompts, so long prompts do not stop the other answers. Because results do not depend on the company in
@@ -62,17 +70,22 @@ a pass, the text of an answer does not depend on who else is served, and the sam
 
 **Guesses.** A pass with ten tokens reads the weights once, like a pass with one. So it pays to guess the next tokens and to put them
 into the same pass. The model checks them: a guess is used only if it is the token that would have been chosen anyway. This changes
-the speed, never the text. There are two sources:
+the speed, never the text. There are three sources:
 
-* *The text itself.* If the last three tokens already occurred in the conversation, the tokens that followed them there are tried
-  again. This costs nothing and helps where text repeats, such as quotes, code or tables.
+* *The text itself.* If the last tokens already occurred in the conversation, the tokens that followed them there are tried again. This
+  costs nothing and helps where text repeats, such as quotes, code or tables.
+* *A table in the weight file*, made once from about a million tokens that the model wrote itself (`python -m zerodram guesses`). It
+  knows what usually follows one, two or three tokens in the language of this model. It is not loaded: a question reads 4 KB from
+  the file, so it costs no memory.
 * *A draft model* (`--draft`), a smaller model with the same tokens, which writes ahead. With sampling, two models usually disagree
   even if their probabilities are almost equal, because each one rolls its own dice. Here the random number of a token depends only
   on the seed and on its position, so the draft model chooses with the same number as the large one and agrees more often.
 
-How many tokens are tried follows from two running estimates: how often guesses of each kind were right, and how long passes with 1,
-2, 4, 8, .. tokens take on this machine at this moment. A pass whose weights come from the disk takes almost the same time with 1
-and with 17 tokens, so there the guesses are long. With weights in the cache of the system they are shorter, or none.
+Every guess has a chance to be right: from the length of the repeated text, from the table, or from the draft model, corrected by
+how often the guesses of that source were right lately in this conversation. The scheduler also measures how long passes with 1, 2, 4,
+8, .. tokens take on this machine at this moment. From both it takes the number of guesses that gives the most tokens per second. A
+pass whose weights come from the disk takes almost the same time with 1 and with 12 tokens, so there the guesses are long. With
+weights in the cache of the system they are shorter, or none.
 
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
 because it reads its weights once per guessed token and the large model only once per pass.
@@ -94,9 +107,10 @@ are computed exactly. The result is proven to be equal to the full evaluation: [
 | `src/engine.cpp`, `model.hpp`, `session.hpp` | opening and checking files, the pass over the layers, sessions |
 | `src/feed.hpp` | reading pieces of the file ahead |
 | `src/kernels.hpp`, `neon.cpp`, `sme.cpp`, `math.hpp`, `lanes.hpp` | decoding and products, attention, softmax, sigmoid |
+| `src/exact.cpp` | the cache of exact files |
 | `src/head.cpp` | token selection |
 | `src/cipher.cpp`, `sha.hpp`, `map.hpp`, `pool.hpp` | encryption, checksum, pages, threads |
 | `src/text.cpp`, `unicode.inc` | tokenizer |
-| `src/scheduler.cpp`, `server.cpp`, `json.hpp`, `main.cpp` | shared passes, HTTP, the program |
+| `src/scheduler.cpp`, `server.cpp`, `json.hpp`, `main.cpp` | shared passes and guesses, HTTP, the program |
 | `src/round.cpp`, `pack.cpp` | used by the converter and the compressor only |
-| `python/zerodram/` | bindings, converter, compressor |
+| `python/zerodram/` | bindings, converter, compressor, table of likely tokens |

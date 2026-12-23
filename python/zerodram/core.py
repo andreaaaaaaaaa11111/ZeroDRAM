@@ -76,7 +76,7 @@ class Model:
 
     threads: used by one call. The result never depends on it.
     memory: 0, or a limit in bytes for weights and working space. The other weights are read from the file in every
-    pass. flags=DISK: conversations stay in an encrypted temporary file. """
+    pass. flags=DISK: conversations stay in an encrypted temporary file."""
 
     def __init__(self, path, threads=None, flags=0, memory=0):
         self.path = Path(path)
