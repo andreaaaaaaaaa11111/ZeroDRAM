@@ -577,9 +577,11 @@ struct Decoder {
     }
 
     std::vector<int> seen, order, crew; // crew: rows of every expert
+    std::vector<float> hope;            // largest share that an expert will probably have
 
     // Before layer l: asks for the experts that this layer and the next ones will probably take. The routers know most
-    // of them from the state that is there now, so the disk works while the attention is computed.
+    // of them from the state that is there now, so the disk works while the attention is computed. An expert with a
+    // share that is just large enough may be left out in the end, more so in a later layer.
     static constexpr int AHEAD = 3;
 
     void foresee(int l) {
@@ -637,9 +639,17 @@ struct Decoder {
             rows([&](int r, int c, Arena&) { some(r, c); });
         order.clear();
         for (int i = 0; i < layers; i++) {
-            seen.assign(size_t(E), 0);
+            const float sure = m.skip * (1.25f + .25f * float(i));
+            hope.assign(size_t(E), 0);
             for (int j = i * n * K; j < (i + 1) * n * K; j++)
-                if (pick[j] >= 0 && !seen[size_t(pick[j])]++) order.push_back((l + i) * E + pick[j]);
+                if (pick[j] >= 0 && share[j] >= sure) hope[size_t(pick[j])] = std::max(hope[size_t(pick[j])], share[j]);
+            const size_t first = order.size();
+            for (int e = 0; e < E; e++)
+                if (hope[size_t(e)] > 0) order.push_back((l + i) * E + e);
+            std::sort(order.begin() + ptrdiff_t(first), order.end(), [&](int a, int b) {
+                const float u = hope[size_t(a % E)], v = hope[size_t(b % E)];
+                return u != v ? u > v : a < b;
+            });
         }
         m.store->foresee(order.data(), int(order.size()));
     }

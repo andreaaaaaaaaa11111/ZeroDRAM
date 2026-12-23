@@ -54,7 +54,9 @@ public:
     // Experts that were taken, those that were read from the file, and those that somebody had to wait for.
     std::atomic<int64_t> uses{0}, reads{0}, waits{0};
 
-    static constexpr int READERS = 3;
+    // One read at a time nearly reaches the full speed of a disk, as experts are large. More would only delay the one that
+    // is needed first.
+    static constexpr int READERS = 2;
     // The smallest useful buffer.
     static size_t least(size_t largest, int inUse) { return size_t(inUse + READERS) * pages(largest) * size_t(PAGE); }
 
