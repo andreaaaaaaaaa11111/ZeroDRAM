@@ -3,7 +3,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <arm_neon.h>
+#include "port.hpp"
 
 namespace zd {
 constexpr int R = 32;      // rows per block and columns per weight panel

@@ -11,19 +11,11 @@
 #include <functional>
 #include <thread>
 #include <vector>
+#include "port.hpp"
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
 namespace zd {
-inline void relax() { __asm__ volatile("yield"); }
-
-// Cheap. The length of a tick depends on the computer.
-inline uint64_t ticks() {
-    uint64_t t;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
-    return t;
-}
-
 class Pool {
 public:
     explicit Pool(int n) : own(size_t(n)) {

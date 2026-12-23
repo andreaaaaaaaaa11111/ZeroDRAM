@@ -4,7 +4,7 @@
 #include "kernels.hpp"
 #include "unroll.hpp"
 #include <algorithm>
-#include <arm_neon.h>
+#include "port.hpp"
 #include <cmath>
 #include <limits>
 

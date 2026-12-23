@@ -12,9 +12,7 @@ namespace {
 constexpr double TINY = 1e-24; // covers every underflow of the FP32 evaluation
 
 bool strict_environment() {
-    uint64_t v;
-    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
-    return std::fegetround() == FE_TONEAREST && !(v & ((3ull << 22) | (1ull << 24) | 3ull));
+    return std::fegetround() == FE_TONEAREST && plain_floats();
 }
 
 float up(double v) {

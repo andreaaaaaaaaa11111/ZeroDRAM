@@ -5,7 +5,7 @@
 #include <cstring>
 #include <thread>
 #include <vector>
-#include <arm_neon.h>
+#include "port.hpp"
 
 namespace {
 constexpr int C = 32, S = 16; // columns of a panel, states

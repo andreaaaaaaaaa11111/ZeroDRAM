@@ -1,29 +1,34 @@
 #!/bin/bash
-# Makes the program zerodram and the library for Python. Needs a C++20 compiler on arm64.
+# Makes the program zerodram and the library for Python. Needs a C++20 compiler.
 #
 #   ./build.sh [OUTPUT DIRECTORY] [EXTRA COMPILER FLAGS]
+#
+# On x86-64 it also needs AVX2 and the headers of SIMDe (https://github.com/simd-everywhere/simde): SIMDE=DIRECTORY.
 set -eu
 cd "$(dirname "$0")"
 out=${1:-python/zerodram}
 shift || true
-case $(uname -m) in
-arm64 | aarch64) ;;
+arch=$(uname -m)
+case $arch in
+arm64 | aarch64) base=(-march=armv8.2-a+dotprod) crypto=(-march=armv8.2-a+dotprod+crypto) ;;
+x86_64)
+    base=(-march=x86-64-v3 "-I${SIMDE:-third_party/simde}") crypto=("${base[@]}" -maes)
+    ;;
 *)
-    echo 'ZeroDRAM needs an arm64 CPU with dot product instructions.' >&2
+    echo 'ZeroDRAM needs an arm64 CPU with dot product instructions, or an x86-64 CPU with AVX2.' >&2
     exit 2
     ;;
 esac
 
 cxx=${CXX:-c++}
-flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC
-    -march=armv8.2-a+dotprod "$@")
+flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC "${base[@]}" "$@")
 if [[ $(uname) = Darwin ]]; then
     kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
     wide=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
     matrix=(-march=armv8.6-a+sme2)       # used only if the CPU has the matrix unit
 else
     kind=(-shared -Wl,-soname,libzerodram.so) ext=so
-    wide=(-march=armv8.2-a+dotprod)
+    wide=("${base[@]}")
     matrix=("${wide[@]}") # sme.cpp is empty without these instructions
 fi
 
@@ -38,7 +43,7 @@ compile() { # NAME FLAGS
 }
 for f in engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
-compile cipher -march=armv8.2-a+dotprod+crypto # used only if the CPU has these instructions
+compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 bad=0
 for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 [[ $bad = 0 ]] || exit 1

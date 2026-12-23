@@ -1,25 +1,9 @@
 // See experts.hpp.
 #include "experts.hpp"
-#include <arm_acle.h>
 #include <cstring>
 
 namespace zd {
-#if defined(__clang__)
-#define CRC __attribute__((target("crc")))
-#else
-#define CRC __attribute__((target("+crc")))
-#endif
-
-CRC uint32_t checksum(const uint8_t* p, size_t n) {
-    uint32_t c = ~0u;
-    for (; n >= 8; n -= 8, p += 8) {
-        uint64_t v;
-        std::memcpy(&v, p, 8);
-        c = __crc32cd(c, v);
-    }
-    for (; n; n--) c = __crc32cb(c, *p++);
-    return ~c;
-}
+uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, size_t size,
              std::function<bool(int, const uint8_t*)> test)

@@ -2,18 +2,22 @@
 #include "cipher.hpp"
 #include "sha.hpp"
 #include "unroll.hpp"
-#include <arm_neon.h>
+#include "port.hpp"
 #include <random>
-#if defined(__linux__)
+#if defined(__linux__) && defined(__aarch64__)
 #include <sys/auxv.h>
 #endif
 namespace zd {
 namespace {
-bool has(int bit) {
-#if defined(__linux__)
-    return getauxval(AT_HWCAP) >> bit & 1;
+enum Feature { AES = 3, SHA = 6 };
+
+bool has(Feature f) {
+#if defined(__x86_64__)
+    return f == AES && __builtin_cpu_supports("aes");
+#elif defined(__linux__)
+    return getauxval(AT_HWCAP) >> f & 1;
 #else
-    return bit >= 0;
+    return f >= 0;
 #endif
 }
 } // namespace
@@ -27,7 +31,7 @@ Cipher::Cipher() {
         }
 }
 
-bool Cipher::usable() { return has(3); }
+bool Cipher::usable() { return has(AES); }
 
 void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out, size_t n) const {
     uint8x16_t k[11];
@@ -58,7 +62,7 @@ void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out
 }
 
 bool Sha::fast(const uint8_t* p, size_t n) {
-    static const bool on = has(6);
+    static const bool on = has(SHA);
     if (!on) return false;
     uint32x4_t a = vld1q_u32(h), e = vld1q_u32(h + 4);
     for (; n; n--, p += 64) {

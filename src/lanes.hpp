@@ -1,6 +1,6 @@
 // Eight vectors of 16 lanes, b bits per lane, packed into b vectors.
 #pragma once
-#include <arm_neon.h>
+#include "port.hpp"
 #include <cstdint>
 
 namespace zd {
