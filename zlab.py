@@ -373,11 +373,11 @@ class Sums:
         return self.xx / w - x[:, None] * x, self.xy / w - x[:, None] * y, x, y
 
 
-def fit(xx, xy, W0, damp):
+def fit(xx, xy, W0, damp, pull):
     """Least squares towards the targets, with a pull to W0. All [E, ..]. Returns W and U for the rounding."""
-    U, s = factor(xx.clone(), damp)
-    rhs = xy + damp * s.square()[:, :, None] * W0
-    return U.transpose(1, 2) @ (U @ rhs), U
+    U, s = factor(xx.clone(), pull)
+    W = U.transpose(1, 2) @ (U @ (xy + pull * s.square()[:, :, None] * W0))
+    return W, U if damp == pull else factor(xx.clone(), damp)[0]
 
 
 def fisher(g, floor=.1):
@@ -442,7 +442,7 @@ def compress(files, S, train, test, names, o):
 
     def product(part, m, W0, imp, st=1.):
         xx, xy, mx, my = m.moments()
-        W, U = fit(xx[None], xy[None], W0[None], o.damp)
+        W, U = fit(xx[None], xy[None], W0[None], o.damp, o.pull if part == 'o' else o.damp)
         p = Matrix(W, U, step * st * U.diagonal(dim1=1, dim2=2), unit(imp)[None], o.lam)
         rate.add(part, p.bits.sum(), W0.numel())
         return p.center(mx[None], my[None])
@@ -460,10 +460,11 @@ def compress(files, S, train, test, names, o):
         # the output of the attention: towards the residual stream of the teacher
         m = Sums(*L.O.shape)
         for s in CH:
-            X[s] += net.attention(norm(X[s], L.n1) @ L.A, L) @ L.O
+            hx = net.attention(norm(X[s], L.n1) @ L.A, L)
+            X[s] += hx @ L.O
             if s.start < Nt:
                 r = X[s].square().mean(1)
-                m.add(net.attention(fa(norm(Y[s], L.n1)), L), X[s] - Y[s], r.mean() / r)
+                m.add(net.attention(fa(norm(Y[s], L.n1)), L), hx @ L.O + o.correct * (X[s] - hx @ L.O - Y[s]), r.mean() / r)
         fo = product('o', m, L.O, fisher(stat('go', i)))
         for s in CH:
             Y[s] += fo(net.attention(fa(norm(Y[s], L.n1)), L))
@@ -541,7 +542,7 @@ def compress(files, S, train, test, names, o):
 
         for part in parts:
             xx, xy, mx, my = experts_in(part)
-            W, U = fit(xx, xy, L.M[part].float(), o.damp)
+            W, U = fit(xx, xy, L.M[part].float(), o.damp, o.damp)
             if common is None:  # one scale for the inputs of all experts, from the first group
                 u = uses[part] + 1
                 common = step * ((U.diagonal(dim1=1, dim2=2).log() * u[:, None]).sum(0) / u.sum()).exp()[None]
@@ -575,7 +576,7 @@ def compress(files, S, train, test, names, o):
                 dia = torch.diag(stat('hid', i)[e] + 1e-12)
                 got.append(((ne * a + n0 * dia) / (ne + n0), (ne * b + n0 * dia @ D) / (ne + n0), mu, my))
             xx, xy, mx, my = [torch.stack(v) for v in zip(*got)]
-            W, U = fit(xx, xy, L.D[part].float(), o.damp)
+            W, U = fit(xx, xy, L.D[part].float(), o.damp, o.pull)
             p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), cd[part], o.lam).center(mx, my)
             db.append(p.bits)
             for e in range(part.start, part.stop):
@@ -631,6 +632,8 @@ def main():
     p.add_argument('--step', type=float, default=1e-4)
     p.add_argument('--lam', type=float, default=.5)
     p.add_argument('--damp', type=float, default=.01)
+    p.add_argument('--pull', type=float, default=.01)
+    p.add_argument('--tests', type=int, default=8)
     p.add_argument('--prior', type=float, default=1024)
     p.add_argument('--usage', type=float, default=1)
     p.add_argument('--router', type=float, default=.125)
@@ -645,7 +648,9 @@ def main():
         statistics(files, data['train'][-o.rows:, :o.length], o.stats, o.layers)
     else:
         S = torch.load(o.stats)
-        compress(files, S, data['train'][:o.rows, :o.length], data['test'][:, :o.length], data['names'], o)
+        pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < o.tests]
+        log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
+        compress(files, S, data['train'][:o.rows, :o.length], data['test'][pick, :o.length], data['names'][pick], o)
 
 
 def test_round():
