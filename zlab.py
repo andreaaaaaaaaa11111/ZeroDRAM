@@ -49,6 +49,45 @@ class Files:
         return where.copy_(t) if torch.is_tensor(where) else t.to(where)
 
 
+class Gguf:
+    """The weights of a GGUF file (or of its parts) under the names of the original."""
+    NAMES = dict(self_attn_q_proj='attn_q', self_attn_k_proj='attn_k', self_attn_v_proj='attn_v',
+                 self_attn_o_proj='attn_output', self_attn_q_norm='attn_q_norm', self_attn_k_norm='attn_k_norm',
+                 input_layernorm='attn_norm', post_attention_layernorm='ffn_norm', mlp_gate='ffn_gate_inp',
+                 mlp_gate_proj='ffn_gate', mlp_up_proj='ffn_up', mlp_down_proj='ffn_down')
+
+    def __init__(self, paths, config):
+        from gguf import GGUFReader
+        self.items, self.config = {}, config
+        for p in paths:
+            self.items.update({t.name: t for t in GGUFReader(p).tensors})
+
+    def find(self, name):
+        name = name.removesuffix('.weight')
+        top = {'model.embed_tokens': 'token_embd', 'lm_head': 'output', 'model.norm': 'output_norm'}
+        if name in top:
+            return top[name] + '.weight', None
+        _, _, i, rest = name.split('.', 3)
+        if '.experts.' in rest:
+            _, _, e, x = rest.split('.')
+            return f'blk.{i}.ffn_{x.removesuffix("_proj")}_exps.weight', int(e)
+        return f'blk.{i}.{self.NAMES[rest.replace(".", "_")]}.weight', None
+
+    def __contains__(self, name):
+        return self.find(name)[0] in self.items
+
+    def __call__(self, name, where=dev):
+        from gguf import quants
+        key, e = self.find(name)
+        t = self.items[key]
+        x = t.data if e is None else t.data[e]
+        t = torch.from_numpy(np.array(quants.dequantize(x, t.tensor_type), 'f'))
+        return where.copy_(t) if torch.is_tensor(where) else t.to(where)
+
+    def size(self):
+        return sum(t.n_bytes for t in self.items.values())
+
+
 class Layer:
     """Matrices are [inputs, outputs]. A: queries, keys, values. M [E, D, 2h]: gate and up. D [E, h, D]."""
 
@@ -288,6 +327,7 @@ def statistics(files, ids, out, layers=None, batch=8):
         S['uses', i], S['power', i], S['hid', i] = uses, power, hid / uses.clamp(min=1)[:, None]
         if i % 8 == 0:
             log(f'backward {i}, {time.time() - start:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
+    S['emb'] = sum(g.to(dev).T @ g.to(dev) for g in grads) / N
     torch.save({k: v.cpu() if torch.is_tensor(v) else v for k, v in S.items()}, out)
 
 
@@ -384,6 +424,17 @@ def fisher(g, floor=.1):
     return g + floor * g.mean(-1, keepdim=True)
 
 
+CODES = True
+
+
+def codes(x):
+    """8-bit numbers with one range per row."""
+    low, high = x.amin(1, keepdim=True).clamp(max=0), x.amax(1, keepdim=True).clamp(min=0)
+    unit = (high - low) / 255 + 1e-30
+    zero = (-low / unit).round()
+    return (((x / unit).round() + zero).clamp(0, 255) - zero) * unit
+
+
 class Matrix:
     """A rounded matrix or, for experts, a stack of them: weights are q/4 * a[input] * c[output], plus b."""
 
@@ -399,13 +450,18 @@ class Matrix:
     def w(self, e=0):
         return self.q[e].float() * (.25 * self.a[e if len(self.a) > 1 else 0])[:, None] * self.c[e]
 
-    def center(self, x, y):
-        """Means of inputs and targets give the constants."""
-        self.b = torch.stack([y[e] - x[e] @ self.w(e) for e in range(len(self.q))])
+    def center(self, x, y, zero=None):
+        """x, y: means of the inputs and of the targets, [E, ..]. zero: what is taken away from the inputs."""
+        self.zero = x if zero is None else zero.expand_as(x)
+        self.b = torch.stack([y[e] - (x[e] - self.zero[e]) @ self.w(e) for e in range(len(self.q))])
         return self
 
     def __call__(self, x, e=0):
-        return x @ self.w(e) + self.b[e]
+        a = self.a[e if len(self.a) > 1 else 0]
+        x = (x - self.zero[e]) * a
+        if CODES:
+            x = codes(x)
+        return x @ (self.q[e].float() * .25 * self.c[e]) + self.b[e]
 
 
 class Report:
@@ -424,6 +480,25 @@ class Report:
         return [sum(v[i] for p, v in self.sums.items() if '*' not in p) for i in (0, 1)]
 
 
+def table_rounded(W, C, importance, o):
+    """A token table W [tokens, D]. C: second moments of what it is multiplied with, or of the gradient behind it.
+    Tokens with a similar need for bits share a block. Returns the table as it will be read, and its size in bits."""
+    n = len(W)
+    U = factor(C.to(dev)[None].clone(), o.damp)[0]
+    d = U[0].diagonal()
+    need = (W.square() / d.square()).sum(1) * importance
+    order = need.argsort()
+    if n % 32:
+        order = torch.cat([order, order[-1:].expand(32 - n % 32)])
+    c = (.5 / importance.sqrt())[order]
+    V = W[order].T.contiguous()
+    a = torch.maximum(o.table * d, (V.abs() / c).amax(1) / 3800)
+    q, kind = rounded(V[None], U, a[None], c[None], o.lam)
+    out = torch.empty_like(W)
+    out[order] = (q[0].float() * (.25 * a)[:, None] * c).T
+    return out, size(kind, len(order)).item()
+
+
 def compress(files, S, train, test, names, o):
     c = files.config
     T, count = train.shape[1], o.layers or c['num_hidden_layers']
@@ -431,11 +506,21 @@ def compress(files, S, train, test, names, o):
     ids = torch.as_tensor(np.concatenate([train, test]), device=dev).long()
     N, Nt = ids.numel(), train.size
     assert len(train) % 16 == 0
-    table = files('model.embed_tokens.weight').float()
-    X = table[ids.flatten()]
-    Y = X.clone()  # teacher X, student Y
-    del table
     rate, start, step = Report(), time.time(), o.step
+    table, tied = files('model.embed_tokens.weight').float(), 'lm_head.weight' not in files
+    X = table[ids.flatten()]  # teacher X, student Y
+    head = last_product(files)
+    likely = S['p'].to(dev).clamp(min=0) + o.floor
+    seen, bits = table_rounded(table, S['emb'] + S['head'] if tied else S['emb'], likely, o)
+    rate.add('t', bits, table.numel())
+    Y = seen[ids.flatten()]
+    if not tied:
+        seen, bits = table_rounded(head[0], S['head'], likely, o)
+        rate.add('h', bits, table.numel())
+    log(f'token tables: {rate}')
+    ours = seen.cpu(), head[1]
+    head = head[0].cpu(), head[1]
+    del table, seen
     CH, PART = chunks(N, 16 * T), 1 << 15
     unit = lambda imp: .5 / imp.sqrt()
     stat = lambda *k: S[k].to(dev)
@@ -546,7 +631,7 @@ def compress(files, S, train, test, names, o):
             if common is None:  # one scale for the inputs of all experts, from the first group
                 u = uses[part] + 1
                 common = step * ((U.diagonal(dim1=1, dim2=2).log() * u[:, None]).sum(0) / u.sum()).exp()[None]
-            ms.append(Matrix(W, U, common, cm[part], o.lam).center(mx, my))
+            ms.append(Matrix(W, U, common, cm[part], o.lam).center(mx, my, mean[None]))
             del W, U, xx, xy
         bits = torch.cat([m.bits for m in ms])
         rate.add('m', bits.sum(), L.M.numel())
@@ -560,12 +645,12 @@ def compress(files, S, train, test, names, o):
             got, hs = [], []
             for e in range(part.start, part.stop):
                 row, slot = rows[e]
-                M, D, Q = L.m(e), L.d(e), mm.w(e - part.start)
+                M, D = L.m(e), L.d(e)
                 m = Sums(h, h + net.D)
                 hs.append([])
                 for t in chunks(len(row), PART):
                     r, g = row[t], share[row[t], slot[t]]
-                    v = gated(zy(r) @ Q + mm.b[e - part.start])
+                    v = gated(mm(zy(r), e - part.start))
                     hs[-1].append(v)
                     k = r < Nt
                     r, g, v = r[k], g[k], v[k]
@@ -581,9 +666,8 @@ def compress(files, S, train, test, names, o):
             db.append(p.bits)
             for e in range(part.start, part.stop):
                 row, slot = rows[e]
-                Q = p.w(e - part.start)
                 for t, v in zip(chunks(len(row), PART), hs[e - part.start]):
-                    out.index_add_(0, row[t], (v @ Q + p.b[e - part.start]) * share[row[t], slot[t], None])
+                    out.index_add_(0, row[t], p(v, e - part.start) * share[row[t], slot[t], None])
             del W, U, xx, xy, p, hs
         bits = torch.cat(db)
         rate.add('d', bits.sum(), L.D.numel())
@@ -598,18 +682,23 @@ def compress(files, S, train, test, names, o):
     bits, weights = rate.total()
     log(f'{bits / 8e9:.2f} GB for {weights / 1e9:.2f} G weights: {bits / weights:.3f} bits, {time.time() - start:.0f} s')
     if count == c['num_hidden_layers']:
-        compare(files, net, X[Nt:], Y[Nt:], ids.flatten()[Nt:], names)
+        both = [[x.to(dev) for x in h] for h in (head, ours)]
+        compare(*both, net, X[Nt:], Y[Nt:], ids.flatten()[Nt:], names)
 
 
-def compare(files, net, X, Y, ids, names):
-    """Distance between the answers of two networks from their last hidden states."""
-    head = files('lm_head.weight' if 'lm_head.weight' in files else 'model.embed_tokens.weight').float()
-    last, T = files('model.norm.weight').float(), net.T
+def last_product(files):
+    return (files('lm_head.weight' if 'lm_head.weight' in files else 'model.embed_tokens.weight').float(),
+            files('model.norm.weight').float())
+
+
+def compare(first, second, net, X, Y, ids, names):
+    """Distance between the answers of two networks from their last hidden states. first, second: table and norm."""
+    (head, last), (head2, last2), T = first, second, net.T
     sums = {}
     for r, name in enumerate(names):
         s = slice(r * T, (r + 1) * T)
         p = (X[s] / net.rms(X[s]) * last @ head.T).log_softmax(-1)
-        q = (Y[s] / net.rms(Y[s]) * last @ head.T).log_softmax(-1)
+        q = (Y[s] / net.rms(Y[s]) * last2 @ head2.T).log_softmax(-1)
         want = ids[s][1:, None]
         v = [(p.exp() * (p - q)).sum(-1).mean(), -p[:-1].gather(1, want).mean(), -q[:-1].gather(1, want).mean(),
              (p.argmax(-1) == q.argmax(-1)).float().mean()]
@@ -620,9 +709,26 @@ def compare(files, net, X, Y, ids, names):
         log(f'  {name:6s} KL {kl:.4f}  loss {a:.4f} -> {b:.4f}  same first choice {same:.3f}')
 
 
+def evaluate(files, other, test, names):
+    """Runs the original and other weights over the test texts."""
+    c, T = files.config, test.shape[1]
+    net, n, start = Net(c, T), c['num_hidden_layers'], time.time()
+    ids = torch.as_tensor(test, device=dev).long()
+    X, Y = (f('model.embed_tokens.weight', 'cpu')[ids.flatten().cpu()].to(dev).float() for f in (files, other))
+    for (_, L), (_, K) in zip(Loader(files, range(n)), Loader(other, range(n))):
+        for Z, W in ((X, L), (Y, K)):
+            for s in chunks(len(Z), 8 * T):
+                x = Z[s]
+                x = x + net.attention(x / net.rms(x) * W.n1 @ W.A, W) @ W.O
+                z = x / net.rms(x) * W.n2
+                Z[s] = x + mixture(z, W, *net.routes(z, W))
+    log(f'{time.time() - start:.0f} s')
+    compare(last_product(files), last_product(other), net, X, Y, ids.flatten(), names)
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('what', choices=['stats', 'run', 'test'])
+    p.add_argument('what', choices=['stats', 'run', 'test', 'gguf'])
     p.add_argument('model')
     p.add_argument('--data', default='/content/tokens.npz')
     p.add_argument('--stats', default='/content/stats.pt')
@@ -640,15 +746,26 @@ def main():
     p.add_argument('--correct', type=float, default=1)
     p.add_argument('--group', type=int, default=16)
     p.add_argument('--every', type=int, default=4)
+    p.add_argument('--gguf', default='')
+    p.add_argument('--table', type=float, default=1.8e-4)
+    p.add_argument('--floor', type=float, default=1e-5)
+    p.add_argument('--exact', action='store_true', help='without 8-bit inputs')
     o = p.parse_args()
     if o.what == 'test':
         return test_round()
     files, data = Files(o.model), np.load(o.data)
     if o.what == 'stats':
         statistics(files, data['train'][-o.rows:, :o.length], o.stats, o.layers)
+        return
+    pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < o.tests]
+    if o.what == 'gguf':
+        g = Gguf(o.gguf.split(','), files.config)
+        log(f'{o.gguf}: {g.size() / 1e9:.2f} GB')
+        evaluate(files, g, data['test'][pick, :o.length], data['names'][pick])
     else:
+        global CODES
+        CODES = not o.exact
         S = torch.load(o.stats)
-        pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < o.tests]
         log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
         compress(files, S, data['train'][:o.rows, :o.length], data['test'][pick, :o.length], data['names'][pick], o)
 
