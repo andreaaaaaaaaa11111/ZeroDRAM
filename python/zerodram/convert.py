@@ -61,6 +61,13 @@ def rotary(positions, theta):
     return t
 
 
+def base(speed):
+    """The base of a rotary embedding from the speeds of its 32 pairs."""
+    theta = float(np.round(float(speed[-1])**(-64 / 62)))
+    need(np.allclose(speed, theta**(-np.arange(0, 64, 2) / 64), rtol=1e-5, atol=0), 'unsupported rotary embedding')
+    return theta
+
+
 # Writing
 
 
@@ -187,9 +194,10 @@ def verify(path, table, layers):
 # Compact files
 
 
-def write_compact(path, m, positions=8192, theta=1e5, small=True, text=None, note=None):
+def write_compact(path, m, positions=8192, small=True, text=None, note=None):
     """Writes a compact model. A matrix is (q, scale, bias): trellis integers [inputs, columns] with a scale and a bias
-    per column. The token table is stored in the given order of tokens and has no bias. small: coded storage."""
+    per column. The token table is stored in the given order of tokens and has no bias. theta: base of the rotary
+    embedding, 1e5 if it is missing. small: coded storage."""
     path = Path(path)
     temporary = path.with_suffix('.tmp')
     q, scale, tokens = m['table']
@@ -217,7 +225,7 @@ def write_compact(path, m, positions=8192, theta=1e5, small=True, text=None, not
                   for i, l in enumerate(m['layers'])]
         first = m['layers'][0]
         shape = dim, first['m'][3][0].shape[0], len(first['cache']), dim // 64, vocab, positions
-        size = f.finish(1, small, shape, theta, head, layers, text, note)
+        size = f.finish(1, small, shape, m.get('theta', 1e5), head, layers, text, note)
     verify(temporary, q, [[x[0] for x in l['m']] for l in m['layers']])
     os.replace(temporary, path)
     return size
@@ -231,7 +239,7 @@ def read_compact(path):
     need(h[1:3] == (VERSION, 1), 'not a compact file of this version')
     small, count, dim, hidden, kv, heads, vocab, positions = h[3:11]
     table, unit = h[13:15]
-    place, norm, inputs = h[17:20]
+    place, norm, inputs, cos, sin = h[17:22]
     layer, text, note = h[23:26]
     wide = vocab > 65536
 
@@ -267,8 +275,12 @@ def read_compact(path):
             v = get(front, 6 * dim + hidden, '<f2')
             vectors = {k: v[i * dim:(i + 1) * dim] if i < 6 else v[6 * dim:] for i, k in enumerate(VECTORS)}
             layers.append(dict(m=matrices, cache=get(cache, kv * 32, 'u1').reshape(kv, 2, 16), **vectors))
+        turn = [get(at, 32 * (128 + (positions + 127) // 128), '<f4') for at in (cos, sin)]
+        theta = base(np.arctan2(turn[1][32:64], turn[0][32:64]))  # of position 1
+        table = rotary(128 * (positions + 127) // 128, theta)[:, np.r_[:128, :positions:128]]
+        need(np.array_equal(table.reshape(2, -1), turn), 'unsupported rotary embedding')
         model = dict(table=(integers(-1, 0, dim, vocab), x[:, 32:64].reshape(-1).astype('d') * unit, tokens),
-                     norm=get(norm, dim, '<f4'), input=get(inputs, dim, '<f4'), layers=layers)
+                     norm=get(norm, dim, '<f4'), input=get(inputs, dim, '<f4'), layers=layers, theta=theta)
         info = m.note()
     size = struct.unpack('<6i', raw[text:text + 24].tobytes())[5] if text else 0
     return model, positions, raw[text:text + size].tobytes() if text else None, info
@@ -278,7 +290,7 @@ def read_compact(path):
 
 
 def source(path):
-    """Weights, scales and norms of the export."""
+    """Weights, scales, norms and the base of the rotary embedding of the export."""
     import onnx
     from onnx import numpy_helper
     graph = onnx.load(str(path)).graph
@@ -297,12 +309,15 @@ def source(path):
         return w, scale.reshape(())[()]
 
     norm = lambda name: get(name + '.weight').astype('f')
+    speed = '/model/rotary_emb/Expand'
+    need(speed in nodes, 'not a supported INT8 export: no rotary embedding')
     table, scale, zero = (get('model.embed_tokens.weight_' + k) for k in ('quantized', 'scale', 'zero_point'))
     need(table.dtype == np.uint8 and scale.size == 1, 'the token table must be UINT8 with one scale')
     return dict(
         layers=[dict({k: weight(i, k) for k in NAMES}, n1=norm(f'model.layers.{i}.input_layernorm'),
                      n2=norm(f'model.layers.{i}.post_attention_layernorm')) for i in range(layers)],
-        norm=norm('model.norm'), table=table, scale=scale.reshape(())[()], zero=int(zero.reshape(())))
+        norm=norm('model.norm'), table=table, scale=scale.reshape(())[()], zero=int(zero.reshape(())),
+        theta=base(get(nodes[speed].input[0]).ravel()))
 
 
 def interleave(a, b):
@@ -311,7 +326,7 @@ def interleave(a, b):
     return np.stack([a.reshape(k, n // 16, 16), b.reshape(k, n // 16, 16)], 2).reshape(k, 2 * n)
 
 
-def write_exact(path, m, positions=8192, theta=1e5, small=False, text=None, note=None):
+def write_exact(path, m, positions=8192, small=False, text=None, note=None):
     """m: see `source`. small: coded storage."""
     path = Path(path)
     temporary = path.with_suffix('.tmp')
@@ -332,18 +347,19 @@ def write_exact(path, m, positions=8192, theta=1e5, small=False, text=None, note
         head = dict(table=at[0], codes=codes, norm=f.put(m['norm']), scale=m['scale'], zero=m['zero'])
         layers = [dict(m=at[4 * i + 1:4 * i + 5], front=front[i], scales=[l[name][1] for name in NAMES])
                   for i, l in enumerate(m['layers'])]
-        size = f.finish(0, small, (dim, gate, k // 64, q // 64, vocab, positions), theta, head, layers, text, note)
+        shape = dim, gate, k // 64, q // 64, vocab, positions
+        size = f.finish(0, small, shape, m.get('theta', 1e5), head, layers, text, note)
     verify(temporary, m['table'].T.astype('i2') - 128, matrices)
     os.replace(temporary, path)
     return size
 
 
-def convert(path, out, positions=8192, theta=1e5, small=False, text=None, note=None):
+def convert(path, out, positions=8192, small=False, text=None, note=None):
     """An exact file from an INT8 export. text: see text.py. note: what `info` shows, for example the licence of the
     model."""
     path = Path(path)
     m = source(path)
     size = m['table'].nbytes + sum(l[name][0].nbytes for l in m['layers'] for name in NAMES)
     note = dict(kind='exact', source=path.name, source_sha256=digest(path), int8_bytes=size) | (note or {})
-    written = write_exact(out, m, positions, theta, small, text, note)
+    written = write_exact(out, m, positions, small, text, note)
     return dict(note, bytes=written, ratio=round(written / size, 4))

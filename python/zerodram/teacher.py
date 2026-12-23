@@ -100,7 +100,8 @@ def load_onnx(path):
         join = lambda *names: np.concatenate([x[name][0].astype('f') * x[name][1] for name in names], 1)
         layers.append(dict(a=join(q, k, v), o=join(o), m=join(gate, up), d=join(down), n1=x['n1'], n2=x['n2']))
     return dict(layers=layers, norm=m['norm'], table=(m['table'].astype('f') - m['zero']) * m['scale'],
-                heads=m['table'].shape[1] // 64, kv=m['layers'][0][k][0].shape[1] // 64, theta=1e5)
+                heads=m['table'].shape[1] // 64, kv=m['layers'][0][k][0].shape[1] // 64,
+                theta=m['theta'])
 
 
 def load(path):

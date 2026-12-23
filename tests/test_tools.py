@@ -49,7 +49,7 @@ def gguf(path, seed=0, dim=192, hidden=256, layers=2, vocab=1024, kv=1):
 
     meta = {
         'llama.block_count': layers, 'llama.attention.head_count': dim // 64, 'llama.attention.head_count_kv': kv,
-        'llama.rope.freq_base': 1e5, 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'smollm',
+        'llama.rope.freq_base': 130000., 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'smollm',
         'tokenizer.ggml.tokens': tokens, 'tokenizer.ggml.token_type': [3] * 4 + [1] * (vocab - 4),
         'tokenizer.ggml.merges': [' '.join(x) for x in merges], 'tokenizer.ggml.bos_token_id': 1,
         'tokenizer.ggml.eos_token_id': 2,
@@ -89,6 +89,8 @@ def onnx(path, m):
     item('model.norm.weight', m['norm'])
     for name, value in (('quantized', m['table']), ('scale', m['scale']), ('zero_point', np.uint8(m['zero']))):
         item('model.embed_tokens.weight_' + name, value)
+    speed = item('speed', (1 / m['theta']**(np.arange(0, 64, 2) / 64)).astype('f')[None, :, None])
+    nodes.append(helper.make_node('Expand', [speed, 'shape'], ['speeds'], name='/model/rotary_emb/Expand'))
     save(helper.make_model(helper.make_graph(nodes, 'test', [], [], items)), str(path))
 
 
@@ -134,7 +136,7 @@ class Tools(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec('onnx'), 'needs the package onnx')
     def test_convert(self):
-        m = synthetic.int8(seed=3)
+        m = synthetic.int8(seed=3, theta=130000.)
         onnx(self.dir / 'm.onnx', m)
         ids = np.random.default_rng(3).integers(0, 1024, 40)
         synthetic.cv.write_exact(self.dir / 'direct.zdram', m)

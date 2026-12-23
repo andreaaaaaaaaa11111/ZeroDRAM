@@ -39,8 +39,7 @@ def note(args):
 
 def convert(args):
     from .convert import convert as make
-    result = make(args.source, args.out, args.positions, args.theta, small=not args.plain, text=tokenizer(args),
-                  note=note(args))
+    result = make(args.source, args.out, args.positions, not args.plain, tokenizer(args), note(args))
     print(json.dumps(result))
 
 
@@ -79,7 +78,7 @@ def repack(args):
     from .convert import read_compact, write_compact
     from .guesses import attach, section_of
     model, positions, text, info = read_compact(args.model)
-    size = write_compact(args.out, model, positions, args.theta, not args.plain, text, info)
+    size = write_compact(args.out, model, positions, not args.plain, text, info)
     table = section_of(args.model)
     if table:
         size = attach(args.out, args.out, table)
@@ -129,8 +128,6 @@ def main():
         q.add_argument('--name', help='name of the model, for `zerodram info`')
         q.add_argument('--license')
         q.add_argument('--origin')
-    for q in (a, r):
-        q.add_argument('--theta', type=float, default=1e5, help='base of the rotary embedding')
     b.add_argument('--samples', required=True, help='rows of tokens [N, 257], .npy')
     b.add_argument('--layers', type=float, default=1.114e-4,
                    help='step of the layer weights: four times larger is one bit less')

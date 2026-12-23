@@ -71,7 +71,7 @@ def half(x):
 
 
 def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=512, kv=1, calm=False, small=True,
-            text=None):
+            text=None, theta=1e5):
     """Writes a random compact model and returns it. calm: no wide blocks and small layer outputs, so one flipped
     rounding stays small."""
     rng = np.random.default_rng(seed)
@@ -97,12 +97,12 @@ def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=5
     scale[2 * t:3 * t] = scale[:t]
     scale[3 * t:] = scale[t:2 * t] * 1.002
     m = dict(table=(q, half(scale), rng.permutation(vocab)), norm=np.exp(.2 * noise(dim)),
-             input=np.exp(.2 * noise(dim)) * 3, layers=parts)
+             input=np.exp(.2 * noise(dim)) * 3, layers=parts, theta=theta)
     cv.write_compact(path, m, positions, small=small, text=text)
     return m
 
 
-def int8(seed=0, dim=192, hidden=256, layers=3, vocab=1024, kv=1):
+def int8(seed=0, dim=192, hidden=256, layers=3, vocab=1024, kv=1, theta=1e5):
     """A random INT8 model as `source` of the converter returns it."""
     rng = np.random.default_rng(seed)
     noise = lambda *s: rng.normal(size=s).astype('f')
@@ -121,7 +121,7 @@ def int8(seed=0, dim=192, hidden=256, layers=3, vocab=1024, kv=1):
     parts = [dict({k: matrix(*s) for k, s in zip(NAMES, shapes)}, n1=np.exp(.2 * noise(dim)),
                   n2=np.exp(.2 * noise(dim))) for _ in range(layers)]
     return dict(layers=parts, norm=np.exp(.2 * noise(dim)), table=table, scale=np.float32(.01),
-                zero=(100, 156)[seed % 2])
+                zero=(100, 156)[seed % 2], theta=theta)
 
 
 def exact(path, seed=0, positions=512, small=False, text=None, **shape):

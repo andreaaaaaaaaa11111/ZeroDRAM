@@ -367,8 +367,8 @@ def export(path, m, S, P, L, table, w, positions=8192, small=True, text=None, no
             ao=o['a'] * np.concatenate([uv[j] for j in owner]), zo=o['mean'] * o['a'], zd=d['mean'] * d['a'],
             cache=w[i]))
     model = dict(table=(table['q'], table['c'], table['order']), input=table['a'], norm=m['norm'][resid] * table['a'],
-                 layers=records)
-    return write_compact(path, model, positions, m['theta'], small, text, note)
+                 layers=records, theta=m['theta'])
+    return write_compact(path, model, positions, small, text, note)
 
 
 def build(path, m, ids, step=1.114e-4, table_step=1.83e-4, cache_bits=5.25, floor=1e-5, small=True, positions=8192,

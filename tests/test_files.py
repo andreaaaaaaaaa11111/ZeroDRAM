@@ -47,9 +47,11 @@ class Files(unittest.TestCase):
         text = synthetic.tokenizer(np.random.default_rng(5))[0]
         for small in (True, False):
             other, again = self.dir / 'other', self.dir / 'again'
-            synthetic.compact(self.path, seed=5, small=small, text=text)
-            synthetic.compact(other, seed=5, small=not small, text=text)
+            theta = (1e4, 130000.)[small]
+            synthetic.compact(self.path, seed=5, small=small, text=text, theta=theta)
+            synthetic.compact(other, seed=5, small=not small, text=text, theta=theta)
             model, positions, section, note = cv.read_compact(self.path)
+            self.assertEqual(model['theta'], theta)
             cv.write_compact(again, model, positions, small=not small, text=section, note=note or None)
             self.assertEqual(again.read_bytes(), other.read_bytes())
 
