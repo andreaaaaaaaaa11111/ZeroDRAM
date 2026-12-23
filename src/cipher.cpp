@@ -1,4 +1,6 @@
+// Uses instructions that not every CPU has. usable() and fast() look first.
 #include "cipher.hpp"
+#include "sha.hpp"
 #include "unroll.hpp"
 #include <arm_neon.h>
 #include <random>
@@ -6,6 +8,16 @@
 #include <sys/auxv.h>
 #endif
 namespace zd {
+namespace {
+bool has(int bit) {
+#if defined(__linux__)
+    return getauxval(AT_HWCAP) >> bit & 1;
+#else
+    return bit >= 0;
+#endif
+}
+} // namespace
+
 Cipher::Cipher() {
     std::random_device r;
     for (auto& k : key)
@@ -15,13 +27,7 @@ Cipher::Cipher() {
         }
 }
 
-bool Cipher::usable() {
-#if defined(__linux__)
-    return getauxval(AT_HWCAP) >> 3 & 1;
-#else
-    return true;
-#endif
-}
+bool Cipher::usable() { return has(3); }
 
 void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out, size_t n) const {
     uint8x16_t k[11];
@@ -49,5 +55,31 @@ void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out
     };
     while (n >= 128) run.template operator()<8>();
     while (n) run.template operator()<1>();
+}
+
+bool Sha::fast(const uint8_t* p, size_t n) {
+    static const bool on = has(6);
+    if (!on) return false;
+    uint32x4_t a = vld1q_u32(h), e = vld1q_u32(h + 4);
+    for (; n; n--, p += 64) {
+        uint32x4_t w[4];
+        for (int i = 0; i < 4; i++) w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
+        const uint32x4_t a0 = a, e0 = e;
+        for (int i = 0; i < 16; i++) {
+            const uint32x4_t x = vaddq_u32(w[0], vld1q_u32(K + 4 * i)), t = a;
+            a = vsha256hq_u32(a, e, x);
+            e = vsha256h2q_u32(e, t, x);
+            const uint32x4_t y = vsha256su1q_u32(vsha256su0q_u32(w[0], w[1]), w[2], w[3]);
+            w[0] = w[1];
+            w[1] = w[2];
+            w[2] = w[3];
+            w[3] = y;
+        }
+        a = vaddq_u32(a, a0);
+        e = vaddq_u32(e, e0);
+    }
+    vst1q_u32(h, a);
+    vst1q_u32(h + 4, e);
+    return true;
 }
 } // namespace zd

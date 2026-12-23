@@ -12,5 +12,8 @@ struct Site {
 // Returns after stop. Throws if the address is not free.
 void serve(zd_model*, Scheduler&, const Site&, const std::atomic<bool>& stop);
 std::string report(zd_model*, Scheduler&); // JSON: memory and work so far
-int64_t footprint(bool peak = false);      // memory of this process in bytes, without the pages of files. -1: unknown
+// Memory of this process in bytes without the pages of files, now and at most so far. -1: unknown. Linux gives the second
+// number only together with these pages, so it is unknown while a weight file is used in place.
+int64_t footprint();
+int64_t footprint_peak(const zd_model*);
 } // namespace zd

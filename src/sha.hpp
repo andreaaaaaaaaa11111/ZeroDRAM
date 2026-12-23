@@ -1,6 +1,5 @@
-// SHA-256 (FIPS 180-4), with the instructions of the CPU where the compiler may use them.
+// SHA-256 (FIPS 180-4).
 #pragma once
-#include <arm_neon.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,29 +47,10 @@ private:
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
 
+    bool fast(const uint8_t* p, size_t n); // in cipher.cpp. false: the CPU has no instructions for it
+
     void blocks(const uint8_t* p, size_t n) {
-#if defined(__ARM_FEATURE_SHA2)
-        uint32x4_t a = vld1q_u32(h), e = vld1q_u32(h + 4);
-        for (; n; n--, p += 64) {
-            uint32x4_t w[4];
-            for (int i = 0; i < 4; i++) w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
-            const uint32x4_t a0 = a, e0 = e;
-            for (int i = 0; i < 16; i++) {
-                const uint32x4_t x = vaddq_u32(w[0], vld1q_u32(K + 4 * i)), t = a;
-                a = vsha256hq_u32(a, e, x);
-                e = vsha256h2q_u32(e, t, x);
-                const uint32x4_t y = vsha256su1q_u32(vsha256su0q_u32(w[0], w[1]), w[2], w[3]);
-                w[0] = w[1];
-                w[1] = w[2];
-                w[2] = w[3];
-                w[3] = y;
-            }
-            a = vaddq_u32(a, a0);
-            e = vaddq_u32(e, e0);
-        }
-        vst1q_u32(h, a);
-        vst1q_u32(h + 4, e);
-#else
+        if (fast(p, n)) return;
         const auto r = [](uint32_t x, int k) { return x >> k | x << (32 - k); };
         for (; n; n--, p += 64) {
             uint32_t w[64], s[8];
@@ -92,7 +72,6 @@ private:
             }
             for (int i = 0; i < 8; i++) h[i] += s[i];
         }
-#endif
     }
 
     uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};

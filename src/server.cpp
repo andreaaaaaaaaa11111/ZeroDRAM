@@ -436,25 +436,36 @@ private:
 };
 } // namespace
 
-int64_t footprint(bool peak) {
 #if defined(__APPLE__)
+static task_vm_info_data_t memory() {
     task_vm_info_data_t v;
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
-    return task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&v), &n) == KERN_SUCCESS
-               ? peak ? v.ledger_phys_footprint_peak : int64_t(v.phys_footprint)
-               : -1;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&v), &n) != KERN_SUCCESS) {
+        v.phys_footprint = uint64_t(-1);
+        v.ledger_phys_footprint_peak = -1;
+    }
+    return v;
+}
+
+int64_t footprint() { return int64_t(memory().phys_footprint); }
+
+int64_t footprint_peak(const zd_model*) { return memory().ledger_phys_footprint_peak; }
 #else
-    if (peak) return -1;
+static int64_t memory(std::string_view key) {
     std::ifstream f("/proc/self/status");
     std::string k;
-    int64_t sum = -1, v;
+    int64_t v;
     while (f >> k) {
-        if (k == "RssAnon:" && f >> v) sum = v * 1024;
+        if (k == key && f >> v) return v * 1024;
         f.ignore(1000, '\n');
     }
-    return sum;
-#endif
+    return -1;
 }
+
+int64_t footprint() { return memory("RssAnon:"); }
+
+int64_t footprint_peak(const zd_model* m) { return m->feed ? memory("VmHWM:") : -1; }
+#endif
 
 std::string report(zd_model* m, Scheduler& s) {
     int64_t v[8], d[8] = {};
@@ -462,7 +473,7 @@ std::string report(zd_model* m, Scheduler& s) {
     if (s.helper()) zd_stats(s.helper(), d);
     const auto t = s.totals();
     const auto n = [](const char* k, int64_t x) { return std::string("\"") + k + "\":" + std::to_string(x); };
-    return "{\"status\":\"ok\",\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint(true)) +
+    return "{\"status\":\"ok\",\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) +
            "," + n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," +
            n("conversations", t.cache) + ",\"conversations_on_disk\":" + (m->spill ? "true" : "false") + "," +
            n("scratch_reserved", v[1] + d[1]) + "},\"sessions\":{" + n("open", t.sessions) + "," +

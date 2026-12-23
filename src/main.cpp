@@ -178,7 +178,7 @@ void memory(zd_model* m, Scheduler& s, FILE* f) {
     int64_t v[8];
     zd_stats(m, v);
     const auto t = s.totals();
-    const int64_t most = footprint(true);
+    const int64_t most = footprint_peak(m);
     std::fprintf(f, "memory of this program: %s now, %s at most so far. Weights: %s. Conversations: %s%s\n",
                  size(footprint()).c_str(), most < 0 ? "unknown" : size(most).c_str(),
                  v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
@@ -284,7 +284,7 @@ int run(zd_model* m, zd_model* d, Arguments& a) {
             n.prompt, n.written, n.passes, (long long)w.guessed, (long long)w.right, (long long)w.drafted,
             (long long)w.drafted_right, n.first * 1e3,
             n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(),
-            (long long)footprint(true));
+            (long long)footprint_peak(m));
         return state == Answer::FAILED;
     }
     const auto state = write(*x, nullptr);
@@ -394,7 +394,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_"
             "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s}\n",
             quote(a.model).c_str(), m->isa->name, m->threads, opening * 1e3, n, prompt, early, n, late,
-            (long long)footprint(), (long long)footprint(true), (long long)v[0], (long long)v[5], (long long)cache,
+            (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
             m->spill ? "true" : "false");
     else
         std::printf(
@@ -403,7 +403,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "at most %s\nweights in memory %s, conversation %s%s\n",
             a.site.name.c_str(), m->threads, m->isa->name, opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
             1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
-            footprint(true) < 0 ? "unknown" : size(footprint(true)).c_str(),
+            footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                  : ("none (the file of " + size(v[0]) + " is in the cache of the system)").c_str(),
             size(cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
