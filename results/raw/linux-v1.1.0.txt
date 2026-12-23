@@ -1,0 +1,103 @@
+# https://github.com/andreaaaaaaaaa11111/ZeroDRAM/actions/runs/51323319128 (.github/workflows/weights.yml, commit 32c0f6f), December 23, 2026: parts of the logs
+
+## Ubuntu 24.04 on arm64, Clang
+$ lscpu || sysctl machdep.cpu.brand_string hw.ncpu
+Architecture:                            aarch64
+CPU(s):                                  4
+Model name:                              Neoverse-V3
+Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 rng ecv afp
+L1d cache:                               256 KiB (4 instances)
+L2 cache:                                12 MiB (4 instances)
+L3 cache:                                96 MiB (1 instance)
+$ shasum -a 256 -c <<END
+models/exact-135m.zdram: OK
+models/exact-135m-fast.zdram: OK
+$ python bench/bits.py models/*.zdram | tee bits.txt
+3d0c4c95aa44df8885eb3723d47f61121bf27b9a7c12bb90bb9e8ed564596edc models/exact-135m-fast.zdram
+3d0c4c95aa44df8885eb3723d47f61121bf27b9a7c12bb90bb9e8ed564596edc models/exact-135m.zdram
+$ python/zerodram/zerodram info models/exact-135m.zdram
+models/exact-135m.zdram
+exact INT8 weights, coded storage: 93 MB, 5.55 bits per weight (134.5 million weights)
+30 layers of 576 dimensions, 49152 tokens, up to 8192 positions
+one conversation: about 21840 bytes per token
+kernels: neon. checksum verified
+{"kind": "exact", "source": "SmolLM2-135M-Instruct", "source_sha256": "0fab87142e3eb1fcacb881f8282e7473e62ad66920c347b81f088da6fda2da37", "int8_bytes": 134479872, "license": "Apache-2.0", "origin": "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct"}
+$ python/zerodram/zerodram run models/exact-135m.zdram --memory 1 --temperature 0 --json "What is the capital of France?"
+zerodram: 18 MB is the smallest possible limit here and is used. Fewer --threads need less
+{"text":"The capital of France is Paris. Paris is a city located in the northern part of the country, in the city of Paris, and is known for its historical landmarks, cultural institutions, and cultural attractions.","state":"stop","prompt_tokens":37,"tokens":42,"passes":41,"guessed":8,"right":1,"drafted":0,"drafted_right":0,"first_ms":247.5,"tokens_per_second":9.88,"process_bytes":3969024,"process_peak":8392704}
+$ python/zerodram/zerodram bench models/exact-135m.zdram --memory 1
+zerodram: 18 MB is the smallest possible limit here and is used. Fewer --threads need less
+exact-135m, 4 threads, neon kernels
+open and verify        130.1 ms
+prompt, 1024 tokens    964.4 ms     1062 tokens per second
+next token at    32    97.22 ms       10
+next token at  1024   152.65 ms        7
+memory of the process 5.6 MB, at most 13 MB
+weights in memory 1.9 MB of 93 MB, conversation 23 MB in an encrypted temporary file
+$ python/zerodram/zerodram bench models/exact-135m-fast.zdram
+exact-135m-fast, 4 threads, neon kernels
+open and verify         73.6 ms
+prompt, 1024 tokens    714.5 ms     1433 tokens per second
+next token at    32     3.07 ms      326
+next token at  1024     5.46 ms      183
+memory of the process 24 MB, at most unknown
+weights in memory none (the file of 110 MB is in the cache of the system), conversation 23 MB
+$ python/zerodram/zerodram bench models/exact-135m-fast.zdram --threads 1
+exact-135m-fast, 1 threads, neon kernels
+open and verify         73.4 ms
+prompt, 1024 tokens   2767.0 ms      370 tokens per second
+next token at    32     8.62 ms      116
+next token at  1024    13.97 ms       72
+memory of the process 24 MB, at most unknown
+weights in memory none (the file of 110 MB is in the cache of the system), conversation 23 MB
+
+## Ubuntu 24.04 on arm64, GCC
+$ lscpu || sysctl machdep.cpu.brand_string hw.ncpu
+Architecture:                            aarch64
+CPU(s):                                  4
+Model name:                              Neoverse-V3
+Flags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 rng ecv afp
+L1d cache:                               256 KiB (4 instances)
+L2 cache:                                12 MiB (4 instances)
+L3 cache:                                96 MiB (1 instance)
+$ shasum -a 256 -c <<END
+models/exact-135m.zdram: OK
+models/exact-135m-fast.zdram: OK
+$ python bench/bits.py models/*.zdram | tee bits.txt
+3d0c4c95aa44df8885eb3723d47f61121bf27b9a7c12bb90bb9e8ed564596edc models/exact-135m-fast.zdram
+3d0c4c95aa44df8885eb3723d47f61121bf27b9a7c12bb90bb9e8ed564596edc models/exact-135m.zdram
+$ python/zerodram/zerodram info models/exact-135m.zdram
+models/exact-135m.zdram
+exact INT8 weights, coded storage: 93 MB, 5.55 bits per weight (134.5 million weights)
+30 layers of 576 dimensions, 49152 tokens, up to 8192 positions
+one conversation: about 21840 bytes per token
+kernels: neon. checksum verified
+{"kind": "exact", "source": "SmolLM2-135M-Instruct", "source_sha256": "0fab87142e3eb1fcacb881f8282e7473e62ad66920c347b81f088da6fda2da37", "int8_bytes": 134479872, "license": "Apache-2.0", "origin": "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct"}
+$ python/zerodram/zerodram run models/exact-135m.zdram --memory 1 --temperature 0 --json "What is the capital of France?"
+zerodram: 18 MB is the smallest possible limit here and is used. Fewer --threads need less
+{"text":"The capital of France is Paris. Paris is a city located in the northern part of the country, in the city of Paris, and is known for its historical landmarks, cultural institutions, and cultural attractions.","state":"stop","prompt_tokens":37,"tokens":42,"passes":41,"guessed":7,"right":1,"drafted":0,"drafted_right":0,"first_ms":88.9,"tokens_per_second":10.52,"process_bytes":3964928,"process_peak":8667136}
+$ python/zerodram/zerodram bench models/exact-135m.zdram --memory 1
+zerodram: 18 MB is the smallest possible limit here and is used. Fewer --threads need less
+exact-135m, 4 threads, neon kernels
+open and verify        137.2 ms
+prompt, 1024 tokens   1023.1 ms     1001 tokens per second
+next token at    32    94.69 ms       11
+next token at  1024   142.23 ms        7
+memory of the process 5.7 MB, at most 13 MB
+weights in memory 1.9 MB of 93 MB, conversation 23 MB in an encrypted temporary file
+$ python/zerodram/zerodram bench models/exact-135m-fast.zdram
+exact-135m-fast, 4 threads, neon kernels
+open and verify         73.2 ms
+prompt, 1024 tokens    729.5 ms     1404 tokens per second
+next token at    32     3.18 ms      314
+next token at  1024     5.70 ms      175
+memory of the process 24 MB, at most unknown
+weights in memory none (the file of 110 MB is in the cache of the system), conversation 23 MB
+$ python/zerodram/zerodram bench models/exact-135m-fast.zdram --threads 1
+exact-135m-fast, 1 threads, neon kernels
+open and verify         73.2 ms
+prompt, 1024 tokens   2823.1 ms      363 tokens per second
+next token at    32    10.63 ms       94
+next token at  1024    16.57 ms       60
+memory of the process 24 MB, at most unknown
+weights in memory none (the file of 110 MB is in the cache of the system), conversation 23 MB

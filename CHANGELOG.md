@@ -26,7 +26,8 @@ format with a message.
 * `bench/` measures disk reads and the energy of the processor cores, and compares speed, memory and quality with llama.cpp.
 * `run --json` and the report of the server count the guesses of the draft model separately.
 * The library can be found by programs that link to it on macOS: its name was a relative path.
-* The tests run on Linux too, with GCC and Clang, and there also with the checks of the compiler.
+* Linux: the tests pass with GCC and Clang, the results are those of macOS bit for bit (`bench/bits.py` prints a digest), and files open
+  15 times faster than before, because the checksum uses the instructions of the CPU there, too. With a limit the program knows its peak.
 * The tests compare the sampling with a second implementation of its rules.
 
 ## 1.0.0

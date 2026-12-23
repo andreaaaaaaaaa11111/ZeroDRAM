@@ -158,8 +158,8 @@ puts tokens of several sessions into one pass. The C interface is [include/zerod
 * All measurements come from one computer without a fan. Speed with a limit is the speed of its SSD, and reading weights again and
   again keeps the SSD busy. It only reads: the conversations are the only thing that is written.
 * The matrix unit (SME2) is used on Apple M4 and later. Other arm64 processors need the dot product instructions, which all
-  Apple chips and most server chips have. Linux is supported in the code and in the tests of this repository, but we could not
-  measure it.
+  Apple chips and most server chips have. On Linux the tests pass with GCC and Clang, and the results are those of the Mac, bit for
+  bit. The speed there was only measured on a virtual machine ([docs/results.md](docs/results.md)).
 
 ## Tests
 

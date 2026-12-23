@@ -209,6 +209,27 @@ time grow, not whether the model would work.
 | shape-1.7b (v1.1.0) | smallest | 4 | 24.1 | 13.2 | 3296 (3290 to 3337) | 381.99 (380.15 to 387.76) | 407.16 (405.98 to 411.31) |
 | shape-1.7b (v1.1.0) | 500 MB | 4 | 491.3 | 473.3 | 1392 (1391 to 1406) | 201.49 (200.33 to 202.33) | 222.03 (220.73 to 223.83) |
 
+## Linux
+
+The workflow `.github/workflows/weights.yml` makes the exact 135M files on new virtual machines of GitHub
+([run](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/actions/runs/51323319128), Ubuntu 24.04 with four cores of a Neoverse V3).
+The files are the same as on the M4, byte for byte, and so are the results, bit for bit, with Clang and with GCC. `bench`, one run
+each:
+
+| file | compiler | limit | threads | peak, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| exact-135m | Clang | smallest | 4 | 13 | 964 | 97.22 | 152.65 |
+| exact-135m | GCC | smallest | 4 | 13 | 1023 | 94.69 | 142.23 |
+| exact-135m-fast | Clang | none | 4 | unknown | 714 | 3.07 | 5.46 |
+| exact-135m-fast | GCC | none | 4 | unknown | 730 | 3.18 | 5.70 |
+| exact-135m-fast | Clang | none | 1 | unknown | 2767 | 8.62 | 13.97 |
+| exact-135m-fast | GCC | none | 1 | unknown | 2823 | 10.63 | 16.57 |
+
+* The peak includes the pages of the program and of its libraries. Linux does not give this number without the pages of a mapped
+  weight file.
+* With the smallest limit the disk of the machine decides the speed: every token reads 91 MB.
+* These processors have no SME2. The program uses their dot product instructions.
+
 ## Exactness
 
 What was checked for this version, beyond the tests of the repository:
@@ -220,11 +241,22 @@ What was checked for this version, beyond the tests of the repository:
   bits every time. The bits of the exact files are also those of version 0.9.9.
 * All tests of the repository, also with the compiler's checks for wrong memory accesses, undefined behaviour and races between
   threads.
-* All tests of the repository with a build that uses only the portable code paths, the ones for Linux, on macOS.
+* All tests of the repository with a build that uses only the portable code paths, on macOS, and all of them on Linux with Clang
+  and with GCC. Those of the program and the server ran on Linux with the checks of the compiler, too.
+
+`bench/bits.py` prints a digest of the results of a file for a prompt of 600 tokens and 40 more. It is the same for both storages,
+for every option and on every computer:
+
+| files | digest |
+| --- | --- |
+| 135M, exact | `3d0c4c95aa44df8885eb3723d47f61121bf27b9a7c12bb90bb9e8ed564596edc` |
+| 135M, compact | `690f8442c750465fc0cb80d0d46bbe9240cfc612cf7fce23cfe0ef3512c4dd90` |
+| 360M, exact | `92b1c0122397379e32a2972dd6058188f7dc917eedca26e13f061314a52df416` |
+| 360M, compact | `8165599970fefdee1fdb79c52745a8c5906b18135cab37eb9018c1fddb881c25` |
 
 ## What is missing
 
-* Other computers. Linux on arm64 is supported by the code and its tests are part of the workflow in `.github`, but we could not run
-  it. We only compiled and tested the portable code paths on macOS.
+* Other computers. The speed on Linux is that of a virtual machine that shares its processor with others, and no comparison with
+  llama.cpp was made there.
 * The traffic of the memory and the energy of the disk. macOS gives no counters for them to normal programs.
 * The compact 360M file from the original weights, and a real 1.7B model.

@@ -160,8 +160,9 @@ Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni 
 * Tutte le misure vengono da un solo computer senza ventola. Con un limite la velocità è quella del suo SSD, e rileggere i pesi di
   continuo tiene l'SSD occupato. Sono solo letture: si scrivono soltanto le conversazioni.
 * L'unità per le matrici (SME2) si usa da Apple M4 in poi. Gli altri processori arm64 devono avere le istruzioni per il prodotto
-  scalare, come tutti i chip Apple e la maggior parte di quelli per server. Linux è previsto nel codice e nelle prove di questo
-  repository, ma non abbiamo potuto fare misure.
+  scalare, come tutti i chip Apple e la maggior parte di quelli per server. Su Linux le prove passano con GCC e con Clang e i
+  risultati sono quelli del Mac, bit per bit. La velocità lì è misurata solo su una macchina virtuale
+  ([docs/results.md](docs/results.md)).
 
 ## Prove
 
