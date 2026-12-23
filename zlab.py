@@ -947,7 +947,7 @@ def compress(files, S, train, test, names, o):
                      dict(model=o.name or os.path.basename(o.model), **options))
         log(f'{o.out}: {n / 1e9:.3f} GB')
         if o.keep:
-            torch.save(dict(states=Y[Nt:].half().cpu(), resid=S.resid.cpu(), test=test), o.keep)
+            torch.save(dict(states=Y[Nt:].cpu(), want=X[Nt:].cpu(), resid=S.resid.cpu(), test=test, names=names), o.keep)
 
 
 def last_product(files):
