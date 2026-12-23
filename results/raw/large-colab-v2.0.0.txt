@@ -1,0 +1,288 @@
+Qwen3-30B-A3B-Instruct-2507, version 2.0.0, on a virtual machine of Google Colab with an NVIDIA A100-SXM4-80GB and 12 virtual cores of an
+Intel Xeon, 2026-12-23 (UTC). C.zdram is the published file qwen3-30b.zdram, SHA-256
+5d4b427219d60009fd7b51024a218a1a7b9cf24f99b1ad18ab411d99000b1de1. "->": from the original to the file.
+
+== large/compress.py statistics
+19:46:57 forward 4, 33 s
+19:47:37 forward 8, 73 s
+19:48:30 forward 12, 126 s
+19:49:34 forward 16, 190 s
+19:50:26 forward 20, 242 s
+19:51:12 forward 24, 288 s
+19:51:58 forward 28, 334 s
+19:52:46 forward 32, 383 s
+19:53:32 forward 36, 428 s
+19:54:17 forward 40, 473 s
+19:55:04 forward 44, 520 s
+19:55:48 forward 48, 564 s
+19:56:12 mean loss of the text 1.7028
+19:57:19 backward 44, 655 s, 17.1 GB
+19:58:22 backward 40, 718 s, 17.1 GB
+19:59:26 backward 36, 782 s, 17.1 GB
+20:00:33 backward 32, 849 s, 17.1 GB
+20:01:44 backward 28, 920 s, 17.1 GB
+20:02:48 backward 24, 984 s, 17.1 GB
+20:03:44 backward 20, 1041 s, 17.1 GB
+20:04:41 backward 16, 1098 s, 17.1 GB
+20:05:40 backward 12, 1156 s, 17.1 GB
+20:06:42 backward 8, 1218 s, 17.1 GB
+20:07:53 backward 4, 1289 s, 17.1 GB
+20:09:03 backward 0, 1359 s, 17.1 GB
+
+== large/compress.py run
+20:16:46 what=run model=Qwen3-30B-A3B-Instruct-2507 data=texts4.npz statistics=s4.pt rows=2048 length=1024 more=2048 layers=0 step=3.2e-06 dense=1.5 table=5e-06 floor=4e-06 router=0.125 share=0.07 cache=6.5 lam=0.5 damp=0.1 pull=0.3 prior=1024 correct=1 group=16 fast=True tests=4 after=0 exam=96 every=6 parts=partsC tune=tuneC keep=keepC.pt tuned=None out=None positions=32768 name=None license=None origin=None gguf=None file=None
+20:16:50 token tables: t 3.79 h 6.62
+20:16:53 cache: 6.50 bits, expected divergence 0.0063
+20:17:28 layer 0: t 3.79 h 6.62 a 3.29 o 3.26 r 8.81 m 1.62 m* 1.88 d 2.87 d* 3.17 | error 0.0055 new text 0.0057 exam 0.0051 same experts 0.764 | 6.30 per token | 33.7 s, 55.9 GB
+20:21:17 layer 6: t 3.79 h 6.62 a 5.22 o 4.56 r 8.59 m 2.46 m* 2.77 d 3.35 d* 3.74 | error 0.0096 new text 0.0110 exam 0.0141 same experts 0.826 | 6.97 per token | 37.9 s, 57.4 GB
+20:25:11 layer 12: t 3.79 h 6.62 a 5.38 o 4.62 r 8.60 m 2.45 m* 2.82 d 3.14 d* 3.61 | error 0.0114 new text 0.0143 exam 0.0224 same experts 0.842 | 7.27 per token | 38.9 s, 58.3 GB
+20:29:02 layer 18: t 3.79 h 6.62 a 5.43 o 4.56 r 8.58 m 2.38 m* 2.79 d 2.94 d* 3.45 | error 0.0144 new text 0.0192 exam 0.0343 same experts 0.793 | 6.98 per token | 38.0 s, 57.3 GB
+20:33:00 layer 24: t 3.79 h 6.62 a 5.35 o 4.53 r 8.58 m 2.35 m* 2.78 d 2.81 d* 3.33 | error 0.0178 new text 0.0256 exam 0.0421 same experts 0.852 | 7.42 per token | 39.4 s, 58.0 GB
+20:36:58 layer 30: t 3.79 h 6.62 a 5.34 o 4.53 r 8.53 m 2.33 m* 2.77 d 2.75 d* 3.27 | error 0.0167 new text 0.0250 exam 0.0434 same experts 0.791 | 6.91 per token | 39.5 s, 57.1 GB
+20:40:51 layer 36: t 3.79 h 6.62 a 5.32 o 4.52 r 8.48 m 2.35 m* 2.80 d 2.72 d* 3.24 | error 0.0188 new text 0.0291 exam 0.0426 same experts 0.828 | 7.10 per token | 38.4 s, 57.2 GB
+20:44:15 layer 42: t 3.79 h 6.62 a 5.43 o 4.60 r 8.39 m 2.43 m* 2.89 d 2.81 d* 3.32 | error 0.0149 new text 0.0240 exam 0.0354 same experts 0.827 | 6.70 per token | 30.8 s, 57.5 GB
+20:46:48 layer 47: t 3.79 h 6.62 a 5.48 o 4.59 r 8.35 m 2.54 m* 3.00 d 2.90 d* 3.40 | error 0.0143 new text 0.0256 exam 0.0549 same experts 0.821 | 6.61 per token | 30.2 s, 57.6 GB
+20:46:48 10.636 GB for 30.53 billion weights, 2.787 bits for each, 1801 s
+20:46:58 chat KL 0.0248 loss 1.4238 -> 1.4292 same first choice 0.939
+20:46:58 world KL 0.0543 loss 1.9667 -> 1.9819 same first choice 0.916
+20:46:58 code KL 0.0375 loss 0.7935 -> 0.7759 same first choice 0.952
+20:46:58 math KL 0.0397 loss 0.9601 -> 0.9768 same first choice 0.951
+20:46:58 web KL 0.0476 loss 2.3122 -> 2.3720 same first choice 0.905
+20:46:58 wiki KL 0.0646 loss 2.3619 -> 2.4054 same first choice 0.895
+20:46:58 mmlu KL 0.0844 loss 1.7299 -> 1.7967 same first choice 0.905
+20:46:58 all KL 0.0447 loss 1.6364 -> 1.6569 same first choice 0.926
+20:46:58 mmlu right answers 0.790 -> 0.760 of 979 questions
+20:47:53 tuneC: 73.93 GB
+20:47:56 partsC is complete
+
+== large/tune.py
+20:58:50 state=tuneC model=Qwen3-30B-A3B-Instruct-2507 steps=300 rows=16 rate=0.001 type=bfloat16 every=100 train=0 pack=16 share=None out=tunedC.pt keep=lastC.pt
+21:00:06 45.19 M free numbers, 34.8 GB
+21:01:02 chat KL 0.0242 loss 1.4238 -> 1.4284 same first choice 0.944
+21:01:02 world KL 0.0538 loss 1.9666 -> 1.9793 same first choice 0.919
+21:01:02 code KL 0.0375 loss 0.7935 -> 0.7809 same first choice 0.953
+21:01:02 math KL 0.0390 loss 0.9601 -> 0.9757 same first choice 0.950
+21:01:02 web KL 0.0481 loss 2.3122 -> 2.3741 same first choice 0.910
+21:01:02 wiki KL 0.0633 loss 2.3619 -> 2.4052 same first choice 0.894
+21:01:02 mmlu KL 0.0836 loss 1.7299 -> 1.7947 same first choice 0.905
+21:01:02 all KL 0.0443 loss 1.6363 -> 1.6573 same first choice 0.929
+21:01:02 mmlu right answers 0.790 -> 0.768 of 979 questions
+21:03:25 step 10: KL 0.0483, 142 s, 54.3 GB
+21:05:47 step 20: KL 0.0532, 283 s, 54.7 GB
+21:08:09 step 30: KL 0.0546, 426 s, 54.7 GB
+21:10:27 step 40: KL 0.0552, 563 s, 54.8 GB
+21:12:44 step 50: KL 0.0531, 700 s, 54.8 GB
+21:15:00 step 60: KL 0.0545, 836 s, 54.8 GB
+21:17:22 step 70: KL 0.0493, 978 s, 54.8 GB
+21:19:42 step 80: KL 0.0530, 1119 s, 54.8 GB
+21:21:57 step 90: KL 0.0524, 1254 s, 55.3 GB
+21:23:52 step 100: KL 0.0561, 1369 s, 55.3 GB
+21:24:31 chat KL 0.0286 loss 1.4238 -> 1.3837 same first choice 0.942
+21:24:31 world KL 0.0537 loss 1.9666 -> 1.8945 same first choice 0.917
+21:24:31 code KL 0.0386 loss 0.7935 -> 0.7580 same first choice 0.952
+21:24:31 math KL 0.0358 loss 0.9601 -> 0.9393 same first choice 0.952
+21:24:31 web KL 0.0404 loss 2.3122 -> 2.3518 same first choice 0.908
+21:24:31 wiki KL 0.0600 loss 2.3619 -> 2.3709 same first choice 0.894
+21:24:31 mmlu KL 0.0740 loss 1.7299 -> 1.7580 same first choice 0.909
+21:24:31 all KL 0.0428 loss 1.6363 -> 1.6164 same first choice 0.927
+21:24:31 mmlu right answers 0.790 -> 0.778 of 979 questions
+21:26:22 step 110: KL 0.0520, 1519 s, 55.3 GB
+21:28:13 step 120: KL 0.0521, 1630 s, 55.3 GB
+21:30:08 step 130: KL 0.0508, 1745 s, 55.3 GB
+21:32:00 step 140: KL 0.0523, 1857 s, 55.3 GB
+21:33:54 step 150: KL 0.0503, 1971 s, 55.6 GB
+21:35:46 step 160: KL 0.0440, 2083 s, 55.6 GB
+21:37:43 step 170: KL 0.0369, 2200 s, 55.6 GB
+21:39:43 step 180: KL 0.0401, 2319 s, 55.6 GB
+21:41:44 step 190: KL 0.0360, 2440 s, 55.6 GB
+21:43:35 step 200: KL 0.0343, 2552 s, 55.6 GB
+21:44:14 chat KL 0.0252 loss 1.4238 -> 1.3894 same first choice 0.943
+21:44:14 world KL 0.0485 loss 1.9666 -> 1.9120 same first choice 0.919
+21:44:14 code KL 0.0323 loss 0.7935 -> 0.7585 same first choice 0.954
+21:44:14 math KL 0.0339 loss 0.9601 -> 0.9597 same first choice 0.955
+21:44:14 web KL 0.0390 loss 2.3122 -> 2.3433 same first choice 0.912
+21:44:14 wiki KL 0.0579 loss 2.3619 -> 2.3795 same first choice 0.897
+21:44:14 mmlu KL 0.0726 loss 1.7299 -> 1.7609 same first choice 0.909
+21:44:14 all KL 0.0395 loss 1.6363 -> 1.6237 same first choice 0.930
+21:44:14 mmlu right answers 0.790 -> 0.776 of 979 questions
+21:46:07 step 210: KL 0.0373, 2704 s, 55.6 GB
+21:48:34 step 220: KL 0.0346, 2851 s, 55.6 GB
+21:51:47 step 230: KL 0.0330, 3044 s, 56.2 GB
+21:54:41 step 240: KL 0.0311, 3218 s, 56.2 GB
+21:56:36 step 250: KL 0.0322, 3333 s, 56.2 GB
+21:59:20 step 260: KL 0.0331, 3497 s, 56.2 GB
+22:02:52 step 270: KL 0.0332, 3709 s, 56.2 GB
+22:04:45 step 280: KL 0.0345, 3822 s, 56.2 GB
+22:06:38 step 290: KL 0.0326, 3934 s, 56.2 GB
+22:08:35 step 300: KL 0.0347, 4052 s, 56.2 GB
+22:09:17 chat KL 0.0239 loss 1.4238 -> 1.3897 same first choice 0.944
+22:09:17 world KL 0.0488 loss 1.9666 -> 1.9179 same first choice 0.919
+22:09:17 code KL 0.0328 loss 0.7935 -> 0.7548 same first choice 0.954
+22:09:17 math KL 0.0322 loss 0.9601 -> 0.9401 same first choice 0.955
+22:09:17 web KL 0.0388 loss 2.3122 -> 2.3445 same first choice 0.910
+22:09:17 wiki KL 0.0572 loss 2.3619 -> 2.3804 same first choice 0.897
+22:09:17 mmlu KL 0.0718 loss 1.7299 -> 1.7613 same first choice 0.910
+22:09:17 all KL 0.0389 loss 1.6363 -> 1.6212 same first choice 0.930
+22:09:17 mmlu right answers 0.790 -> 0.777 of 979 questions
+
+== large/compress.py join
+22:10:37 C.zdram: 10.719 GB, 74 s
+
+== large/check.py: the engine (AVX-512) against the simulation on the GPU
+22:32:45 {'kind': 'large', 'source': 'Qwen3-30B-A3B-Instruct-2507', 'license': 'Apache-2.0', 'origin': 'https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct-2507', 'changes': 'weights rounded and fitted anew', 'options': {'rows': 2048, 'step': 3.2e-06, 'dense': 1.5, 'table': 5e-06, 'share': 0.07, 'cache': 6.5, 'tuned': True}}
+22:35:01 8192 tokens, 135.7 s, avx512
+22:35:01 engine against simulation: [0.006452 0.006613 0.00699 0.008367 0.009186 0.009814 0.010155 0.011498
+ 0.01151 0.011749 0.012131 0.01298 0.012991 0.014583 0.015073 0.015506
+ 0.016058 0.016993 0.017625 0.017637 0.018381 0.019333 0.019756 0.022755
+ 0.023804 0.025091 0.026084 0.028861 0.032307 0.038525 0.044954 0.085339] median 0.01578212
+22:35:01 simulation against the original: 0.015716117
+22:35:01 KL at these places: engine 0.0528, simulation 0.0551
+
+== the digest of all states and scores after a fixed sequence of prompts, branches and steps. On the MacBook Air M4 it is edacbd5107602ae4, too
+edacbd5107602ae4 C.zdram: 434 tokens in 7199 ms, cuda (NVIDIA A100-SXM4-80GB), open 4546 ms, gpu 19956 MB, experts copied 0
+edacbd5107602ae4 C.zdram: 434 tokens in 9871 ms, avx512, open 239 ms, gpu 0 MB, experts copied 0
+edacbd5107602ae4 C.zdram: 434 tokens in 26811 ms, avx512, open 1153 ms, gpu 0 MB, experts copied 0
+edacbd5107602ae4 C.zdram: 434 tokens in 28427 ms, cuda (NVIDIA A100-SXM4-80GB), open 2798 ms, gpu 3000 MB, experts copied 15574
+edacbd5107602ae4 C.zdram: 434 tokens in 61829 ms, cuda (NVIDIA A100-SXM4-80GB), open 2708 ms, gpu 1000 MB, experts copied 30634
+
+== large/compress.py compare --after 4 --file: the final file
+22:10:48 layer 0
+22:12:03 layer 12
+22:13:15 layer 24
+22:14:27 layer 36
+22:15:35 295 s
+22:15:41 C.zdram: 10.72 GB, cuda (NVIDIA A100-SXM4-80GB)
+22:17:38 chat KL 0.0606 loss 1.7079 -> 1.6741 same first choice 0.906
+22:17:38 world KL 0.0649 loss 1.5589 -> 1.5824 same first choice 0.903
+22:17:38 code KL 0.0283 loss 0.7252 -> 0.7028 same first choice 0.955
+22:17:38 math KL 0.0375 loss 0.7759 -> 0.7574 same first choice 0.953
+22:17:38 web KL 0.0417 loss 2.0246 -> 2.0449 same first choice 0.905
+22:17:38 wiki KL 0.0962 loss 2.0076 -> 2.0322 same first choice 0.864
+22:17:38 mmlu KL 0.0816 loss 1.7298 -> 1.7702 same first choice 0.901
+22:17:38 all KL 0.0549 loss 1.4667 -> 1.4657 same first choice 0.914
+22:17:38 mmlu right answers 0.788 -> 0.775 of 979 questions
+
+== the same for the file before tuning
+20:53:29 layer 0
+20:53:49 layer 12
+20:54:10 layer 24
+20:54:30 layer 36
+20:54:50 82 s
+20:54:55 C0.zdram: 10.72 GB, cuda (NVIDIA A100-SXM4-80GB)
+20:56:23 chat KL 0.0635 loss 1.7079 -> 1.7299 same first choice 0.910
+20:56:23 world KL 0.0765 loss 1.5589 -> 1.6244 same first choice 0.886
+20:56:23 code KL 0.0296 loss 0.7252 -> 0.7154 same first choice 0.954
+20:56:23 math KL 0.0447 loss 0.7759 -> 0.7928 same first choice 0.948
+20:56:23 web KL 0.0471 loss 2.0246 -> 2.0608 same first choice 0.903
+20:56:23 wiki KL 0.1023 loss 2.0076 -> 2.0599 same first choice 0.861
+20:56:23 mmlu KL 0.0949 loss 1.7298 -> 1.8037 same first choice 0.896
+20:56:23 all KL 0.0606 loss 1.4667 -> 1.4972 same first choice 0.910
+20:56:23 mmlu right answers 0.788 -> 0.773 of 979 questions
+
+== the final file with --skip 0.1
+22:35:13 layer 0
+22:36:22 layer 12
+22:37:27 layer 24
+22:38:20 layer 36
+22:39:21 257 s
+22:39:26 C.zdram: 10.72 GB, cuda (NVIDIA A100-SXM4-80GB)
+22:40:47 chat KL 0.0974 loss 1.7079 -> 1.6799 same first choice 0.883
+22:40:47 world KL 0.1260 loss 1.5589 -> 1.6299 same first choice 0.851
+22:40:47 code KL 0.0502 loss 0.7252 -> 0.7004 same first choice 0.940
+22:40:47 math KL 0.0536 loss 0.7759 -> 0.7520 same first choice 0.941
+22:40:47 web KL 0.0720 loss 2.0246 -> 2.0827 same first choice 0.880
+22:40:47 wiki KL 0.1739 loss 2.0076 -> 2.0997 same first choice 0.825
+22:40:47 mmlu KL 0.1251 loss 1.7298 -> 1.8252 same first choice 0.879
+22:40:47 all KL 0.0955 loss 1.4667 -> 1.4908 same first choice 0.887
+22:40:47 mmlu right answers 0.788 -> 0.769 of 979 questions
+
+== large/compress.py compare --after 4 --gguf
+19:48:05 Qwen3-30B-A3B-Instruct-2507-UD-IQ2_M.gguf: 10.84 GB
+19:48:44 layer 0
+19:55:42 layer 12
+20:03:20 layer 24
+20:10:11 layer 36
+20:16:06 1681 s
+20:16:20 chat KL 0.0773 loss 1.7079 -> 1.7445 same first choice 0.892
+20:16:20 world KL 0.1026 loss 1.5589 -> 1.6362 same first choice 0.874
+20:16:20 code KL 0.0396 loss 0.7252 -> 0.7394 same first choice 0.947
+20:16:20 math KL 0.0435 loss 0.7759 -> 0.8051 same first choice 0.955
+20:16:20 web KL 0.0545 loss 2.0246 -> 2.0630 same first choice 0.884
+20:16:20 wiki KL 0.1133 loss 2.0076 -> 2.0956 same first choice 0.857
+20:16:20 mmlu KL 0.0946 loss 1.7298 -> 1.7793 same first choice 0.892
+20:16:20 all KL 0.0718 loss 1.4667 -> 1.5139 same first choice 0.901
+20:16:20 mmlu right answers 0.788 -> 0.763 of 979 questions
+
+== large/compress.py compare --after 4 --gguf
+19:48:07 Qwen3-30B-A3B-Instruct-2507-UD-Q2_K_XL.gguf: 11.78 GB
+19:48:41 layer 0
+19:54:53 layer 12
+20:02:04 layer 24
+20:08:15 layer 36
+20:13:26 1518 s
+20:13:43 chat KL 0.0842 loss 1.7079 -> 1.7317 same first choice 0.881
+20:13:43 world KL 0.1145 loss 1.5589 -> 1.6293 same first choice 0.853
+20:13:43 code KL 0.0360 loss 0.7252 -> 0.7298 same first choice 0.950
+20:13:43 math KL 0.0393 loss 0.7759 -> 0.7962 same first choice 0.958
+20:13:43 web KL 0.0522 loss 2.0246 -> 2.0764 same first choice 0.892
+20:13:43 wiki KL 0.1129 loss 2.0076 -> 2.0883 same first choice 0.851
+20:13:43 mmlu KL 0.0866 loss 1.7298 -> 1.8035 same first choice 0.895
+20:13:43 all KL 0.0732 loss 1.4667 -> 1.5086 same first choice 0.898
+20:13:43 mmlu right answers 0.788 -> 0.767 of 979 questions
+
+== large/compress.py compare --after 4 --gguf
+20:16:36 Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf: 13.83 GB
+20:17:12 layer 0
+20:23:54 layer 12
+20:30:23 layer 24
+20:35:57 layer 36
+20:41:07 1470 s
+20:41:35 chat KL 0.0363 loss 1.7079 -> 1.7133 same first choice 0.927
+20:41:35 world KL 0.0516 loss 1.5589 -> 1.5910 same first choice 0.896
+20:41:35 code KL 0.0214 loss 0.7252 -> 0.7263 same first choice 0.964
+20:41:35 math KL 0.0186 loss 0.7759 -> 0.7994 same first choice 0.969
+20:41:35 web KL 0.0265 loss 2.0246 -> 2.0433 same first choice 0.925
+20:41:35 wiki KL 0.0530 loss 2.0076 -> 2.0473 same first choice 0.897
+20:41:35 mmlu KL 0.0428 loss 1.7298 -> 1.7662 same first choice 0.927
+20:41:35 all KL 0.0346 loss 1.4667 -> 1.4868 same first choice 0.930
+20:41:35 mmlu right answers 0.788 -> 0.785 of 979 questions
+
+== large/compress.py compare --after 4 --gguf
+20:56:37 Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf: 18.55 GB
+20:57:05 layer 0
+21:02:20 layer 12
+21:08:06 layer 24
+21:14:38 layer 36
+21:20:23 1425 s
+21:21:03 chat KL 0.0172 loss 1.7079 -> 1.7290 same first choice 0.949
+21:21:03 world KL 0.0166 loss 1.5589 -> 1.5699 same first choice 0.947
+21:21:03 code KL 0.0097 loss 0.7252 -> 0.7318 same first choice 0.976
+21:21:03 math KL 0.0091 loss 0.7759 -> 0.7853 same first choice 0.978
+21:21:03 web KL 0.0103 loss 2.0246 -> 2.0315 same first choice 0.950
+21:21:03 wiki KL 0.0195 loss 2.0076 -> 2.0310 same first choice 0.938
+21:21:03 mmlu KL 0.0194 loss 1.7298 -> 1.7458 same first choice 0.950
+21:21:03 all KL 0.0138 loss 1.4667 -> 1.4797 same first choice 0.956
+21:21:03 mmlu right answers 0.788 -> 0.785 of 979 questions
+
+== bench/answers.py
+{"date": "2026-12-23 22:20", "system": "Linux-6.6.159+-x86_64-with-glibc2.39", "commit": "795dc70", "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz", "threads": 12, "memory": 179370455040, "gpu": "NVIDIA A100-SXM4-80GB", "ended": "22:28"}
+{"name": "b", "limit_mb": 0.0, "draft": false, "options": ["--gpu"], "answers": 8, "tokens": 1167, "passes": 1132, "guessed": 96, "right": 35, "experts": 16806, "experts_read": 0, "experts_copied": 0, "tokens_per_pass": 1.03, "tokens_per_second": 87.895, "tokens_per_second_range": [87.19, 99.42], "first_ms": 54.25, "process_peak": -1, "in_cache": 0.99, "same_text": true}
+{"name": "b", "limit_mb": 0.0, "draft": false, "options": ["--gpu", "--gpu-memory", "8000"], "answers": 8, "tokens": 1167, "passes": 1153, "guessed": 26, "right": 14, "experts": 396851, "experts_read": 0, "experts_copied": 28641, "tokens_per_pass": 1.01, "tokens_per_second": 48.625, "tokens_per_second_range": [45.32, 52.71], "first_ms": 1515.45, "process_peak": -1, "in_cache": 0.99, "same_text": true}
+{"name": "b", "limit_mb": 0.0, "draft": false, "options": ["--gpu", "--gpu-memory", "4000"], "answers": 8, "tokens": 1167, "passes": 1154, "guessed": 27, "right": 13, "experts": 397345, "experts_read": 0, "experts_copied": 84455, "tokens_per_pass": 1.01, "tokens_per_second": 32.74, "tokens_per_second_range": [27.79, 33.87], "first_ms": 1527.05, "process_peak": -1, "in_cache": 0.99, "same_text": true}
+{"name": "b", "limit_mb": 0.0, "draft": false, "options": ["--gpu", "--gpu-memory", "2000"], "answers": 8, "tokens": 1167, "passes": 1155, "guessed": 22, "right": 12, "experts": 396750, "experts_read": 0, "experts_copied": 203176, "tokens_per_pass": 1.01, "tokens_per_second": 19.405, "tokens_per_second_range": [17.67, 21.28], "first_ms": 1526.85, "process_peak": -1, "in_cache": 0.99, "same_text": true}
+{"name": "b", "limit_mb": 4000.0, "draft": false, "options": ["--gpu", "--gpu-memory", "4000"], "answers": 8, "tokens": 1167, "passes": 1140, "guessed": 89, "right": 27, "experts": 403944, "experts_read": 38016, "experts_copied": 87678, "tokens_per_pass": 1.02, "tokens_per_second": 19.4, "tokens_per_second_range": [14.69, 22.13], "first_ms": 1847.25, "process_peak": 4042846208, "in_cache": 0.99, "same_text": true}
+{"name": "b", "limit_mb": 0.0, "draft": false, "options": [], "answers": 8, "tokens": 1167, "passes": 1154, "guessed": 21, "right": 13, "experts": 395943, "experts_read": 0, "experts_copied": 0, "tokens_per_pass": 1.01, "tokens_per_second": 14.545, "tokens_per_second_range": [14.22, 16.79], "first_ms": 4472.65, "process_peak": -1, "in_cache": 0.989, "same_text": true}
+
+== zerodram bench
+bench --gpu 1024
+{"file":"C.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":4461.0,"prompt_tokens":884,"prompt_ms":364.56,"token_ms_at_32":11.282,"token_ms_at_884":15.748,"process_bytes":33013760,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":51904512,"cache_on_disk":0,"experts":19657,"experts_read":0,"gpu_bytes":14972758592,"experts_copied":0}
+bench --gpu 4096
+{"file":"C.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":4561.4,"prompt_tokens":1024,"prompt_ms":426.35,"token_ms_at_32":11.279,"token_ms_at_1024":16.446,"process_bytes":34172928,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":64880640,"cache_on_disk":0,"experts":19821,"experts_read":0,"gpu_bytes":14972758592,"experts_copied":0}
+bench --gpu --gpu-memory 4000 1024
+{"file":"C.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":789.9,"prompt_tokens":884,"prompt_ms":896.24,"token_ms_at_32":14.327,"token_ms_at_884":17.785,"process_bytes":32632832,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":51904512,"cache_on_disk":0,"experts":119128,"experts_read":0,"gpu_bytes":3999820352,"experts_copied":32182}
+bench --gpu --gpu-memory 4000 4096
+{"file":"C.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":784.4,"prompt_tokens":1024,"prompt_ms":968.95,"token_ms_at_32":14.004,"token_ms_at_1024":18.449,"process_bytes":33771520,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":64880640,"cache_on_disk":0,"experts":119271,"experts_read":0,"gpu_bytes":3999820352,"experts_copied":32793}
+bench 1024
+{"file":"C.zdram","tier":"avx512","threads":8,"open_ms":239.2,"prompt_tokens":884,"prompt_ms":15240.85,"token_ms_at_32":53.201,"token_ms_at_884":60.246,"process_bytes":44703744,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":41680384,"cache_on_disk":0,"experts":118791,"experts_read":0,"gpu_bytes":0,"experts_copied":0}
+bench 4096
+{"file":"C.zdram","tier":"avx512","threads":8,"open_ms":238.1,"prompt_tokens":1024,"prompt_ms":17895.27,"token_ms_at_32":55.061,"token_ms_at_1024":60.251,"process_bytes":51322880,"process_peak":-1,"weights_file":10718756864,"weights_held":0,"cache_bytes":48192944,"cache_on_disk":0,"experts":118930,"experts_read":0,"gpu_bytes":0,"experts_copied":0}

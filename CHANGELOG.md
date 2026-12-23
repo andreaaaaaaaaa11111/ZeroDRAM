@@ -3,6 +3,25 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 2.0.0
+
+* **Large models.** The engine runs Qwen3-30B-A3B-Instruct, a model with 30 billion parameters, from a file of 10.7 GB, and with
+  `--memory` in much less memory than that: 200 MB is enough, with 4 GB it writes 15.3 tokens per second on a
+  MacBook Air M4. Most of these parameters belong to experts, of which a token needs few. They are read from the disk
+  when a token needs them, the next ones are foreseen, and the memory goes to those that are used most. Models of the
+  same family without experts work, too. [docs/large.md](docs/large.md) explains it.
+* **A file format for one to three bits per weight** (kind 2). Every block of 128 weights has a width and a step of its own, or is not
+  stored at all. Existing files keep their format and their results.
+* **NVIDIA GPUs** (`--gpu`), for large models. The weights stay packed in the memory of the GPU, `--gpu-memory` limits it, and the
+  results have the same bits as those of the CPU.
+* **x86-64.** The engine runs on processors with AVX2, and faster on those with AVX-VNNI or AVX-512. The bits are those of arm64.
+* `--skip X` leaves out experts whose share of the result is below X. This is faster and the only option that changes answers.
+* The tokenizer and the chat format of Qwen.
+* With `--memory` the conversations of large models stay in memory while the limit has room for them, in place of the experts that are
+  used least.
+* Without `--memory`, a file that is larger than half of the memory of the computer gets a limit of that half.
+* The structure of `zd_info` has more numbers, so programs that use the C interface must be compiled again.
+
 ## 1.1.0
 
 * **Guesses form a tree.** A pass can check alternatives for the next tokens and what follows each of them. The rows of a pass see
