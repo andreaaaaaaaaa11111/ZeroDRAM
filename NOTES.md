@@ -154,3 +154,21 @@ With 4,000 MB on the GPU about 33 experts per token are missing. One thread copi
 e3cfa83 up to eight threads do it. To be measured again.
 
 parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-256.
+
+## Dec 23, 21:20 (20:20 UTC): state when the work stopped (usage limit)
+
+* `compare --file` was hopeless (zd_scores decoded a panel for every column). Now all scores of many states at once: 2 minutes.
+* B0 (untuned), the engine itself on unused texts (`--after 4`): KL chat .0608 world .0864 code .0296 math .0496 web .0510
+  wiki .2609 mmlu .0928, all .0897, loss 1.4667 -> 1.5231, same first choice .896, right answers .768 (original .788).
+  GGUF UD-Q2_K_XL on the same: all .0732, loss 1.5086, .898, .767. Others: /content/cmp*.log.
+* Open question: the simulation gave .0835 for the same mmlu texts, the engine .0928. /content/checkB.log compares both with the same
+  original (check.py). If the engine is really worse, find out why before the release.
+* On Colab: window 1 run C (starts when 63 GB of the GPU are free), window 4 `chain.sh`: C0.zdram, tuning, C.zdram, check, comparisons,
+  logs in /content/{C,tuneC,checkC,cmp_*}.log. Two hours after the end it gives the machine back. `touch /content/stay` prevents that.
+* NEXT IN THE ENGINE (not started): conversations in memory within the limit. With --memory all records are read from the temporary
+  file in every pass, 41 KB per token of the conversation with the 30B: 2,000 tokens = 81 MB per token written. Plan: `held` first
+  panels of a session in `ram` (own(), read(), fetch(), rewind(), fork), Spill::load/store only from `held` on (start rounded down
+  to a page), without a file access if all are held. `Store::lend(bytes)` takes the room from the experts (never below the least
+  buffer) and `give` returns it. Grow `held` at the start of a pass while before/R <= held. Then the automatic limit can use it too
+  (main.cpp: a.ram = true is not needed any more).
+* Review of the 2.0 code finished except tests/cuda.hpp. main.cpp, cuda.cu, tokenizer fixes are pushed (large e695be4).
