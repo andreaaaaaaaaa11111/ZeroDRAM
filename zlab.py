@@ -333,7 +333,7 @@ def orders(net, L, s):
     return value, torch.stack(hidden), ins, outs
 
 
-def statistics(files, ids, out, layers=None, more=None, batch=8):
+def statistics(files, ids, out, layers=None, more=None, batch=16):
     """What the compression needs to know: Fisher information of the outputs of all products and of the cache, moments
     of the inputs, routes, orders of the dimensions. ids [rows, T]. more: texts for the tuning, only the answers of the
     original are kept."""
@@ -345,7 +345,7 @@ def statistics(files, ids, out, layers=None, more=None, batch=8):
     table = files('model.embed_tokens.weight').float()
     states = [[table[ids[p].flatten()].bfloat16().cpu() for p in parts]]
     more = torch.as_tensor(more if more is not None and len(more) else ids[:0].cpu(), device=dev).long()
-    extra = [table[more[p].flatten()].bfloat16().cpu() for p in chunks(len(more), 16)]
+    extra = [table[more[p].flatten()].bfloat16() for p in chunks(len(more), 64)]  # they stay on the GPU
     del table
     S = dict(N=N)
     start = time.time()
@@ -374,13 +374,14 @@ def statistics(files, ids, out, layers=None, more=None, batch=8):
         S['routes', i], S['shape', i] = torch.cat(routes), shapes.get()
         S.update({(k, i): v for k, v in z.items()})
         states.append(nxt)
-        extra = [layer(net, L, x.to(dev).float()).bfloat16().cpu() for x in extra]
-        if i % 8 == 7:
+        for j, x in enumerate(extra):
+            extra[j] = layer(net, L, x.float()).bfloat16()
+        if i % 4 == 3:
             log(f'forward {i + 1}, {time.time() - start:.0f} s')
     head, last = last_product(files)
     gen = torch.Generator(dev).manual_seed(0)
     grads, wide, second, nll = [], torch.zeros(len(head), device=dev), 0, 0.
-    S['ids'], S['want'] = torch.cat([ids, more]).cpu(), torch.cat(states[-1] + extra)
+    S['ids'], S['want'] = torch.cat([ids, more]).cpu(), torch.cat(states[-1] + [x.cpu() for x in extra])
     del extra
     for b, a in enumerate(states.pop()):
         a = a.to(dev).float()
@@ -456,7 +457,7 @@ def statistics(files, ids, out, layers=None, more=None, batch=8):
         S.update({(k, i): v for k, v in s.items()})
         S['value', i], S['hidden', i], x, y = orders(net, L, s | {k: S[k, i] for k in ('z1', 'u1', 'z2', 'u2', 'z3', 'u3')})
         ins, outs = ins + x, outs + y
-        if i % 8 == 0:
+        if i % 4 == 0:
             log(f'backward {i}, {time.time() - start:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
     S['emb'] = sum(g.to(dev).T @ g.to(dev) for g in grads) / N
     S['resid'] = nest(outs, ins, 32)
