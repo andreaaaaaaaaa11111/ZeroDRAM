@@ -1,5 +1,7 @@
 """What the measurements share: the program, the machine, medians with ranges."""
+import ctypes as C
 import json
+import mmap
 import os
 import platform
 import statistics
@@ -45,6 +47,24 @@ def call(program, *args):
     if r.returncode:
         raise SystemExit(' '.join(args) + ': ' + r.stderr)
     return json.loads(r.stdout)
+
+
+def cached(path):
+    """The share of a file that is in the cache of the system. This does not read the file."""
+    libc = C.CDLL(None, use_errno=True)
+    libc.mmap.restype = C.c_void_p
+    libc.mmap.argtypes = C.c_void_p, C.c_size_t, C.c_int, C.c_int, C.c_int, C.c_longlong
+    libc.mincore.argtypes = C.c_void_p, C.c_size_t, C.c_char_p
+    libc.munmap.argtypes = C.c_void_p, C.c_size_t
+    with open(path, 'rb') as f:
+        n = os.path.getsize(path)
+        p = libc.mmap(None, n, mmap.PROT_READ, mmap.MAP_SHARED, f.fileno(), 0)
+    pages = C.create_string_buffer(-(-n // mmap.PAGESIZE))
+    failed = libc.mincore(p, n, pages)
+    libc.munmap(p, n)
+    if failed:
+        raise OSError(C.get_errno(), 'mincore')
+    return round(sum(b & 1 for b in pages.raw) / len(pages), 3)
 
 
 def middle(values):
