@@ -714,6 +714,8 @@ class Table:
         self.order = ((W.square() / d.square()).sum(1) * importance).argsort()
         self.c = (.5 / importance.sqrt())[self.order]
         V = W[self.order].T.contiguous()
+        # the sum of 8-bit inputs times weights has to stay below 2^31
+        self.c = torch.maximum(self.c, (V.abs() / (o.table * d)[:, None]).sum(0) * (4 * 255 / 2**31 / .95))
         self.a = torch.maximum(o.table * d, (V.abs() / self.c).amax(1) / 3800)
         self.q, self.kind = rounded(V[None], U, self.a[None], self.c[None], o.lam)
         self.bits = size(self.kind, n).item()
