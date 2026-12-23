@@ -98,8 +98,13 @@ apart (branch `apart`): every sample text gets the results of a fit without it (
 the moments). The errors on the sample texts are then as large as those on new texts, as intended, but both are larger than before:
 the later layers learn to correct errors that nobody can predict. Not used.
 
+More of these, with 1,024 rows of big3 and damp .1: pull 1, hold .3 (x0) .0161/.0303/.0410, 2.203 bits: no gain. Inputs without
+rounding to 8 bits (x2) .0129/.0275/.0369, 2.228 bits: the 8 bits cost 5 % of the error, so they stay.
+
 Whole model, 256 rows of big2, 4e-6/5e-6 (e1, 8.13 GB): KL chat/world/code/math/web/wiki .0436/.0941/.0863/.1344/.1117/.1790,
 mmlu .2560, right answers .680. With prior 4096 (e2, 8.10 GB): .0449/.0905/.0844/.1377/.1120/.1854, .2660, .678.
+GGUF Q4_K_M (18.55 GB): KL chat/world/code/math/web/wiki .0127/.0321/.0104/.0096/.0131/.0183, all .0161, same first choice .955, loss
+1.6445 (original 1.6375), mmlu .0194, right answers .785 (original .788).
 GGUF UD-Q3_K_XL (13.83 GB): KL .0375, same first choice .933, loss 1.6516, mmlu .0428, right answers .785.
 
 The first whole file (A.zdram, 4.57 GB) opens and writes sensible text. Its token table had columns longer than 65,504
@@ -115,3 +120,11 @@ Next, in this order:
    GGUF files of the same model with the same evaluator.
 4. Measurements with 8, 4, 2 and 1 GB on the Mac (needs an OK for the download of the file) and on the GPU.
 5. docs/format.md for version 6, README, version 2.0, release. Remove the branch `lab`.
+
+## The final file (B)
+
+Statistics s3.pt: 384 rows of big3 (the last ones), and 2,048 rows for the tuning, 22 minutes. Compression with next21.sh: 2,048 rows of
+big3, step 3.2e-6, tables 5e-6, floor 4e-6, dense 1.5, share .07, damp .1, pull .3.
+
+Kernels for AVX-512 (x86.sh, Xeon with 12 threads, A.zdram, 434 tokens with random numbers): 8.8 to 10.2 s, AVX2 12.8 s; with 6 threads 11.2,
+AVX-VNNI 15.7, AVX2 17.0 s. The same digests. Opening took 5.5 s without SHA instructions, now .18 s (CRC-32C of every mebibyte).
