@@ -670,6 +670,13 @@ def apart(text, make, mean, U, total, weight, most=1 << 15):
             return o
 
         v = pad(torch.cat([(x - mean) @ U.T * (root / total**.5), root / weight**.5], 1))
+        if os.environ.get('DEBUG'):
+            top = torch.linalg.eigvalsh(v.double() @ v.double().transpose(1, 2))[:, -1]
+            if top.max() > .97:
+                j = top.argmax()
+                log(f'texts of {c}: largest eigenvalue {top[j].item():.5f}, trace {v[j].square().sum().item():.3f}, samples '
+                    f'{count[pick[j]].item()}, of the mean {v[j, :, -1].square().sum().item():.5f}, largest sample '
+                    f'{v[j].square().sum(1).max().item():.5f}')
         K, info = torch.linalg.cholesky_ex(torch.eye(c, device=dev) - .98 * v @ v.transpose(1, 2))
         K[info > 0] = torch.eye(c, device=dev)
         K = torch.cholesky_inverse(K)
