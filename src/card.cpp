@@ -86,7 +86,7 @@ Card::Card(zd_model& m, int number, int64_t memory) : library(driver()) {
     o.read = [](void* self, int64_t at, size_t n, uint8_t* to) { static_cast<zd_model*>(self)->read(at, n, to); };
     o.take = [](void* self, int e) { return static_cast<zd_model*>(self)->store->take(e); };
     o.drop = [](void* self, int e) { static_cast<zd_model*>(self)->store->drop(e); };
-    o.plan = [](void* self, const int* e, int n) { static_cast<zd_model*>(self)->store->plan(e, n, true); };
+    o.plan = [](void* self, const int* e, int n) { static_cast<zd_model*>(self)->store->plan(e, nullptr, n); };
     sure(start(&o, number, &gpu));
     tokens.resize(size_t(h.vocab));
     for (int64_t i = 0; i < h.vocab; i++) tokens[m.where[i]] = uint32_t(i);

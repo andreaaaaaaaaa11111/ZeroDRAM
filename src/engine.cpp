@@ -513,23 +513,91 @@ struct Decoder {
         for (int i = 0; i < n * K; i++) at[size_t(pick[i]) + 1]++;
         job.clear();
         order.clear();
+        crew.clear();
         for (int e = 0; e < E; e++) {
             const int c = at[size_t(e) + 1];
             at[size_t(e) + 1] += at[size_t(e)];
             if (!c) continue;
             job.push_back({l * E + e, at[size_t(e)], c});
             order.push_back(l * E + e);
+            crew.push_back(c);
         }
         user.resize(size_t(n * K));
         for (int i = 0; i < n * K; i++) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
-        m.store->plan(order.data(), int(order.size()), true);
+        m.store->plan(order.data(), crew.data(), int(order.size()));
         if (direct)
             couple(more);
         else
             crowd();
     }
 
-    std::vector<int> seen, order;
+    std::vector<int> seen, order, crew; // crew: rows of every expert
+
+    // Before layer l: asks for the experts that this layer and the next ones will probably take. The routers know most
+    // of them from the state that is there now, so the disk works while the attention is computed.
+    static constexpr int AHEAD = 3;
+
+    void foresee(int l) {
+        if (!m.store || !m.ways.n) return;
+        const int E = int(m.h.experts), K = int(m.h.top), layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1);
+        const auto side = [&](int t) { return reinterpret_cast<const float16_t*>(m.ways.p) + size_t(t) * size_t(2 * D); };
+        float* score = reinterpret_cast<float*>(extra);
+        if (direct) {
+            uint8_t* own = reinterpret_cast<uint8_t*>(score + size_t(layers * n) * size_t(E));
+            z.pool.run(layers, [&](int i, int id) {
+                const size_t wide = size_t(D);
+                Arena& a = z.arena[size_t(id)];
+                Matrix router = m.l[size_t(l + i)].m[2];
+                uint8_t* code = own + size_t(i * n) * wide * 7;
+                Row in[FEW];
+                float unit[FEW];
+                const int32_t no[FEW] = {};
+                for (int r = 0; r < n; r++, code += 7 * wide) {
+                    Range v;
+                    float* y = reinterpret_cast<float*>(code + 3 * wide);
+                    norm(x + size_t(r) * wide, side(l + i), side(l + i) + D, y, 1, D, m.h.eps, &v);
+                    const Quant q = quant(v);
+                    zd::encode<false>(y, code, wide, q);
+                    in[r] = halve(code, D, q.zero, code, reinterpret_cast<int8_t*>(code + wide),
+                                  reinterpret_cast<int32_t*>(code + 2 * wide));
+                    unit[r] = q.scale;
+                }
+                for (const Part& c : router.part) {
+                    router.t.base = m.feed->kept(c.piece);
+                    for (int p = c.first; p < c.last; p++) {
+                        tree_dot(router.t, p, n, in, a.acc);
+                        neon_floats(a.acc, n, router.columns(p, nullptr), no, unit, 1, 1,
+                                    score + size_t(i * n) * size_t(E) + p * R, size_t(E), false);
+                    }
+                }
+            });
+        } else {
+            const bool keep = std::exchange(copied, false);
+            encode(D, D, [&](int r, int c, Arena& a, Range* v) {
+                norm(x + size_t(r) * size_t(D), side(l), side(l) + D, a.row, c, D, m.h.eps, v);
+                return a.row;
+            });
+            copied = keep;
+            product(m.l[size_t(l)].m[2], 1, [&](int p, Arena& a, int r, int c) {
+                times(m.l[size_t(l)].m[2], p, a, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
+            });
+        }
+        const int count = layers * n;
+        int* pick = reinterpret_cast<int*>(score + size_t(count) * size_t(E));
+        float* share = reinterpret_cast<float*>(pick + count * K);
+        const auto some = [&](int r, int c) { choose(score + size_t(r) * size_t(E), c, pick + r * K, share + r * K); };
+        if (direct)
+            some(0, count);
+        else
+            rows([&](int r, int c, Arena&) { some(r, c); });
+        order.clear();
+        for (int i = 0; i < layers; i++) {
+            seen.assign(size_t(E), 0);
+            for (int j = i * n * K; j < (i + 1) * n * K; j++)
+                if (!seen[size_t(pick[j])]++) order.push_back((l + i) * E + pick[j]);
+        }
+        m.store->foresee(order.data(), int(order.size()));
+    }
 
     // The weights of a job. False: the pass has failed.
     bool fetch(Job& j) {
@@ -1355,6 +1423,7 @@ struct Decoder {
             need(l != 1 || !m.fault.exchange(false, std::memory_order_relaxed), "interrupted");
             Layer& f = m.l[size_t(l)];
             m.enter(l);
+            if (l) foresee(l);
             input(l, false);
             need(!broken, "the weight file is damaged or cannot be read");
             product(f.m[0], 1, [&](int p, Arena& a, int r, int c) {
@@ -1368,6 +1437,7 @@ struct Decoder {
                 neon_whole(a.acc, c, direct ? nullptr : a.sum, &shift[size_t(r)], reinterpret_cast<int32_t*>(o),
                            size_t(width));
             });
+            if (!l) foresee(l); // its rows have come from the token table just now
             if (spill) spill->acquire(l);
             for (Branch& b : branch) enter(l, b);
             const int runs = int(run.size()) - 1;
@@ -1455,7 +1525,7 @@ struct Decoder {
             }
         });
         need(!broken, "the weight file is damaged or cannot be read");
-        if (m.store) m.store->clear();
+        if (m.store) m.store->clear(n);
         std::vector<GpuRow> row;
         for (int r = 0; r < n; r++) {
             const Line& q = line[size_t(r)];
@@ -1494,7 +1564,7 @@ struct Decoder {
         codes = z.work.p + own + wide;
         plain = also ? codes + packed : nullptr;
         extra = codes + packed + also;
-        if (m.store) m.store->clear();
+        if (m.store) m.store->clear(n);
 
         struct Undo {
             std::vector<Branch>& branch;
@@ -1512,7 +1582,9 @@ struct Decoder {
     // results. The last layer of a long pass can have a few rows.
     size_t spare(size_t N) const {
         const size_t E = size_t(m.h.experts), K = size_t(m.h.top);
-        return E ? N * (E + 2 * K) * 4 + std::min(N, size_t(FEW)) * K * size_t(7 * M + 4 * D) : 0;
+        return E ? N * (E + 2 * K) * 4 + std::min(N, size_t(FEW)) * (K * size_t(7 * M + 4 * D) +
+                                                                     size_t(AHEAD) * (size_t(7 * D) + 4 * E + 8 * K))
+                 : 0;
     }
 
     // f(spill) while the temporary files are in use.
@@ -2048,8 +2120,19 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         least += int64_t(buffer);
     }
     if (!whole) {
+        // The routers stay in memory: they know early which experts must be read.
+        for (size_t i = 0; E && i < all.size(); i++)
+            for (const Part& c : all[i]->part)
+                if (i && i % each == 0) {
+                    keep[size_t(c.piece)] = true;
+                    kept += room(piece[size_t(c.piece)]);
+                }
+        if (E) ways = Map(size_t(h.layers * h.dim * 4));
+        least += int64_t(kept + ways.n);
+        const size_t routers = kept;
         double sum = 0, seen = 0;
-        for (auto& p : piece) sum += double(room(p));
+        for (size_t i = 0; i < piece.size(); i++)
+            if (!keep[i]) sum += double(room(piece[i]));
         least += int64_t(room(rest) + vectors + widest * size_t(slots)) + (compact ? 0 : longest * 256);
         if (flags & ZD_DISK)
             least += talks * 2 *
@@ -2075,15 +2158,16 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         // Evenly spread, so reading overlaps with computing.
         for (size_t i = 0; i < piece.size(); i++) {
             const size_t n = room(piece[i]);
+            if (keep[i]) continue;
             seen += double(n);
-            if (double(kept + n) <= share * seen) {
+            if (double(kept - routers + n) <= share * seen) {
                 keep[i] = true;
                 kept += n;
             }
         }
         if (kept) held = Map(kept);
         // What is left is for the experts.
-        if (E) buffer += size_t(std::min(area + int64_t(buffer), std::max<int64_t>(0, memory - least - int64_t(kept))));
+        if (E) buffer += size_t(std::min(area + int64_t(buffer), std::max<int64_t>(0, memory - least - int64_t(kept - routers))));
     }
     Sha sha;
     std::memset(top + offsetof(Header, digest), 0, sizeof h.digest);
@@ -2113,6 +2197,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                     numbers(reinterpret_cast<const float16_t*>(v), int64_t(vectors / 2));
                 else
                     numbers(reinterpret_cast<const float*>(v), int64_t(vectors / 4));
+                if (ways.n) std::memcpy(ways.p + i / each * size_t(h.dim) * 4, v + h.dim * 4, size_t(h.dim) * 4);
             }
             for (int j = c.first; j < c.last; j++) {
                 need(w.start(j) >= p.from && tree_check(w.t, j, p.from, p.to), DAMAGED);
@@ -2156,7 +2241,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     if (E) {
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
-        store.reset(new Store(copy, base, expert, int(h.layers * E), whole ? 0 : buffer,
+        store.reset(new Store(copy, base, expert, int(h.layers * E), int(E), whole ? 0 : buffer,
                               [this](int e, const uint8_t* p) { return sound(e, p); }));
     }
     // The feed closes it.

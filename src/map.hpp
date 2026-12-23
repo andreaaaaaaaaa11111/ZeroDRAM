@@ -19,7 +19,7 @@ struct Map {
         if (!bytes) return;
         const size_t q = size_t(sysconf(_SC_PAGESIZE));
         n = (bytes + q - 1) / q * q;
-        void* m = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        void* m = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
         if (m == MAP_FAILED) throw std::bad_alloc();
         p = static_cast<uint8_t*>(m);
     }
@@ -41,7 +41,12 @@ struct Map {
 
     // Zeros again, without memory.
     void clear() {
-        if (p && mmap(p, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
+        if (p) release(p, n);
+    }
+
+    // The same for some pages.
+    static void release(void* at, size_t size) {
+        if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
             throw std::bad_alloc();
     }
 };

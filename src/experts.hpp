@@ -1,11 +1,11 @@
 // The experts of a large model. A token needs only a few of them in every layer, so they stay in the file, and a buffer
-// of fixed size holds those that are used often. The buffer has no holes: the place where the next expert goes moves
-// through it in circles, the experts that it meets are either forgotten or moved to the start of the free space.
+// of limited size holds those that are used most. The buffer consists of frames with room for any expert, but only the
+// pages that an expert needs take memory: nothing has to move, and a frame that gets the next expert keeps its pages.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
+#include "uses.hpp"
 #include <deque>
-#include <list>
 
 namespace zd {
 // CRC-32C.
@@ -13,66 +13,85 @@ uint32_t checksum(const uint8_t* p, size_t n);
 
 class Store {
 public:
-    // size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. check: is this expert undamaged?
-    Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, size_t size,
-          std::function<bool(int, const uint8_t*)> check);
+    // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. test: is
+    // this expert undamaged?
+    Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size,
+          std::function<bool(int, const uint8_t*)> test);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
 
-    // The pass will take these experts, in this order. urgent false: it may need them later.
-    void plan(const int* expert, int count, bool urgent);
+    // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null.
+    void plan(const int* expert, const int* rows, int count);
+    // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way.
+    void foresee(const int* expert, int count);
+    // Is it better to foresee, or are all experts in memory anyway?
+    bool scarce() const { return buffer.n; }
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
     const uint8_t* take(int e);
     void drop(int e);
-    // Forgets plans of a pass that did not come to its end.
-    void clear();
+    // A pass has come to its end, or not. tokens: its rows.
+    void clear(int tokens);
 
     // So many experts can be in use at the same time.
     int fit() const { return most; }
 
-    size_t bytes() const { return buffer.n; }
+    // Largest size of the buffer.
+    size_t bytes() const { return all * size_t(PAGE); }
 
-    // Experts that were taken, and those that had to be read for it.
-    std::atomic<int64_t> uses{0}, reads{0}, moved{0};
+    // Experts that were taken, those that were read from the file, and those that somebody had to wait for.
+    std::atomic<int64_t> uses{0}, reads{0}, waits{0};
 
     static constexpr int READERS = 3;
     // The smallest useful buffer.
-    static size_t least(size_t largest, int inUse) { return size_t(inUse + READERS + 1) * pages(largest) * size_t(PAGE); }
+    static size_t least(size_t largest, int inUse) { return size_t(inUse + READERS) * pages(largest) * size_t(PAGE); }
 
 private:
     enum State : uint8_t { OUT, QUEUED, COMING, IN };
 
     struct Entry {
         std::atomic<State> state{OUT};
-        bool good = false; // its checksum was right
-        uint8_t credit = 0;
+        bool good = false;  // its checksum was right
+        bool hope = false;  // foreseen, and its layer has not come yet
         uint16_t pins = 0, wishes = 0;
-        uint32_t at = 0, size = 0; // place in the buffer and size, in pages
+        uint32_t turn = 0;  // its place in the plan
+        uint32_t size = 0;  // pages
+        int frame = -1;
+    };
+
+    struct Frame {
+        int expert = -1;
+        uint32_t pages = 0; // that take memory
     };
 
     static size_t pages(size_t bytes) { return (bytes + size_t(SPARE) + size_t(PAGE) - 1) / size_t(PAGE); }
 
-    uint8_t* place(const Entry& e) const { return buffer.p + size_t(e.at) * size_t(PAGE); }
+    uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
 
-    bool reserve(Entry& e, int id, bool force);
+    void shrink(int f, size_t size);
+    bool reserve(int id, bool force);
+    bool next(int& id);
     void read();
 
     int file;
     const uint8_t* base;
     const ExpertFile* files;
+    const int layer;
     std::vector<Entry> entry;
     std::function<bool(int, const uint8_t*)> check;
+    Uses use;
     Map buffer;
+    std::vector<Frame> frame;
+    std::vector<int> idle; // frames without an expert
+    size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
     int most = 1 << 20;
-    std::list<int> order;          // the experts in the buffer by their place
-    std::list<int>::iterator next; // the first one after the free space
-    uint32_t lo = 0, hi = 0, all = 0; // the free space, size of the buffer
-    std::deque<int> first, later;     // what must be read, and what may be useful
+    uint32_t turns = 0;
+    std::deque<int> first, later; // what must be read, and what may be useful
+    std::vector<int> hopes;
     std::mutex lock;
-    std::condition_variable work, done, room;
+    std::condition_variable work, done;
     bool stop = false, failed = false;
     std::vector<std::thread> reader;
 };
