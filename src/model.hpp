@@ -24,8 +24,9 @@ inline void need(bool v, const char* s) {
 // File layout: this header, the token table and the layers one after the other, then at `small` everything else.
 // Numbers that belong to a panel lie right before its blocks, and the vectors of a layer before its first panel, so
 // they are read, used and forgotten together. All numbers are little endian, offsets count from the start of the file.
-// Kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. Storage 0 is plain, 1
-// is coded. docs/format.md describes the format.
+// Kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. Kind 2 is for large
+// models: the same, but with weight blocks as in grid.hpp, normalised queries and keys, and layers of experts. Storage 0
+// is plain, 1 is coded. docs/format.md describes the format.
 struct MatrixFile {
     int64_t tree;     // directory of the panels
     float unit, base; // of the scales and the biases of the columns
@@ -44,7 +45,14 @@ struct Header {
     float scale, eps;
     int32_t zero;
     int32_t guess;      // table of likely next tokens, the last item, in units of 4096 bytes. 0: there is none
-    uint8_t digest[32]; // SHA-256 of the file with these bytes set to zero
+    uint8_t digest[32]; // SHA-256 of the file with these bytes set to zero. Kind 2: only of its part up to `far`
+    // Kind 2, version 6.
+    int64_t head;         // dimensions of an attention head, 64 or 128
+    int64_t experts, top; // of a layer, and how many of them a token uses. 0: ordinary layers
+    int64_t far;          // from here on: what never needs to be in memory, the first token table and the experts
+    MatrixFile first;     // table of the input tokens. tree 0: it is the same as the last one
+    int64_t seat;         // place of every token in it
+    int64_t expert;       // [layers][experts] ExpertFile
 };
 
 struct LayerFile {
@@ -81,9 +89,23 @@ struct Likely {
     float chance;
 };
 
+// Where an expert lies in the file: a multiple of 16384. check: CRC-32C of its bytes.
+struct ExpertFile {
+    int64_t at;
+    uint32_t bytes, check;
+};
+
+// An expert starts with this. The means of its hidden units follow (float16), then the places of the panels of its two
+// matrices (uint32, in units of 16 bytes from the start of the expert), and the panels.
+struct ExpertHead {
+    float unit[2], base[2]; // of gate/up and down
+};
+
 constexpr int64_t HEAD = 4096; // the weights start here
-static_assert(sizeof(Header) == 248 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256);
+static_assert(sizeof(Header) == 312 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
+              sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16);
 class Spill;
+class Store;
 
 // Panels of a matrix that lie in one piece of the file.
 struct Part {
@@ -98,7 +120,9 @@ struct Matrix {
     float unit = 1, base = 1;
 
     // Offset of a panel with its numbers.
-    int64_t start(int p) const { return p == t.panels ? end : (t.codes ? t.at[p] : t.dir[p].at) - lead; }
+    int64_t start(int p) const {
+        return p == t.panels ? end : (t.grid ? int64_t(t.grid[p]) * 16 : t.codes ? t.at[p] : t.dir[p].at) - lead;
+    }
 
     template <class T> const T* side(int p) const { return reinterpret_cast<const T*>(t.base + start(p)); }
 
@@ -109,15 +133,21 @@ struct Matrix {
     }
 };
 
-// One head in the record of a layer: scales of keys and values, keys, values.
+// One head in the record of a layer: scales of keys and values, keys, values. Heads of 128 dimensions have two streams
+// for each, one after the other.
 struct Slot {
-    Stream k, v;
+    Stream k[2], v[2];
     size_t at;
+    int keys = 0, values = 0; // bytes
     static constexpr size_t scales = 2 * R * sizeof(float16_t);
+
+    size_t bytes() const { return scales + size_t(keys + values); }
 };
 
 // The inputs of the four products are x/rms(x)*n1-z1, attention*ao-zo, x/rms(x)*n2-z2 and activation-zd. Kind 0 has
-// only n1 and n2, in FP32. In kind 1 all vectors are in half precision.
+// only n1 and n2, in FP32. In the others all vectors are in half precision. Kind 2: queries and keys are
+// q/rms(q)*nq and k/rms(k)*nk, with one row for every key/value head. Layers of experts have the router as third
+// matrix, no fourth one and no zd.
 struct Layer {
     std::vector<Slot> slot;
     Matrix m[4]; // qkv, out, gate/up, down
@@ -125,6 +155,7 @@ struct Layer {
     const float *n1, *n2;
     const float16_t *h1, *z1, *h2, *z2, *ao, *zo, *zd;
     float q, k, v, so, g, u, d;
+    const float16_t *nq = nullptr, *nk = nullptr;
 };
 
 // The place of every token in the table.
@@ -134,6 +165,30 @@ struct Index {
 
     uint32_t operator[](int64_t i) const {
         return wide ? static_cast<const uint32_t*>(p)[i] : static_cast<const uint16_t*>(p)[i];
+    }
+};
+
+// An expert in memory.
+struct Expert {
+    const ExpertHead* h;
+    const float16_t* mean;
+    Tree t[2]; // gate/up, down
+
+    Expert(const uint8_t* p, int dim, int hidden)
+        : h(reinterpret_cast<const ExpertHead*>(p)), mean(reinterpret_cast<const float16_t*>(h + 1)) {
+        const uint32_t* at = reinterpret_cast<const uint32_t*>(mean + hidden);
+        for (int i = 0; i < 2; i++) {
+            t[i].base = p;
+            t[i].k = i ? hidden : dim;
+            t[i].panels = (i ? dim : 2 * hidden) / R;
+            t[i].grid = at + (i ? 2 * hidden / R : 0);
+            t[i].compact = true;
+        }
+    }
+
+    Columns columns(int i, int p, const int32_t* sum) const {
+        const Side* s = reinterpret_cast<const Side*>(t[i].base + size_t(t[i].grid[p]) * 16) - 1;
+        return {sum, s->scale, s->bias, h->unit[i], h->base[i]};
     }
 };
 
@@ -147,6 +202,8 @@ struct Arena {
     int8_t *panel, *second, *open, *rest;
     int32_t *acc, *xs;
     float *row, *q, *score, *y, *tmp;
+    uint8_t* many;       // experts: the inputs of CHUNKS rows
+    float *units, *sent; // their hidden units and results
     // Of the unfolded panel: sums of its columns, groups with second digits.
     alignas(16) int32_t sum[R];
     uint16_t* list;
@@ -188,6 +245,10 @@ struct zd_model {
     std::vector<zd::Layer> l;
     zd::Matrix table{};
     zd::Index where;
+    zd::Matrix first{}; // large models: the token table of the input, if it is another one. It stays in the file
+    zd::Index seat;
+    int hd = zd::HD;                  // dimensions of a head
+    std::unique_ptr<zd::Store> store; // the experts
     std::unique_ptr<zd::Codes> codes;
     zd::GuessFile guesses{};
     const uint8_t* hint = nullptr; // the table of likely next tokens, if it is in memory
@@ -228,8 +289,10 @@ struct zd_model {
 
     // The reference score of a token.
     float score(const int16_t* row, const float* x, float scale) const;
-    // The weights of the token at a place of the table. Returns its scale.
-    float column(int spot, int16_t* row) const;
+    // The weights of the token at a place of a table. Returns its scale.
+    float column(const zd::Matrix& w, int spot, int16_t* row) const;
+    // Is this expert undamaged?
+    bool sound(int expert, const uint8_t* p) const;
     // Guesses for the token after `count` tokens that end here. Chances up to `lowest` need not be right.
     int likely(const int64_t* end, int count, zd::Likely* out, int room, float lowest = 0) const;
     // Makes the vectors of a layer available.
@@ -255,7 +318,7 @@ class Lease {
 
 public:
     explicit Lease(zd_model* model) : m(model) {
-        if (m->feed || m->spill) turn = std::unique_lock<std::mutex>(m->pass);
+        if (m->feed || m->spill || m->store) turn = std::unique_lock<std::mutex>(m->pass);
         {
             std::lock_guard<std::mutex> g(m->lock);
             if (!m->idle.empty()) {

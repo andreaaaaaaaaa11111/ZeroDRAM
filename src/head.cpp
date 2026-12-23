@@ -264,7 +264,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                 for (const auto& o : all.v) {
                     const double u = double(o.upper) * q[size_t(r)].unit;
                     if (got == k && u + std::fabs(u) * 0x1p-50 < double(best[k - 1])) break;
-                    const float scale = m->column(int(o.spot), row), f = m->score(row, v, scale);
+                    const float scale = m->column(m->table, int(o.spot), row), f = m->score(row, v, scale);
                     exact++;
                     const uint32_t token = o.token;
                     int i = got < k ? got++ : f > best[k - 1] || (f == best[k - 1] && token < id[k - 1]) ? k - 1 : -1;
@@ -294,7 +294,7 @@ extern "C" int zd_scores(zd_model* m, const float* x, float* out) {
         return 1;
     }
     for (int t = 0; t < m->h.vocab; t++) {
-        const float scale = m->column(t, row);
+        const float scale = m->column(m->table, t, row);
         const uint32_t token = m->compact ? m->table.side<Names>(t / R)->number(t % R, m->where.wide) : uint32_t(t);
         out[token] = m->score(row, x, scale);
     }

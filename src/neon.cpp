@@ -1,6 +1,6 @@
 // Kernels for all arm64 CPUs with dot product instructions, and the readers of the weight trees. The scalar kernels are
 // the reference for the integers.
-#include "kernels.hpp"
+#include "grid.hpp"
 #include "lanes.hpp"
 #include "unroll.hpp"
 #include <algorithm>
@@ -536,7 +536,8 @@ void cache_read(const Stream& s, const uint8_t* record, int8_t* out, Strides d) 
     }
 }
 
-void cache_write(const Stream& s, uint8_t* record, int first, int count, const int8_t* rows, bool value) {
+void cache_write(const Stream& s, uint8_t* record, int first, int count, const int8_t* rows, bool value,
+                 size_t stride) {
     static constexpr uint8_t turn[16] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15};
     const uint8x16_t t = vld1q_u8(turn), top = vdupq_n_u8(128);
     for (int g = 0; g < 16; g++) {
@@ -552,7 +553,7 @@ void cache_write(const Stream& s, uint8_t* record, int first, int count, const i
                     const int r = 4 * j + i - first;
                     if (r < 0 || r >= count) continue;
                     uint8x8_t x = vdup_n_u8(0);
-                    x = vreinterpret_u8_u32(vld1_lane_u32(reinterpret_cast<const uint32_t*>(rows + r * HD + 4 * g),
+                    x = vreinterpret_u8_u32(vld1_lane_u32(reinterpret_cast<const uint32_t*>(rows + size_t(r) * stride + 4 * g),
                                                           vreinterpret_u32_u8(x), 0));
                     x = veor_u8(x, vdup_n_u8(128));
                     if constexpr (B < 8) x = vshr_n_u8(x, 8 - B);
@@ -567,6 +568,7 @@ void cache_write(const Stream& s, uint8_t* record, int first, int count, const i
 }
 
 void tree_dot(const Tree& t, int p, int rows, const Row* x, int32_t* acc) {
+    if (t.grid) return grid_dot(t, p, rows, x, acc);
     if (rows == 1)
         dot<1>(t, p, x, acc);
     else
@@ -574,6 +576,7 @@ void tree_dot(const Tree& t, int p, int rows, const Row* x, int32_t* acc) {
 }
 
 int tree_unfold(const Tree& t, int p, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second) {
+    if (t.grid) return grid_unfold(t, p, first, sum, list, second);
     if (t.compact) std::memset(first, 0, size_t(t.k) * R); // blocks of zeros are not stored
     int32x4_t s[2][8] = {};
     const int8x16_t one = vdupq_n_s8(1);
@@ -595,6 +598,7 @@ int tree_unfold(const Tree& t, int p, int8_t* first, int32_t* sum, uint16_t* lis
 }
 
 void tree_row(const Tree& t, int p, int column, int16_t* out) {
+    if (t.grid) return grid_row(t, p, column, out);
     std::memset(out, 0, size_t(t.k) * 2);
     walk(t, p, [&](int d, int g, const uint8x16_t* o, int b) {
         int8_t v[16];
@@ -673,6 +677,7 @@ bool tree_codes(const uint8_t* lengths, const uint8_t* classes, bool compact, Co
 }
 
 bool tree_check(const Tree& t, int p, int64_t from, int64_t to) {
+    if (t.grid) return grid_check(t, p, from, to);
     const int64_t groups = t.k / 4;
     if (!t.codes) {
         const Panel& q = t.dir[p];

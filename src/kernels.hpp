@@ -7,7 +7,8 @@
 
 namespace zd {
 constexpr int R = 32;      // rows per block and columns per weight panel
-constexpr int HD = 64;     // attention head dimension
+constexpr int HD = 64;     // attention head dimension; heads of 128 dimensions are two slices of this size
+constexpr int WIDE = 128;  // dimensions of the widest heads
 constexpr int CHUNK = 256; // inner block of the reference SGEMM, used by the prompt domain
 
 // How a long sum continues: y = sum. y += sum, as the reference adds its blocks. The additions go on from y, as if
@@ -51,8 +52,9 @@ struct Codes {
 
 struct Tree {
     const uint8_t* base = nullptr;
-    const Panel* dir = nullptr;  // plain storage
-    const int64_t* at = nullptr; // coded storage
+    const Panel* dir = nullptr;     // plain storage
+    const int64_t* at = nullptr;    // coded storage
+    const uint32_t* grid = nullptr; // large models (grid.hpp): places of the panels in units of 16 bytes
     const Codes* codes = nullptr;
     int k = 0, panels = 0;
     int top = 0; // offset of 8-bit blocks
@@ -140,7 +142,7 @@ struct Strides {
 
 void cache_read(const Stream&, const uint8_t* record, int8_t* out, Strides);
 // rows: [count][64].
-void cache_write(const Stream&, uint8_t* record, int first, int count, const int8_t* rows, bool value);
+void cache_write(const Stream&, uint8_t* record, int first, int count, const int8_t* rows, bool value, size_t stride = HD);
 // Decoded cache times rows of k signed codes, which are `next` apart: acc[r][32*panel+column] for panels of
 // [k/4][32][4].
 void neon_scores(const int8_t* x, int rows, size_t k, size_t next, const int8_t* w, size_t step, size_t panels,

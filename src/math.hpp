@@ -206,8 +206,8 @@ inline Range span(const float* p, int n) {
 
 // half: distance between the two coordinates of a pair. 32, or 16 where fast and slow frequencies have their own
 // panels.
-inline void rope(const float* in, float* o, const float* c, const float* s, int half) {
-    for (int b = 0; b < HD; b += 2 * half, c += half, s += half)
+inline void rope(const float* in, float* o, const float* c, const float* s, int half, int n = HD) {
+    for (int b = 0; b < n; b += 2 * half, c += half, s += half)
         for (int d = 0; d < half; d += 4) {
             const F u = vld1q_f32(in + b + d), v = vld1q_f32(in + b + half + d), k = vld1q_f32(c + d),
                     j = vld1q_f32(s + d);
@@ -216,32 +216,50 @@ inline void rope(const float* in, float* o, const float* c, const float* s, int 
         }
 }
 
-// Compressed cache: a row of keys or values becomes bytes that are multiples of 2^up, and one half precision scale.
-inline float16_t bytes(const float* x, const Stream& s, int8_t* y) {
+// Queries and keys of large models: y = x/rms(x)*w.
+inline void unit(const float* x, const float16_t* w, float* y, int n, float eps) {
+    F s[4];
+    for (int k = 0; k < 4; k++) s[k] = vdupq_n_f32(0);
+    for (int i = 0; i < n; i += 16)
+        for (int k = 0; k < 4; k++) {
+            const F a = vld1q_f32(x + i + 4 * k);
+            s[k] = vfmaq_f32(s[k], a, a);
+        }
+    const F q = vdupq_n_f32(1.f / std::sqrt(vaddvq_f32(merged(s, false)) / float(n) + eps));
+    for (int i = 0; i < n; i += 4) vst1q_f32(y + i, vmulq_f32(vmulq_f32(vld1q_f32(x + i), q), load(w + i)));
+}
+
+// Compressed cache: a row of keys or values becomes bytes that are multiples of 2^up, and one half precision scale for
+// all slices of the head.
+inline float16_t bytes(const float* x, const Stream* s, int slices, int8_t* y) {
     F m = vdupq_n_f32(0);
-    for (int i = 0; i < HD; i += 4) m = vmaxq_f32(m, vmulq_n_f32(vabsq_f32(vld1q_f32(x + i)), s.limit[i / 4]));
+    for (int j = 0; j < slices; j++)
+        for (int i = 0; i < HD; i += 4)
+            m = vmaxq_f32(m, vmulq_n_f32(vabsq_f32(vld1q_f32(x + j * HD + i)), s[j].limit[i / 4]));
     const float peak = vmaxvq_f32(m);
     const float16_t h = vgetq_lane_f16(
         vcombine_f16(vcvt_f16_f32(vdupq_n_f32(peak > 1e-4f ? std::min(peak, 65504.f) : 1.f)), vdup_n_f16(0)), 0);
     const F u = vdupq_n_f32(1.f / float(h));
-    auto f = [&](int i) {
-        return vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(vmulq_f32(vld1q_f32(x + i), u), s.fine[i / 4])));
-    };
-    for (int i = 0; i < HD; i += 16)
-        vst1q_s8(y + i, vqshlq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(f(i), f(i + 4))),
-                                              vqmovn_s16(vcombine_s16(f(i + 8), f(i + 12)))),
-                                  vreinterpretq_s8_s32(vld1q_s32(s.up + i / 4))));
+    for (int j = 0; j < slices; j++, x += HD, y += HD, s++) {
+        auto f = [&](int i) {
+            return vqmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(vmulq_f32(vld1q_f32(x + i), u), s->fine[i / 4])));
+        };
+        for (int i = 0; i < HD; i += 16)
+            vst1q_s8(y + i, vqshlq_s8(vcombine_s8(vqmovn_s16(vcombine_s16(f(i), f(i + 4))),
+                                                  vqmovn_s16(vcombine_s16(f(i + 8), f(i + 12)))),
+                                      vreinterpretq_s8_s32(vld1q_s32(s->up + i / 4))));
+    }
     return h;
 }
 
 // A query as 14-bit integers in two signed digits, 128*hi+lo.
-inline float digits(const float* x, int8_t* hi, int8_t* lo) {
+inline float digits(const float* x, int8_t* hi, int8_t* lo, int n) {
     F m = vdupq_n_f32(0);
-    for (int i = 0; i < HD; i += 4) m = vmaxq_f32(m, vabsq_f32(vld1q_f32(x + i)));
+    for (int i = 0; i < n; i += 4) m = vmaxq_f32(m, vabsq_f32(vld1q_f32(x + i)));
     const float peak = vmaxvq_f32(m), s = peak > 1e-30f ? peak / 8127.f : 1.f;
     const F u = vdupq_n_f32(1.f / s);
     auto f = [&](int i) { return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i), u))); };
-    for (int i = 0; i < HD; i += 16) {
+    for (int i = 0; i < n; i += 16) {
         const int16x8_t a = vcombine_s16(f(i), f(i + 4)), b = vcombine_s16(f(i + 8), f(i + 12)), p = vrshrq_n_s16(a, 7),
                         q = vrshrq_n_s16(b, 7);
         vst1q_s8(hi + i, vcombine_s8(vmovn_s16(p), vmovn_s16(q)));
