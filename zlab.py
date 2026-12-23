@@ -768,7 +768,10 @@ def compress(files, S, train, test, names, o):
     N, Nt = ids.numel(), train.size
     assert len(train) % 16 == 0
     out = Output(o.parts) if o.out else None
-    kept = [] if o.tune else None
+    kept, saver = None, concurrent.futures.ThreadPoolExecutor(1)  # for the tuning: a file for every layer
+    saving = saver.submit(lambda: None)
+    if o.tune:
+        os.makedirs(o.tune, exist_ok=True)
     rate, start, step = Report(), time.time(), o.step
     table, tied = files('model.embed_tokens.weight').float()[:, S.resid], 'lm_head.weight' not in files
     small = torch.bfloat16 if o.half else torch.float32
@@ -850,8 +853,8 @@ def compress(files, S, train, test, names, o):
                           zo=f(fo.zero[0] * fo.a[0]), nq=f(L.qn * unit_k), nk=f(L.kn / unit_k),
                           cache=f(width.view(net.G, -1, 16)), unit=f(torch.cat([ones, 1 / unit_v.flatten()])))
         if o.tune:
-            kept.append(dict(A=fa.saved(), O=fo.saved(), qn=L.qn.cpu(), kn=L.kn.cpu(), n1=L.n1.cpu(), n2=L.n2.cpu(),
-                             bits=width.cpu(), shape=[x.cpu() for x in s['shape']]))
+            kept = dict(A=fa.saved(), O=fo.saved(), qn=L.qn.cpu(), kn=L.kn.cpu(), n1=L.n1.cpu(), n2=L.n2.cpu(),
+                        bits=width.cpu(), shape=[x.cpu() for x in s['shape']])
         del m, fa, fo
         # what the experts receive
         rx, ry = (torch.cat([net.rms(x[t].float()) for t in CH]) for x in (X, Y))
@@ -938,10 +941,10 @@ def compress(files, S, train, test, names, o):
         for t in CH:
             left[t] = ((left[t].float() + X[t] + want[t]) * o.correct / share[t].square().sum(1, keepdim=True)).to(small)
         if o.tune:
-            kept[-1]['M'] = [m.saved() for m in ms]
-            kept[-1]['D'] = []
+            kept['M'] = [m.saved() for m in ms]
+            kept['D'] = []
             if L.R is not None:
-                kept[-1]['R'] = fr.saved()
+                kept['R'] = fr.saved()
         # the outputs of the experts: towards the teacher's expert and a share of the error that is left
         got_, middle, db, blobs, ups = torch.zeros_like(Y), rx.square().mean(), [], [], []
         for part, mm in zip(parts, ms):
@@ -968,7 +971,7 @@ def compress(files, S, train, test, names, o):
             p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), cd[part], o.lam).center(mx, my)
             db.append(p.bits)
             if o.tune:
-                kept[-1]['D'].append(p.saved())
+                kept['D'].append(p.saved())
             for e in range(part.start, part.stop):
                 row, slot = rows[e]
                 j = e - part.start
@@ -996,6 +999,10 @@ def compress(files, S, train, test, names, o):
             else:
                 record['m'].append(fr.parts())
             out.layer(i, record, blobs if L.R is not None else ())
+        if o.tune:
+            saving.result()
+            saving = saver.submit(torch.save, kept, f'{o.tune}/{i}.pt')
+            kept = None
         del want, got_, left, ms, rows, trows, base, blobs
         d = [torch.cat([(Y[t].float() - X[t].float()).square().sum(1) / X[t].float().square().sum(1)
                         for t in CH if (t.start < Nt) == first]).mean().item() for first in (True, False)]
@@ -1015,12 +1022,13 @@ def compress(files, S, train, test, names, o):
             fresh, want = S.S['ids'], S.S['want'][:, S.resid.cpu()]
             if o.old:
                 fresh, want = torch.cat([ids[:len(train)].cpu(), fresh]), torch.cat([X[:Nt].bfloat16().cpu(), want])
-            state = dict(layers=kept, first=embedding, ends=ends, ids=torch.cat([fresh, ids[len(train):].cpu()]),
+            state = dict(layers=count, first=embedding, ends=ends, ids=torch.cat([fresh, ids[len(train):].cpu()]),
                          want=torch.cat([want, X[Nt:].bfloat16().cpu()]), Nt=fresh.numel(), names=names,
                          resid=S.resid.cpu())
             del X, Y
-            torch.save(state, o.tune)
-            log(f'{o.tune}: {os.path.getsize(o.tune) / 1e9:.2f} GB')
+            saving.result()
+            torch.save(state, f'{o.tune}/rest.pt')
+            log(f'{o.tune}: {sum(e.stat().st_size for e in os.scandir(o.tune)) / 1e9:.2f} GB')
     if out:
         options = {k: v for k, v in vars(o).items() if k in ('step', 'table', 'damp', 'pull', 'rows', 'cache', 'prior')}
         whole['note'] = dict(model=o.name or os.path.basename(o.model), **options)
@@ -1098,7 +1106,7 @@ def main():
     p.add_argument('--parts', default='/content/parts', help='folder for finished layers')
     p.add_argument('--positions', type=int, default=32768)
     p.add_argument('--name', default='')
-    p.add_argument('--tune', default='', help='save what tune.py needs')
+    p.add_argument('--tune', default='', help='folder for what tune.py needs')
     p.add_argument('--keep', default='', help='save the last states of the test texts')
     p.add_argument('--tuned', default='', help='what tune.py has found, for join')
     p.add_argument('--old', action='store_true', help='tune with the texts of the compression, too')

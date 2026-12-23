@@ -1,6 +1,6 @@
 """Tunes the scales and biases of a compressed model towards the answers of the original.
 
-tune.py STATE MODEL ...  STATE: what `zlab.py run --tune STATE` has saved. The whole numbers of the weights stay."""
+tune.py FOLDER MODEL ...  FOLDER: what `zlab.py run --tune FOLDER` has saved. The whole numbers of the weights stay."""
 import argparse
 import math
 import time
@@ -80,16 +80,17 @@ class Norms:
 
 
 class Student:
-    def __init__(self, net, state, dtype):
+    def __init__(self, net, folder, state, dtype):
         self.net, self.dtype, self.layers = net, dtype, []
         s = net.H // net.G
-        for l in state['layers']:
+        for i in range(state['layers']):
+            l = torch.load(f'{folder}/{i}.pt', weights_only=False)
             y = {k: Free(l[k].expand(net.G, -1)) for k in ('qn', 'kn')} | {k: Free(l[k]) for k in ('n1', 'n2')}
             y['bits'], y['shape'] = l['bits'].to(dev), [x.to(dev) for x in l['shape']]
             y |= {k: Weights(l[k], dtype) for k in 'AOMDR' if k in l}
             y['ao'] = Free(torch.ones_like(l['O']['a'][0]))
             self.layers.append(y)
-            l.clear()
+            del l
         head, last = state['ends'][1]
         self.head, self.last = head.to(dev).to(dtype), Free(last)
         self.first, self.input = state['first'].to(dev), Free(torch.ones(net.D))
@@ -163,13 +164,13 @@ def main():
     p.add_argument('--keep', default='', help='save the last states of the test texts')
     o = p.parse_args()
     log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
-    state = torch.load(o.state, weights_only=False, mmap=True)
+    state = torch.load(f'{o.state}/rest.pt', weights_only=False, mmap=True)
     ids, count = state['ids'].to(dev), state['Nt'] // state['ids'].shape[1]
     rows, T = ids.shape
     net = Net(zlab.Files(o.model).config, T)
     head, last = (x.to(dev) for x in state['ends'][0])
     want, names = state['want'], state['names']
-    student = Student(net, state, getattr(torch, o.type))
+    student = Student(net, o.state, state, getattr(torch, o.type))
     head, free = head.to(student.dtype), student.free()
     log(f'{sum(v.t.numel() for v in free.values()) / 1e6:.2f} M free numbers, '
         f'{torch.cuda.memory_allocated() / 1e9:.1f} GB')
