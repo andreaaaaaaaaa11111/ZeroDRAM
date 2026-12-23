@@ -31,6 +31,18 @@ float score(const int16_t* w, const float* x, int n, float s, int off, float c) 
     return vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3]))) * c;
 }
 
+// The same for the states of some rows, from the values.
+template <int N> void score(const float* w, const float* x, size_t n, float c, float* out, size_t stride) {
+    F a[N][4] = {};
+    for (size_t i = 0; i < n; i += 16)
+        for (size_t t = 0; t < 4; t++) {
+            const F v = vld1q_f32(w + i + 4 * t);
+            for (size_t r = 0; r < N; r++) a[r][t] = vfmaq_f32(a[r][t], v, vld1q_f32(x + r * n + i + 4 * t));
+        }
+    for (size_t r = 0; r < N; r++)
+        out[r * stride] = vaddvq_f32(vaddq_f32(vaddq_f32(a[r][0], a[r][1]), vaddq_f32(a[r][2], a[r][3]))) * c;
+}
+
 // Bounds in units of table scale * first step. See split().
 struct Query {
     double unit;
@@ -321,16 +333,32 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
     }
 }
 
-extern "C" int zd_scores(zd_model* m, const float* x, float* out) {
-    alignas(16) int16_t row[8192];
-    if (m->feed) {
-        zd::report("all scores need a model without a memory limit");
+extern "C" int zd_scores(zd_model* m, const float* x, int rows, float* out) {
+    try {
+        need(x && out && rows > 0, "invalid arguments");
+        need(!m->feed, "all scores need a model without a memory limit");
+        const auto& h = m->h;
+        const size_t D = size_t(h.dim), V = size_t(h.vocab);
+        Lease z(m);
+        std::vector<int16_t> digits(size_t(z->pool.size()) * R * D);
+        std::vector<float> floats(digits.size());
+        z->pool.run(int(V / R), [&](int p, int id) {
+            const size_t own = size_t(id) * R * D;
+            tree_rows(m->table.t, p, 0, R, &digits[own]);
+            const Names* o = m->table.side<Names>(p);
+            for (int c = 0; c < R; c++) {
+                const int16_t* w = &digits[own + size_t(c) * D];
+                float* v = &floats[own + size_t(c) * D];
+                for (size_t i = 0; i < D; i++) v[i] = m->compact ? float(w[i]) : float(w[i] + 128 - h.zero) * h.scale;
+                const float scale = m->compact ? float(o->scale[c]) * m->table.unit : 1.f;
+                const uint32_t token = m->compact ? o->number(c, m->where.wide) : uint32_t(p * R + c);
+                for (int r = 0; r < rows; r += 2)
+                    (rows - r > 1 ? score<2> : score<1>)(v, x + size_t(r) * D, D, scale, out + size_t(r) * V + token, V);
+            }
+        });
+        return 0;
+    } catch (const std::exception& e) {
+        zd::report(e.what());
         return 1;
     }
-    for (int t = 0; t < m->h.vocab; t++) {
-        const float scale = m->column(m->table, t, row);
-        const uint32_t token = m->compact ? m->table.side<Names>(t / R)->number(t % R, m->where.wide) : uint32_t(t);
-        out[token] = m->score(row, x, scale);
-    }
-    return 0;
 }

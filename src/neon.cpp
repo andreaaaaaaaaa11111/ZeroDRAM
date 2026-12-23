@@ -601,13 +601,16 @@ int tree_unfold(const Tree& t, int p, int8_t* first, int32_t* sum, uint16_t* lis
     return n;
 }
 
-void tree_row(const Tree& t, int p, int column, int16_t* out) {
-    if (t.grid) return grid_row(t, p, column, out);
-    std::memset(out, 0, size_t(t.k) * 2);
+void tree_rows(const Tree& t, int p, int column, int count, int16_t* out) {
+    if (t.grid) return grid_rows(t, p, column, count, out);
+    std::memset(out, 0, size_t(count) * size_t(t.k) * 2);
     walk(t, p, [&](int d, int g, const uint8x16_t* o, int b) {
-        int8_t v[16];
-        vst1q_s8(v, value(t, o[column / 4], b));
-        for (int j = 0; j < 4; j++) out[4 * g + j] = int16_t(out[4 * g + j] + v[4 * (column & 3) + j] * (d ? 128 : 1));
+        for (int c = column; c < column + count; c++) {
+            int8_t v[16];
+            vst1q_s8(v, value(t, o[c / 4], b));
+            int16_t* to = out + size_t(c - column) * size_t(t.k) + 4 * g;
+            for (int j = 0; j < 4; j++) to[j] = int16_t(to[j] + v[4 * (c & 3) + j] * (d ? 128 : 1));
+        }
     });
 }
 

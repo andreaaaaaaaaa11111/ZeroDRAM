@@ -21,13 +21,12 @@ pick = np.linspace(0, len(k['test']) - 1, min(rows, len(k['test']))).astype(int)
 ends = np.unique(np.linspace(T // places, T, places).astype(int))
 m = zd.Model(path)
 log(m.note())
-states, wants, same, scores, start = [], [], [], [], time.time()
+states, wants, same, start = [], [], [], time.time()
 for r in pick:
     with m.session(T + 8) as s:
         done = 0
         for e in ends:
             states.append(s.append(k['test'][r, done:e]))
-            scores.append(m.scores(states[-1]))
             done = e
             wants.append(k['want'][r * T + e - 1].numpy())
             same.append(k['states'][r * T + e - 1].numpy())
@@ -39,7 +38,6 @@ other = ((x - y)**2).mean(1)
 log('engine against simulation:', np.array2string(np.sort(error), precision=6), 'median', np.median(error))
 log('simulation against the original:', np.median(other))
 p = (torch.tensor(x, device=dev) * last @ head.T).log_softmax(-1)
-q = torch.tensor(np.stack(scores), device=dev).log_softmax(-1)
-own = torch.tensor(np.stack([m.scores((a * norm).astype('f4')) for a in y]), device=dev).log_softmax(-1)
+q, own = (torch.tensor(m.scores(a), device=dev).log_softmax(-1) for a in (h, y * norm))
 kl = lambda q: (p.exp() * (p - q)).sum(-1).mean().item()
 log(f'KL at these places: engine {kl(q):.4f}, simulation {kl(own):.4f}')

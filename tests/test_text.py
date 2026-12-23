@@ -1,6 +1,7 @@
 """The tokenizer against a plain implementation, on random vocabularies."""
 import re
 import tempfile
+import time
 import unicodedata
 import unittest
 
@@ -110,6 +111,20 @@ class Tokens(unittest.TestCase):
                     self.assertEqual(m.chat([dict(role='user', content='yes')]).tolist(),
                                      [start, *user, end, *m.encode('\n'), start, *m.encode('assistant\n')])
                     self.assertEqual(m.decode([start, *a, extra, end]), 'a<extra>')
+
+    def test_hostile_texts(self):
+        """Long texts that would take minutes if every mark or name were compared with all others."""
+        section, _, _ = synthetic.tokenizer(np.random.default_rng(0), modern=True)
+        with tempfile.TemporaryDirectory() as d:
+            synthetic.large(d + '/m.zdram', text=section, layers=1, experts=0)
+            with zd.Model(d + '/m.zdram', 1) as m:
+                n, start = 100_000, time.monotonic()
+                want = m.encode('\u00e1' + '\u0316' * n + '\u0301' * (n - 1))
+                np.testing.assert_array_equal(m.encode('a' + '\u0301' * n + '\u0316' * n), want)
+                self.assertEqual(len(m.encode('<|im_end|>' * n, special=True)), n)
+                for s in ' ' * n + 'a', '\n ' * n, "'" * n, 'ab' * n, '\u1100' * n:
+                    self.assertEqual(m.decode_bytes(m.encode(s)), s.encode())
+                self.assertLess(time.monotonic() - start, 20)
 
     def special_tokens(self, m):
         """Their names in a text of the user are plain text."""

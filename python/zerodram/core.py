@@ -28,7 +28,7 @@ class Lane(C.Structure):
 FUNCTIONS = dict(
     error='s', open='psiil', open_gpu='psiilil', close='-p', skip='ipf', info='ipp', tier='sp', names='ippp', note='sp', stats='ipp',
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', truncate='ipi',
-    append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippp', guess='ipplipp', export_kv='ipiip',
+    append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippip', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
     unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', checksum='upl', round='-piipppip')
 KINDS = {'p': C.c_void_p, 'i': C.c_int, 'u': C.c_uint32, 'l': C.c_int64, 'f': C.c_float, 's': C.c_char_p, '-': None}
@@ -114,10 +114,12 @@ class Model:
         return tokens, scores
 
     def scores(self, hidden):
-        """The scores of all tokens."""
-        x = np.ascontiguousarray(hidden, 'f').reshape(self.dim)
-        out = np.empty(self.vocab, 'f')
-        check(self.dll.zd_scores(self.h, x.ctypes.data, out.ctypes.data))
+        """The scores of all tokens for a state, or for some of them."""
+        x = np.ascontiguousarray(hidden, 'f')
+        if x.shape[-1:] != (self.dim,) or not x.size:
+            raise Error('invalid state')
+        out = np.empty((*x.shape[:-1], self.vocab), 'f')
+        check(self.dll.zd_scores(self.h, x.ctypes.data, x.size // self.dim, out.ctypes.data))
         return out
 
     def _fill(self, f, kind, size):

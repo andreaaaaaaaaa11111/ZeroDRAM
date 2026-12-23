@@ -229,7 +229,7 @@ class Engine(Tools):
 
     def selections(self, m, h):
         """The best tokens are those of the full list of scores, equal scores in the order of the token numbers."""
-        full = np.stack([m.scores(x) for x in h])
+        full = m.scores(h)
         for k in (1, 7):
             ids, scores = m.select(h, k)
             best = np.stack([np.lexsort((np.arange(VOCAB), -x))[:k] for x in full])

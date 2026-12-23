@@ -220,18 +220,21 @@ int grid_unfold(const Tree& t, int panel, int8_t* first, int32_t* sum, uint16_t*
     return count;
 }
 
-void grid_row(const Tree& t, int panel, int column, int16_t* out) {
-    std::memset(out, 0, size_t(t.k) * 2);
+void grid_rows(const Tree& t, int panel, int column, int count, int16_t* out) {
+    std::memset(out, 0, size_t(count) * size_t(t.k) * 2);
     blocks(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
         for (int i = 0; i < n; i++, p += 16 * (B - 1)) {
             uint8x16_t o[8], h[8];
             lanes<B>(p, o, h);
-            uint8_t v[2][16] = {};
-            vst1q_u8(v[0], B == 8 ? veorq_u8(o[column / 4], vdupq_n_u8(128)) : o[column / 4]);
-            if constexpr (B > 8) vst1q_u8(v[1], h[column / 4]);
-            for (int j = 0; j < 4; j++) {
-                const int y = v[0][4 * (column & 3) + j] + 128 * v[1][4 * (column & 3) + j];
-                out[4 * (first + group[i]) + j] = int16_t(T * (2 * y - (1 << B) + 1));
+            for (int c = column; c < column + count; c++) {
+                uint8_t v[2][16] = {};
+                vst1q_u8(v[0], B == 8 ? veorq_u8(o[c / 4], vdupq_n_u8(128)) : o[c / 4]);
+                if constexpr (B > 8) vst1q_u8(v[1], h[c / 4]);
+                int16_t* to = out + size_t(c - column) * size_t(t.k) + 4 * (first + group[i]);
+                for (int j = 0; j < 4; j++) {
+                    const int y = v[0][4 * (c & 3) + j] + 128 * v[1][4 * (c & 3) + j];
+                    to[j] = int16_t(T * (2 * y - (1 << B) + 1));
+                }
             }
         }
     });

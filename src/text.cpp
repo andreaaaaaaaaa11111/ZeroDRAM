@@ -121,10 +121,12 @@ std::string composed(std::string_view s) {
         else
             divide(c, v);
     }
-    // Marks by their class.
-    for (size_t i = 1; i < v.size(); i++)
-        if (const uint32_t k = rank(v[i]))
-            for (size_t j = i; j && rank(v[j - 1]) > k; j--) std::swap(v[j], v[j - 1]);
+    // Marks in a row by their class.
+    for (size_t i = 0, e; i < v.size(); i = e + 1) {
+        for (e = i; e < v.size() && rank(v[e]);) e++;
+        if (e - i > 1)
+            std::stable_sort(v.begin() + long(i), v.begin() + long(e), [](uint32_t a, uint32_t b) { return rank(a) < rank(b); });
+    }
     size_t base = 0;
     int last = 0; // class of the character before this one, -1 if that is the base
     bool open = false;
@@ -369,11 +371,13 @@ template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
 
 void Text::encode(std::string_view text, bool special, std::vector<int64_t>& out) const {
     if (special) {
+        std::vector<size_t> next(names.size()); // where a name comes next, if that is not before `from`
         for (size_t from = 0; from <= text.size();) {
             size_t best = text.size();
             int which = -1;
             for (size_t i = 0; i < names.size(); i++) {
-                const size_t a = text.find(names[i], from);
+                if (!from || next[i] < from) next[i] = text.find(names[i], from);
+                const size_t a = next[i];
                 if (a < best || (a == best && which >= 0 && names[i].size() > names[size_t(which)].size())) {
                     best = a;
                     which = int(i);

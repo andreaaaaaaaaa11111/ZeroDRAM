@@ -25,7 +25,7 @@ constexpr Kind KIND[KINDS] = {{2, 2}, {3, 2}, {4, 2}, {5, 2}, {6, 2}, {7, 2}, {8
 // These do for a grid what the functions of kernels.hpp do for the other trees. The integers are the numbers t*(2y+1).
 void grid_dot(const Tree&, int panel, int rows, const Row*, int32_t* acc);
 int grid_unfold(const Tree&, int panel, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second);
-void grid_row(const Tree&, int panel, int column, int16_t* out);
+void grid_rows(const Tree&, int panel, int column, int count, int16_t* out);
 bool grid_check(const Tree&, int panel, int64_t from, int64_t to);
 
 // f.operator()<bits, t>(first group, group numbers, blocks, data) for all blocks of a panel, sorted by kind.

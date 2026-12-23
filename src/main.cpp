@@ -425,7 +425,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
         std::sort(d.begin(), d.end());
         return d.empty() ? 0. : d[d.size() / 2] * 1e3;
     };
-    const int n = std::min(1024, context - count);
+    const int n = std::clamp(context - count, 1, 1024);
     const double prompt = best(3, [&] {
         ok(zd_truncate(s, 0));
         ok(zd_append(s, t.data(), n, ZD_ROW, h.data(), nullptr));

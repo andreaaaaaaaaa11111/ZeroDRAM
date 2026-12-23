@@ -1768,7 +1768,7 @@ float zd_model::column(const Matrix& w, int spot, int16_t* row) const {
                  checksum(from, size_t(t.base + w.start(p + 1) - from)) == sum,
              "the weight file is damaged: a part of the token table is wrong");
     }
-    tree_row(t, p, spot % R, row);
+    tree_rows(t, p, spot % R, 1, row);
     return compact ? float(o->scale[spot % R]) * w.unit : 1.f;
 }
 

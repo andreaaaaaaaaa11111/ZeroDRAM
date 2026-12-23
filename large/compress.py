@@ -1135,11 +1135,12 @@ def engine(path, test):
     except zd.Error:
         m = zd.Model(path)
     log(f'{path}: {m.stats()["file"] / 1e9:.2f} GB, {m.tier}')
+    table = torch.as_tensor(m.scores(np.eye(m.dim, dtype='f')), device=dev)  # a score is linear in the state
 
     def scores(row):
-        with m.session(test.shape[1]) as s, concurrent.futures.ThreadPoolExecutor(4) as pool:
-            states = [x for a in range(0, test.shape[1], 256) for x in zd.run([(s, test[row, a:a + 256])])[0]]
-            return torch.as_tensor(np.stack(list(pool.map(m.scores, states))), device=dev)
+        with m.session(test.shape[1]) as s:
+            states = [zd.run([(s, test[row, a:a + 256])])[0] for a in range(0, test.shape[1], 256)]
+        return torch.as_tensor(np.concatenate(states), device=dev) @ table
     return scores
 
 

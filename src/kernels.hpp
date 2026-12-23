@@ -76,7 +76,8 @@ void tree_dot(const Tree&, int panel, int rows, const Row*, int32_t* acc);
 // first: the first digits, [k/4][32][4]. sum: of all columns. Returns the number of blocks with second digits, puts
 // their group numbers into list and the digits into second, [number][32][4].
 int tree_unfold(const Tree&, int panel, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second);
-void tree_row(const Tree&, int panel, int column, int16_t* out);
+// The numbers of some columns, [count][k].
+void tree_rows(const Tree&, int panel, int column, int count, int16_t* out);
 // The tables of the prefix codes from their lengths [SHAPES][256]. False: these are not prefix codes.
 bool tree_table(const uint8_t* lengths, uint32_t* table);
 bool tree_codes(const uint8_t* lengths, const uint8_t* classes, bool compact, Codes&);
