@@ -297,10 +297,13 @@ int run(zd_model* m, zd_model* d, Arguments& a) {
             if (stopped.exchange(false)) x->cancel();
         const auto& n = x->numbers;
         const auto w = s.totals();
+        int64_t v[12];
+        zd_stats(m, v);
         std::printf(
             "{\"text\":%s,\"state\":\"%s\",\"prompt_tokens\":%d,\"tokens\":%d,\"passes\":%d,\"guessed\":%lld,\"right\":"
             "%lld,\"drafted\":%lld,\"drafted_right\":%lld,\"first_ms\":%.1f,\"tokens_per_second\":%.2f,"
-            "\"process_bytes\":%lld,\"process_peak\":%lld}\n",
+            "\"process_bytes\":%lld,\"process_peak\":%lld,\"experts\":%lld,\"experts_read\":%lld,\"gpu_bytes\":%lld,"
+            "\"experts_copied\":%lld}\n",
             quote(valid(t)).c_str(),
             state == Answer::STOP        ? "stop"
             : state == Answer::LENGTH    ? "length"
@@ -309,7 +312,7 @@ int run(zd_model* m, zd_model* d, Arguments& a) {
             n.prompt, n.written, n.passes, (long long)w.guessed, (long long)w.right, (long long)w.drafted,
             (long long)w.drafted_right, n.first * 1e3,
             n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(),
-            (long long)footprint_peak(m));
+            (long long)footprint_peak(m), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
         return state == Answer::FAILED;
     }
     const auto state = write(*x, nullptr);
