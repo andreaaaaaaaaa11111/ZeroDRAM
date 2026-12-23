@@ -6,8 +6,10 @@ Each has its own answer here.
 ## 1. Weights: multiplied while they are packed
 
 A weight file is a sequence of blocks of 4 inputs × 32 outputs ([format.md](format.md)). A block is decoded into registers and
-multiplied at once, so for the next token no unpacked copy of a matrix ever exists. For prompts, where a layer is used many times
-in one pass, the layer is unpacked into a ring for half a layer (4.4 MB for 135M) and used by the matrix tiles of SME or by NEON.
+multiplied at once, so for the next token no unpacked copy of a matrix ever exists. For prompts and for many conversations at once a
+pass has many rows. Then every thread unpacks one panel of 32 columns (49 KB for 135M), multiplies it with all rows and forgets it. The
+working space therefore depends on the number of rows, not on the size of a layer: a layer of a model with 1.7 billion parameters
+would need 58 MB in unpacked form, one panel of it 262 KB.
 
 There are three kernel tiers: scalar, NEON with dot products, and SME2. All arithmetic on activations is integer until a fixed FP32
 step at the end of each product, so the three tiers, any number of threads, any split of a prompt, and any company in a batch give
@@ -23,8 +25,9 @@ uses the weights strictly in file order, so there is nothing to predict. Three t
 slots, and the slot is free again as soon as the last block was multiplied. The reads bypass the cache of the system, so
 the memory does not reappear somewhere else.
 
-A pass over a model of 62 MB needs 62 MB of reads. This is why the size of the file matters twice, and why several conversations
-should share a pass (see 5): one read of the weights then gives one token to each of them.
+Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several conversations should share
+a pass (see 5): one read of the weights then gives one token to each of them. A prompt is processed with 128 to 512 tokens per pass,
+depending on the limit.
 
 ## 3. Conversations: small and outside memory
 

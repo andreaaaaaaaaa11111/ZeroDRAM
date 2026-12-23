@@ -114,38 +114,34 @@ template<class Fn> void walk(const Tree& t,int p,Fn&& f){ // f(digit, group, lan
     visit(t,p,[&]<int B,bool C,bool T>(const Run& q){for(int b=0;b<q.n;b++){uint8x16_t o[8];lanes<B,C,T>(q,b,o);f(q.digit,int(q.group[b]&4095),o,B);}});}
 // Lanes to weights. 8-bit blocks of the token table of exact files carry the offset top, so every output has it.
 inline int8x16_t value(const Tree& t,uint8x16_t v,int b){return vreinterpretq_s8_u8(vaddq_u8(v,vdupq_n_u8(uint8_t(b==8?0:t.top-(1<<(b-1))))));}
-void copy(const uint8_t* x,int rows,size_t k,uint8_t* xp){std::memcpy(xp,x,rows*k);}
+void turn(const uint8_t* x,int rows,size_t k,uint8_t* xp){
+    for(int i=0;i<rows;i+=4){
+        const uint8_t* v[4];for(int j=0;j<4;j++)v[j]=x+size_t(std::min(rows-1,i+j))*k;
+        size_t g=0;for(;g+16<=k;g+=16){
+            const auto f=[&](int j){return vreinterpretq_u32_u8(vld1q_u8(v[j]+g));};const uint32x4x2_t a=vtrnq_u32(f(0),f(1)),b=vtrnq_u32(f(2),f(3));uint8_t* o=xp+32*g+4*i;
+            const auto put=[&](int j,uint32x2_t p,uint32x2_t q){vst1q_u8(o+128*j,vreinterpretq_u8_u32(vcombine_u32(p,q)));};
+            put(0,vget_low_u32(a.val[0]),vget_low_u32(b.val[0]));put(1,vget_low_u32(a.val[1]),vget_low_u32(b.val[1]));put(2,vget_high_u32(a.val[0]),vget_high_u32(b.val[0]));put(3,vget_high_u32(a.val[1]),vget_high_u32(b.val[1]));}
+        for(;g<k;g+=4)for(int j=0;j<4;j++)std::memcpy(xp+32*g+4*(i+j),v[j]+g,4);
+    }
+}
 // SDOT needs signed operands. x-128 is x with its top bit flipped. The caller adds 128*sum(w) back.
 template<bool Signed> void tiles(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
     const size_t groups=k/4;const uint32x4_t flip=vdupq_n_u32(Signed?0:0x80808080);
-    for(size_t n=0;n<panels;n++,w+=groups*128,acc+=R*R){
-        int i=0;
-        for(;i+2<=rows;i+=2){
-            int32x4_t a[8]={},b[8]={};const uint8_t *x=xp+i*k,*y=x+k;const int8_t* q=w;
-            for(size_t g=0;g<groups;g++,q+=128,x+=4,y+=4){
-                const int8x16_t u=vreinterpretq_s8_u32(veorq_u32(vld1q_dup_u32((const uint32_t*)x),flip));
-                const int8x16_t v=vreinterpretq_s8_u32(veorq_u32(vld1q_dup_u32((const uint32_t*)y),flip));
+    for(size_t n=0;n<panels;n++,w+=groups*128)for(int r=0;r<rows;r+=R,acc+=R*R)for(int i=0;i<std::min(R,rows-r);i+=2){ // two rows at a time, the second one may be empty
+        int32x4_t a[8]={},b[8]={};const uint8_t* x=xp+size_t(r)*k+4*i;const int8_t* q=w;
+        for(size_t g=0;g<groups;g++,q+=128,x+=128){
+            const uint32x2_t y=vreinterpret_u32_u8(vld1_u8(x));const int8x16_t u=vreinterpretq_s8_u32(veorq_u32(vdupq_lane_u32(y,0),flip)),v=vreinterpretq_s8_u32(veorq_u32(vdupq_lane_u32(y,1),flip));
 #pragma clang loop unroll(full)
-                for(int j=0;j<8;j++){const int8x16_t c=vld1q_s8(q+16*j);a[j]=vdotq_s32(a[j],c,u);b[j]=vdotq_s32(b[j],c,v);}
-            }
-            for(int j=0;j<8;j++){vst1q_s32(acc+i*R+4*j,a[j]);vst1q_s32(acc+(i+1)*R+4*j,b[j]);}
+            for(int j=0;j<8;j++){const int8x16_t c=vld1q_s8(q+16*j);a[j]=vdotq_s32(a[j],c,u);b[j]=vdotq_s32(b[j],c,v);}
         }
-        for(;i<rows;i++){
-            int32x4_t a[8]={};const uint8_t* x=xp+i*k;const int8_t* q=w;
-            for(size_t g=0;g<groups;g++,q+=128,x+=4){
-                const int8x16_t u=vreinterpretq_s8_u32(veorq_u32(vld1q_dup_u32((const uint32_t*)x),flip));
-#pragma clang loop unroll(full)
-                for(int j=0;j<8;j++)a[j]=vdotq_s32(a[j],vld1q_s8(q+16*j),u);
-            }
-            for(int j=0;j<8;j++)vst1q_s32(acc+i*R+4*j,a[j]);
-        }
+        for(int j=0;j<8;j++){vst1q_s32(acc+i*R+4*j,a[j]);vst1q_s32(acc+(i+1)*R+4*j,b[j]);}
     }
 }
 // Its millions of private byte loads dominate a TSan run and say nothing about sharing, so TSan skips this loop.
 template<bool Signed> __attribute__((no_sanitize("thread"))) void slow(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
-    for(size_t n=0;n<panels;n++)for(int i=0;i<rows;i++)for(int c=0;c<R;c++){
-        int32_t s=0;for(size_t d=0;d<k;d++)s+=(Signed?int32_t(int8_t(xp[i*k+d])):int32_t(xp[i*k+d]))*w[n*k*R+(d/4)*128+c*4+d%4];
-        acc[n*R*R+i*R+c]=s;}
+    for(size_t n=0;n<panels;n++,w+=k*R,acc+=size_t(rows+R-1)/R*R*R)for(int i=0;i<rows;i++)for(int c=0;c<R;c++){
+        const uint8_t* x=xp+size_t(i/R)*R*k+4*(i%R);int32_t s=0;for(size_t d=0;d<k;d++){const uint8_t v=x[d/4*128+d%4];s+=(Signed?int32_t(int8_t(v)):int32_t(v))*w[(d/4)*128+c*4+d%4];}
+        acc[i*R+c]=s;}
 }
 void qk(const float* qp,int rows,const float* keys,size_t panels,float* s,size_t stride){
     float q[HD];
@@ -165,7 +161,7 @@ void product(const float* p,const float* v,size_t n,float* y,size_t C){
 void pv(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float*,size_t chunk){
     for(int i=0;i<rows;i++)product(p+i*stride,v,n,y+i*HD,chunk);
 }
-const Isa fast{"neon",128,copy,tiles<false>,tiles<true>,qk,pv},ref{"scalar",0,copy,slow<false>,slow<true>,qk,pv};
+const Isa fast{"neon",128,turn,tiles<false>,tiles<true>,qk,pv},ref{"scalar",0,turn,slow<false>,slow<true>,qk,pv};
 template<int N> void score(const int8_t* x,size_t k,size_t next,const int8_t* w,int32_t* acc,size_t stride){
     for(int h=0;h<2;h++){ // 16 columns at a time keep every sum in a register
         int32x4_t a[N][4]={};const int8_t *q=w+64*h,*u=x;
@@ -206,24 +202,23 @@ void cache_write(const Stream& s,uint8_t* record,int first,int count,const int8_
     }
 }
 void tree_dot(const Tree& t,int p,int rows,const Row* x,int32_t* acc){(rows==1?dot<1>:rows==2?dot<2>:dot<3>)(t,p,x,acc);}
-void tree_unfold(const Tree& t,int p,int8_t* out,int32_t* sum){
-    if(t.compact)std::memset(out,0,size_t(t.k)*R); // blocks of zeros are not stored
-    int32x4_t s[2][8]={};const int8x16_t one=vdupq_n_s8(1);
-    walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){for(int j=0;j<8;j++){const int8x16_t v=value(t,o[j],b);if(!d)vst1q_s8(out+g*128+16*j,v);if(sum)s[d][j]=vdotq_s32(s[d][j],v,one);}});
-    if(sum)for(int j=0;j<8;j++)vst1q_s32(sum+4*j,vaddq_s32(s[0][j],vshlq_n_s32(s[1][j],7)));
-}
-void tree_second(const Tree& t,int p,const int16_t* slot,int slots,int8_t* out){
-    std::memset(out,0,size_t(slots)*128);
-    walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){if(d)for(int j=0;j<8;j++)vst1q_s8(out+slot[g]*128+16*j,value(t,o[j],b));});
+int tree_unfold(const Tree& t,int p,int8_t* first,int32_t* sum,uint16_t* list,int8_t* second){
+    if(t.compact)std::memset(first,0,size_t(t.k)*R); // blocks of zeros are not stored
+    int32x4_t s[2][8]={};const int8x16_t one=vdupq_n_s8(1);int n=0;
+    walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){
+        int8_t* to=first+size_t(g)*128;if(d){to=second+size_t(n)*128;list[n++]=uint16_t(g);}
+        for(int j=0;j<8;j++){const int8x16_t v=value(t,o[j],b);vst1q_s8(to+16*j,v);s[d][j]=vdotq_s32(s[d][j],v,one);}});
+    for(int j=0;j<8;j++)vst1q_s32(sum+4*j,vaddq_s32(s[0][j],vshlq_n_s32(s[1][j],7)));
+    return n;
 }
 void tree_row(const Tree& t,int p,int column,int16_t* out){
     std::memset(out,0,size_t(t.k)*2);
     walk(t,p,[&](int d,int g,const uint8x16_t* o,int b){int8_t v[16];vst1q_s8(v,value(t,o[column/4],b));for(int j=0;j<4;j++)out[4*g+j]=int16_t(out[4*g+j]+v[4*(column&3)+j]*(d?128:1));});
 }
-void neon_floats(const int32_t* acc,int rows,Columns c,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add){
+void neon_floats(const int32_t* acc,int rows,Columns c,const int32_t* shift,const float* scale,float low,float high,float* out,size_t stride,bool add){
     int32x4_t t[8];float32x4_t w[8],b[8];for(int g=0;g<8;g++)t[g]=c.sum?vld1q_s32(c.sum+4*g):vdupq_n_s32(0);if(c.scale)for(int g=0;g<8;g++){w[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.scale+4*g)),c.unit);b[g]=vmulq_n_f32(vcvt_f32_f16(vld1_f16(c.bias+4*g)),c.base);}
     for(int r=0;r<rows;r++,acc+=R,out+=stride){
-        const int32x4_t z=vdupq_n_s32(shift[r]);const float32x4_t s[2]={vdupq_n_f32(scale[r]),vdupq_n_f32(high[r])};
+        const int32x4_t z=vdupq_n_s32(shift[r]);const float32x4_t s[2]={vdupq_n_f32(scale[r]*low),vdupq_n_f32(scale[r]*high)};
 #pragma clang loop unroll(full)
         for(int g=0;g<8;g++){
             const float32x4_t n=vcvtq_f32_s32(vmlaq_s32(vld1q_s32(acc+4*g),t[g],z)),v=c.scale?vfmaq_f32(b[g],n,vmulq_f32(s[0],w[g])):vmulq_f32(n,s[g/4]);
@@ -248,19 +243,19 @@ bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes
         c.low[v]=uint8_t(low);c.shift[v]=uint8_t(12*(wide?4:low-2));c.unit[v]=1ull<<c.shift[v];c.tag[v]=uint16_t(shape<<12|(wide?low-7:0)<<14);}
     return true;
 }
-bool tree_check(const Tree& t,int p,int64_t from,int64_t to,uint8_t* second){
+bool tree_check(const Tree& t,int p,int64_t from,int64_t to){
     const int64_t groups=t.k/4;
     if(!t.codes){
         const Panel& q=t.dir[p];int64_t c[2]={0,0},b=0;for(int d=0;d<2;d++)for(int j=0;j<8;j++){c[d]+=q.count[d][j];b+=int64_t(q.count[d][j])*16*(j+1-(t.compact&&!d));}
         if(c[0]>groups||c[1]>groups||(t.compact?q.count[0][0]||q.count[0][1]||q.count[1][7]:c[0]!=groups||c[1]))return false;
         const int64_t head=((c[0]+c[1])*(t.narrow?1:2)+15)/16*16;if(q.at<from||q.at%16||q.at>to-head-b)return false;
         std::vector<uint8_t> seen(static_cast<size_t>(groups));
-        for(int64_t j=0;j<c[0]+c[1];j++){const int64_t g=t.narrow?t.base[q.at+j]:reinterpret_cast<const uint16_t*>(t.base+q.at)[j];const uint8_t bit=j<c[0]?1:2;if(g>=groups||(seen[size_t(g)]&bit))return false;seen[size_t(g)]|=bit;if(bit==2)second[g]=1;}
+        for(int64_t j=0;j<c[0]+c[1];j++){const int64_t g=t.narrow?t.base[q.at+j]:reinterpret_cast<const uint16_t*>(t.base+q.at)[j];const uint8_t bit=j<c[0]?1:2;if(g>=groups||(seen[size_t(g)]&bit))return false;seen[size_t(g)]|=bit;}
         return true;
     }
     const int64_t at=t.at[p],head=int64_t(sizeof(Coded))+(groups+31)/32*16;if(at<from||at%16||at>to-head)return false; // damaged codes read less than 6 bytes per block of a batch beyond the end, see SPARE
     const Order o(t,p);const uint8_t *classes=t.base+at+sizeof(Coded),*limit=t.base+to;int64_t raw=0,used=0;
-    for(int64_t g=0;g<(groups+31)/32*32;g++){const int v=classes[g/32*16+g%16]>>(g&16?4:0)&15;if(!v)continue;if(g>=groups)return false;raw+=t.codes->low[v];used++;if(t.compact&&t.codes->low[v]>6)second[g]=1;}
+    for(int64_t g=0;g<(groups+31)/32*32;g++){const int v=classes[g/32*16+g%16]>>(g&16?4:0)&15;if(!v)continue;if(g>=groups)return false;raw+=t.codes->low[v];used++;}
     if(raw!=(o.stream-o.data)/16||o.data>limit||o.stream-o.data>limit-o.data)return false;
     int64_t total=0;for(int j=0;j<7;j++)total+=o.size[j];if(total>limit-o.stream)return false;
     Reader r(o.stream,o.size);const uint8_t* start[9];for(int j=0;j<8;j++)start[j]=r.p[j];start[8]=limit;alignas(64) uint8_t buffer[64*128];

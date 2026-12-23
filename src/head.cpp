@@ -58,7 +58,7 @@ float zd_model::score(const int16_t* row,const float* x,int spot)const{return co
 extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,uint32_t* ids,float* scores){
     try{
         const auto& h=m->h;const int D=int(h.dim),V=int(h.vocab),top=m->table.t.top;need(x&&ids&&scores&&rows>0&&rows<=256&&k>0&&k<=1024&&k<=V,"invalid selection");need(strict_environment(),"unexpected floating point mode");
-        Lease z(m);const Matrix& w=m->table;const int T=z->pool.size(),X=w.extra();
+        Lease z(m);const Matrix& w=m->table;const int T=z->pool.size();
         for(int at=0;at<rows;at+=R/2){
             const int c=std::min(R/2,rows-at);std::vector<Query> q(static_cast<size_t>(c));Arena& a0=z->arena[0];int8_t* s=reinterpret_cast<int8_t*>(a0.codes);
             for(int r=0;r<c;r++){q[size_t(r)]=split(x+size_t(at+r)*D,D,m->compact?1.f:h.scale,s+size_t(r)*D,s+size_t(c+r)*D);}
@@ -67,32 +67,23 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             const int n=2*c,parts=c<2?std::max(T,std::min(4*T,w.t.panels)):T;const bool tree=c==1&&!(m->flags&ZD_SCALAR);
             if(tree)std::fill_n(a0.rest,D,int8_t(0));
             if(tree)for(int r=0;r<n;r++)for(int i=0;i<D;i+=16)vst1q_s32(a0.xs+r*(D/4)+i/4,vpaddlq_s16(vpaddlq_s8(vld1q_s8(s+size_t(r)*D+i))));
-            else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);
-                if(X){for(int r=0;r<n;r++)for(int i=0;i<X;i+=4)std::memcpy(a0.codes2+r*X+i,a0.codes+r*D+4*w.wide[size_t(i/4)],4);m->isa->pack(a0.codes2,n,size_t(X),a0.packed2);}}
+            else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);}
             std::vector<Track> t(size_t(parts*c),Track(size_t(k)));
             if(m->feed)m->feed->start(w.part[0].piece);
             for(const Part& area:w.part){
             if(m->feed)m->table.t.base=m->feed->take(area.piece);
             z->pool.run(parts,[&](int part,int id){
-                Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];alignas(64) int32_t sums[4*R];
+                Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];
                 // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift and factor remove both.
-                const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int count=area.last-area.first,e=area.first+count*(part+1)/parts;
-                for(int p=area.first+count*part/parts,u;p<e;p+=u){
-                    u=tree?1:std::min(4,e-p);
+                const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int count=area.last-area.first,first=area.first;
+                for(int p=first+count*part/parts;p<first+count*(part+1)/parts;p++){
                     if(tree){const Row x2[]={{s,a0.rest,a0.xs},{s+D,a0.rest,a0.xs+D/4}};tree_dot(w.t,p,2,x2,a.acc);}
-                    else{
-                        for(int j=0;j<u;j++)tree_unfold(w.t,p+j,a.fold+size_t(j)*R*size_t(D),sums+j*R);
-                        m->isa->tiles(a0.packed,n,size_t(D),a.fold,size_t(u),a.acc);
-                        for(int j=0;X&&j<u;j++)if(w.rank[size_t(p+j)]>=0){
-                            int8_t* f=a.fold+size_t(4)*R*size_t(D);int32_t *o=a.acc+j*R*R,*b=a.acc+4*R*R;tree_second(w.t,p+j,w.slot.data(),X/4,f);
-                            m->isa->tiles(a0.packed2,n,size_t(X),f,1,b);for(int i=0;i<n*R;i+=4)vst1q_s32(o+i,vmlaq_n_s32(vld1q_s32(o+i),vld1q_s32(b+i),128));}
-                    }
-                    for(int j=0;j<u;j++){
-                        const int64_t v=(p+j)*R;alignas(16) float fine[R],scale[R];const float* near=fine;
-                        if(m->compact)for(int i=0;i<R;i+=4){vst1q_f32(fine+i,load(m->at<float16_t>(h.tnorm)+v+i));vst1q_f32(scale+i,vmulq_n_f32(load(w.scale+v+i),w.unit));}else near=m->at<float>(h.tnorm)+v;
-                        for(int r=0;r<c;r++){
-                        const Query& y=q[size_t(r)];const int32_t shift[]={-off*y.sum[0],-off*y.sum[1]},*d=a.acc+j*R*R;
-                        mine[r].panel(d+r*R,d+(c+r)*R,shift,sums+j*R,factor,near,m->compact?scale:nullptr,uint32_t(v),y);}}
+                    else{a.unfold(w.t,p);a.multiply(*m->isa,a0.packed,n,size_t(D));}
+                    const int64_t v=int64_t(p)*R;alignas(16) float fine[R],scale[R];const float* near=fine;
+                    if(m->compact)for(int i=0;i<R;i+=4){vst1q_f32(fine+i,load(m->at<float16_t>(h.tnorm)+v+i));vst1q_f32(scale+i,vmulq_n_f32(load(w.scale+v+i),w.unit));}else near=m->at<float>(h.tnorm)+v;
+                    for(int r=0;r<c;r++){
+                        const Query& y=q[size_t(r)];const int32_t shift[]={-off*y.sum[0],-off*y.sum[1]};
+                        mine[r].panel(a.acc+r*R,a.acc+(c+r)*R,shift,a.sum,factor,near,m->compact?scale:nullptr,uint32_t(v),y);}
                 }});
             if(m->feed)m->feed->drop(area.piece);}
             alignas(16) int16_t row[8192];int64_t exact=0;

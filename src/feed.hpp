@@ -40,14 +40,12 @@ public:
         const size_t n=turn.size();if(!n)return;
         {std::lock_guard<std::mutex> g(lock);const size_t first=place[size_t(i)]%n;size_t run=0;while(run<slot.size()&&find(turn[(first+run)%n]))run++;
             for(auto& s:slot)if(s.piece>=0&&(place[size_t(s.piece)]+n-first)%n>=run){if(s.ready)s={s.p};else s.stale=true;}
-            next=(first+run)%n;halted=false;}
+            next=(first+run)%n;}
         work.notify_all();}
-    void halt(){{std::lock_guard<std::mutex> g(lock);halted=true;}done.notify_all();} // the pass ends early: nobody waits any longer
     const uint8_t* take(int i){ // waits for a piece
         if(const uint8_t* b=piece[size_t(i)].base)return b;
-        std::unique_lock<std::mutex> g(lock);const Slot* s=nullptr;done.wait(g,[&]{s=find(i);return failed||halted||(s&&s->ready);});
+        std::unique_lock<std::mutex> g(lock);const Slot* s=nullptr;done.wait(g,[&]{s=find(i);return failed||(s&&s->ready);});
         if(failed)throw std::runtime_error("cannot read the weight file");
-        if(halted)throw std::runtime_error("interrupted");
         return s->base;}
     void drop(int i){ // its slot is free again
         if(piece[size_t(i)].base)return;
@@ -70,6 +68,6 @@ private:
             g.lock();failed|=!base;if(s->stale)*s={s->p};else{s->base=base;s->ready=base;}done.notify_all();}
     }
     int file;std::vector<Piece> piece;std::vector<int> turn;std::vector<size_t> place;Map ring;std::vector<Slot> slot;
-    std::mutex lock;std::condition_variable work,done;size_t next=0;bool stop=false,failed=false,halted=false;std::vector<std::thread> reader;
+    std::mutex lock;std::condition_variable work,done;size_t next=0;bool stop=false,failed=false;std::vector<std::thread> reader;
 };
 }

@@ -35,10 +35,10 @@ template<bool Signed> inline void multiply(const uint8_t* xp,int rows,size_t gro
 }
 template<bool Signed> __arm_locally_streaming __arm_new("za") void tiles(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc){
     const svbool_t q=svptrue_b32();const size_t groups=(k+3)/4;
-    for(size_t n=0;n<panels;n++,w+=groups*128,acc+=R*R){
-        multiply<Signed>(xp,rows,groups,w);
-        for(int i=0;i<std::min(rows,16);i++){svst1_hor_za32(0,i,q,acc+i*R);svst1_hor_za32(1,i,q,acc+i*R+16);}
-        for(int i=16;i<rows;i++){svst1_hor_za32(2,i-16,q,acc+i*R);svst1_hor_za32(3,i-16,q,acc+i*R+16);}
+    for(size_t n=0;n<panels;n++,w+=groups*128)for(int r=0;r<rows;r+=R,acc+=R*R){
+        const int c=std::min(R,rows-r);multiply<Signed>(xp+size_t(r)*4*groups,c,groups,w);
+        for(int i=0;i<std::min(c,16);i++){svst1_hor_za32(0,i,q,acc+i*R);svst1_hor_za32(1,i,q,acc+i*R+16);}
+        for(int i=16;i<c;i++){svst1_hor_za32(2,i-16,q,acc+i*R);svst1_hor_za32(3,i-16,q,acc+i*R+16);}
     }
 }
 __arm_locally_streaming __arm_new("za") void qk(const float* qp,int rows,const float* keys,size_t panels,float* s,size_t stride){

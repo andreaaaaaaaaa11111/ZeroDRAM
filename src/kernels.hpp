@@ -34,16 +34,18 @@ struct Tree{ // narrow: group numbers of the plain storage have 1 byte. top: off
 // Rows of a product with packed weights: numbers in -255..255 as x+rest. Few entries need a rest. sum: of every group of four.
 struct Row{const int8_t *x,*rest;const int32_t* sum;};
 void tree_dot(const Tree&,int panel,int rows,const Row*,int32_t* acc); // 32 dot products per row, 1 to 3 rows
-void tree_unfold(const Tree&,int panel,int8_t* out,int32_t* sum);                  // first digits, [k/4][32][4], and the sums of all columns
-void tree_second(const Tree&,int panel,const int16_t* slot,int slots,int8_t* out); // second digits, [slots][32][4]
+// first: the first digits, [k/4][32][4]. sum: of all columns. Returns the number of blocks with second digits, puts their group
+// numbers into list and the digits into second, [number][32][4].
+int tree_unfold(const Tree&,int panel,int8_t* first,int32_t* sum,uint16_t* list,int8_t* second);
 void tree_row(const Tree&,int panel,int column,int16_t* out);
 bool tree_table(const uint8_t* lengths,uint32_t* table);                           // code lengths [SHAPES][256]; false: not prefix codes
 bool tree_codes(const uint8_t* lengths,const uint8_t* classes,bool compact,Codes&);
-bool tree_check(const Tree&,int panel,int64_t from,int64_t to,uint8_t* second);    // everything lies in this part of the file; marks groups with second digits
+bool tree_check(const Tree&,int panel,int64_t from,int64_t to);                    // everything lies in this part of the file
 struct Isa{
-    const char* name;int bias;                             // constant already subtracted from the codes: 0 or 128
-    void (*pack)(const uint8_t* x,int rows,size_t k,uint8_t* xp);
-    void (*tiles)(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc);  // acc: [panels][32][32]
+    const char* name;int bias;                                    // constant that is subtracted from the codes: 0 or 128
+    void (*pack)(const uint8_t* x,int rows,size_t k,uint8_t* xp); // up to 32 rows into [k/4][32][4]
+    // Products of rows, packed 32 by 32, with panels: acc [panels][rows, a multiple of 32][32].
+    void (*tiles)(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc);
     void (*scores)(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc); // the same for signed codes
     // q: [64][32 rows]. keys: [64][16 positions] panels, an even count. s: [32][stride].
     void (*qk)(const float* q,int rows,const float* keys,size_t panels,float* s,size_t stride);
@@ -51,9 +53,9 @@ struct Isa{
     void (*pv)(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,size_t chunk);
 };
 struct Columns{const int32_t* sum;const float16_t *scale,*bias;float unit,base;}; // of one panel. sum null: zeros. scale null: use the two row scales
-// out = (or +=) float(acc + sum*shift[r]) * scale[r], high[r] for the upper 16 columns; with column scales c and biases b:
-// base*b + float(..) * (scale[r]*unit*c).
-void neon_floats(const int32_t* acc,int rows,Columns,const int32_t* shift,const float* scale,const float* high,float* out,size_t stride,bool add);
+// out = (or +=) float(acc + sum*shift[r]) * (scale[r]*low), high for the upper 16 columns; with column scales c and biases b:
+// base*b + float(..) * (scale[r]*low*unit*c).
+void neon_floats(const int32_t* acc,int rows,Columns,const int32_t* shift,const float* scale,float low,float high,float* out,size_t stride,bool add);
 const Isa* scalar_isa();
 const Isa* neon_isa();
 const Isa* sme_isa();       // nullptr without SME2 and 512-bit streaming vectors
