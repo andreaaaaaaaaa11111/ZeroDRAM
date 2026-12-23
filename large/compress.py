@@ -621,10 +621,11 @@ class Sums:
     def add(self, x, y, w=None):
         if not len(x):
             return
-        if self.x0 is None:
-            self.x0, self.y0 = x.mean(0), y.mean(0)
-        x, y = x - self.x0, y - self.y0
         w = torch.ones(len(x), device=dev) if w is None else w
+        if self.x0 is None:
+            p = w / w.sum()
+            self.x0, self.y0 = p @ x, p @ y
+        x, y = x - self.x0, y - self.y0
         root = w.sqrt()[:, None]
         self.x += w @ x
         self.y += w @ y
