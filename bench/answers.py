@@ -37,7 +37,8 @@ def main(out, *configs):
             raise SystemExit('the answers differ: ' + question)
     lines = [dict(first, ended=time.strftime('%H:%M'))]
     for (name, memory, draft), r in runs.items():
-        total = {k: sum(x[k] for x in r) for k in ('tokens', 'passes', 'guessed', 'right')}
+        total = {k: sum(x[k] for x in r) for k in ('tokens', 'passes', 'guessed', 'right', 'disk_read', 'energy_mj')
+                 if k in r[0]}
         speed = [x['tokens_per_second'] for x in r]
         lines.append(dict(name=name, limit_mb=float(memory), draft=draft, answers=len(r), **total,
                           tokens_per_pass=round(total['tokens'] / total['passes'], 2), tokens_per_second=middle(speed),

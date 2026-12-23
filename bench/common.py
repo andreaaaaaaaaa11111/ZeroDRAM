@@ -5,8 +5,10 @@ import mmap
 import os
 import platform
 import statistics
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,15 +43,34 @@ def fields(text, *defaults):
     return given + list(defaults)[len(given) - 1:]
 
 
+def usage(pid):
+    """What macOS counted for a process that was not waited for: memory now, at most and with the pages of files, bytes
+    from the disk, and the energy of the processor cores in millijoule. The disk, the memory chips and the graphics
+    processor are not in the energy."""
+    if sys.platform != 'darwin':
+        return {}
+    b = C.create_string_buffer(1024)
+    if C.CDLL(None).proc_pid_rusage(pid, 6, b):
+        raise SystemExit('cannot read the counters of the process')
+    v = struct.unpack_from('<42Q', b, 16)  # rusage_info_v6 after its first 16 bytes
+    return dict(ended=v[9] > 0, memory=v[7], peak=v[28], resident=v[6], disk_read=v[16], energy_mj=round(v[40] / 1e6))
+
+
 def call(program, *args):
-    """Runs a program and returns its JSON. A pause of the same length follows, because a computer without a fan gets
-    slower when it is hot."""
+    """Runs a program and returns its JSON with some counters of the system. A pause of the same length follows, because a
+    computer without a fan gets slower when it is hot."""
     start = time.perf_counter()
-    r = subprocess.run([program or PROGRAM, *args, '--json'], capture_output=True, text=True)
+    with tempfile.TemporaryFile('w+') as errors:
+        p = subprocess.Popen([program or PROGRAM, *args, '--json'], stdout=subprocess.PIPE, stderr=errors, text=True)
+        text, counted = p.stdout.read(), usage(p.pid)
+        while counted and not counted['ended']:
+            time.sleep(.002)
+            counted = usage(p.pid)
+        if p.wait():
+            errors.seek(0)
+            raise SystemExit(' '.join(args) + ': ' + errors.read())
     time.sleep(max(1, time.perf_counter() - start))
-    if r.returncode:
-        raise SystemExit(' '.join(args) + ': ' + r.stderr)
-    return json.loads(r.stdout)
+    return dict(json.loads(text), **{k: counted[k] for k in ('disk_read', 'energy_mj') if k in counted})
 
 
 def cached(path):

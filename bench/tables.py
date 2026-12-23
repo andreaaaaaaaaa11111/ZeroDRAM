@@ -27,14 +27,18 @@ def name(x):
 def program(rows):
     return (['file', 'limit', 'threads', 'peak, MB', 'afterwards, MB', 'prompt of 1,024 tokens, ms',
              'next token after 32, ms', 'after 1,024, ms'],
-            [[name(x), limit(x), x['threads'], mb(x['process_peak']), mb(x['process_bytes']), span(x, 'prompt_ms', 0),
-              span(x, 'token_ms_at_32', 2), span(x, 'token_ms_at_1024', 2)] for x in rows])
+            [[name(x), limit(x), x['threads'] if 'threads' in x else x['options'], mb(x['process_peak']),
+              mb(x['process_bytes']), span(x, 'prompt_ms', 0), span(x, 'token_ms_at_32', 2),
+              span(x, 'token_ms_at_1024', 2)] for x in rows])
 
 
 def answers(rows):
-    return (['', 'limit', 'tokens per pass', 'tokens per second', 'peak, MB'],
+    counted = 'disk_read' in rows[0]
+    return (['', 'limit', 'tokens per pass', 'tokens per second', 'peak, MB'] +
+            ['read per 1,000 tokens, GB', 'processor cores per token, mJ'] * counted,
             [[x['name'], limit(x), f"{x['tokens_per_pass']:.2f}",
-              span(x, 'tokens_per_second', 0 if x['tokens_per_second'] > 100 else 1), mb(x['process_peak'])]
+              span(x, 'tokens_per_second', 0 if x['tokens_per_second'] > 100 else 1), mb(x['process_peak'])] +
+             ([f"{x['disk_read'] / x['tokens'] / 1e6:.1f}", f"{x['energy_mj'] / x['tokens']:.1f}"] if counted else [])
              for x in rows])
 
 
