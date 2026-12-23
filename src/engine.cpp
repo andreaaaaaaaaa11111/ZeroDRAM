@@ -189,7 +189,7 @@ int zd_session::claim(int panels) {
     panels = std::max(held, std::min(panels, int((lent + m->store->spare()) / m->segment)));
     const size_t all = pages(panels);
     if (all <= lent) return panels;
-    if (!ram.p) ram = Map(size_t(cap / R) * m->segment);
+    if (!ram.p) ram = Map(pages(cap / R)); // the same unit as for `lent`
     if (!m->store->lend(all - lent)) return held;
     lent = all;
     return panels;
