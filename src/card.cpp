@@ -24,7 +24,8 @@ void* driver() {
 }
 } // namespace
 
-Card::Card(zd_model& m, int number, int64_t memory) : library(driver()) {
+Card::Card(zd_model& model, int number, int64_t memory)
+    : m(model), library(driver()), pool(std::clamp(m.threads, 1, 8)) {
     const Header& h = m.h;
     const auto start = reinterpret_cast<decltype(&zd_gpu)>(dlsym(library, "zd_gpu"));
     need(start, "this library for the GPU is another version");
@@ -83,14 +84,25 @@ Card::Card(zd_model& m, int number, int64_t memory) : library(driver()) {
     }
     o.memory = memory;
     o.positions = int(std::min<int64_t>(m.talks * h.positions, 1 << 17));
-    o.self = &m;
-    o.read = [](void* self, int64_t at, size_t n, uint8_t* to) { static_cast<zd_model*>(self)->read(at, n, to); };
-    o.take = [](void* self, int e) { return static_cast<zd_model*>(self)->store->take(e); };
-    o.drop = [](void* self, int e) { static_cast<zd_model*>(self)->store->drop(e); };
-    o.plan = [](void* self, const int* e, int n) { static_cast<zd_model*>(self)->store->plan(e, nullptr, n); };
+    o.self = this;
+    o.read = [](void* self, int64_t at, size_t n, uint8_t* to) { static_cast<Card*>(self)->m.read(at, n, to); };
+    o.fetch = [](void* self, int e, uint8_t* to) { static_cast<Card*>(self)->fetch(e, to); };
+    o.plan = [](void* self, const int* e, int n) { static_cast<Card*>(self)->m.store->plan(e, nullptr, n); };
     sure(start(&o, number, &gpu));
     tokens.resize(size_t(h.vocab));
     for (int64_t i = 0; i < h.vocab; i++) tokens[m.where[i]] = uint32_t(i);
 }
 
 Card::~Card() { delete gpu; } // The library stays, because it cannot be unloaded safely.
+
+// One thread copies less than a third of what the GPU can receive in the same time.
+void Card::fetch(int e, uint8_t* to) {
+    constexpr size_t PART = 1 << 17;
+    const size_t n = bytes[size_t(e)];
+    const uint8_t* p = m.store->take(e);
+    pool.run(int((n + PART - 1) / PART), [&](int i, int) {
+        const size_t at = size_t(i) * PART;
+        std::memcpy(to + at, p + at, std::min(PART, n - at));
+    });
+    m.store->drop(e);
+}

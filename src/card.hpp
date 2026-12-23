@@ -24,8 +24,12 @@ public:
     uint32_t token(uint32_t spot) const { return tokens[spot]; }
 
 private:
+    void fetch(int expert, uint8_t* to);
+
+    zd_model& m;
     void* library;
     Gpu* gpu = nullptr;
     std::vector<uint32_t> bytes, tokens;
+    Pool pool; // for copies
 };
 } // namespace zd

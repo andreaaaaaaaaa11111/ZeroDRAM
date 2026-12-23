@@ -33,11 +33,10 @@ struct GpuModel {
     const uint32_t* bytes; // of every expert. Stays there
     int64_t memory;        // limit for the memory of the GPU. 0: what is useful, or most of what is free
     int positions;         // of all conversations together, for which there should be room besides the experts
-    // The computer's side. take waits for the weights of an expert, which stay where they are until drop.
+    // The computer's side: a part of the file, the weights of an expert, and those that will be needed soon.
     void* self;
     void (*read)(void* self, int64_t at, size_t bytes, uint8_t* to);
-    const uint8_t* (*take)(void* self, int expert);
-    void (*drop)(void* self, int expert);
+    void (*fetch)(void* self, int expert, uint8_t* to);
     void (*plan)(void* self, const int* expert, int count);
 };
 

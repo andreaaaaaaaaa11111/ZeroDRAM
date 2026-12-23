@@ -1215,11 +1215,7 @@ void Device::bring(int id) {
     if (s.busy) check(cudaEventSynchronize(s.done));
     s.busy = false;
     const size_t bytes = m.bytes[id];
-    {
-        const uint8_t* p = m.take(m.self, id);
-        std::memcpy(b, p, bytes);
-        m.drop(m.self, id);
-    }
+    m.fetch(m.self, id, b);
     // As in struct ExpertHead: units and bases, means, places.
     const int P = (2 * M + D) / R;
     const word* at = reinterpret_cast<const word*>(b + 16 + 2 * M);
