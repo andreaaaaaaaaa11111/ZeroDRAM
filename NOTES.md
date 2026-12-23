@@ -1,4 +1,4 @@
-# Large models: state on 2026-12-23, 15:55
+# Large models: state on 2026-12-23, 18:00
 
 Engine: branch `large` (c5214f7). Files of kind 2 run on ARM, x86-64 (AVX2) and NVIDIA GPUs (`--gpu`, `--gpu-memory`) with the
 same bits: equal digests on a T4 and on the CPU for three synthetic files, Qwen3-0.6B and the first two layers of
@@ -24,6 +24,33 @@ Qwen3-0.6B, big.npz, 4 test rows of every source, loss of the original 1.9365. K
 | the same, --exact (no 8-bit inputs, no compressed cache) | .468 | .0294 |
 
 Ours holds the token table twice here (it is shared in this model), GGUF once: about .09 GB at 4.6 bits.
+
+## The 30B, whole model (A100 80 GB on Colab, 13.1 units per hour)
+
+24 test rows (4 of every source), loss of the original 1.6364, no tuning, 256 rows unless noted, 280 s per run:
+
+| step / table | options | GB | bits | KL | loss | same first choice |
+|---|---|---|---|---|---|---|
+| 3e-5 / 2e-5 | | .677 | .177 | 3.868 | 5.146 | .337 |
+| 7e-6 / 5e-6 | | 5.003 | 1.311 | .4000 | 1.8836 | .783 |
+| 7e-6 / 7e-6 | floor 4e-6, dense 1.5 (d15) | 4.809 | 1.260 | .4212 | 1.9002 | .779 |
+| 7e-6 / 7e-6 | floor 4e-6, prior 4096 (d1p) | 4.754 | 1.246 | .4601 | 1.9364 | .770 |
+| 4e-6 / 3e-6 | | 8.340 | 2.185 | .1040 | 1.6869 | .893 |
+
+KL goes with step^2. 256 rows overfit: error .012-.03 on the calibration texts, .13-.17 on new ones. Run A (next13.sh A
+--data big2.npz --step 7e-6 --table 7e-6 --floor 4e-6 --dense 1.5) has 2,048 rows: 57-59 GB of GPU memory, 34 s per layer.
+big2.npz = big.npz + 96 rows with 979 questions of MMLU (mmlu.py), counted by compare().
+
+Real routes (ahead.py, policy.cpp): see the comments there. With room for 5/10/20/30/50 % of the experts a token reads
+231/165/89/46/11 of its 384. Half-life of the uses 10*P^.6 tokens for passes of P tokens. Router 3 layers early: 81 % of its
+first 8 are right, 91 % of the right ones are in its first 12.
+
+Mac (mock one.zdram, everything in memory): 13.0 ms per token with 10 threads, 14.4 with 8; passes with 2/3/4/8 rows take
+1.72/2.21/2.71/4.61 times as long as one, so guesses hardly pay (random routes: real ones share more experts).
+Limit of 300 MB: 194 ms, 1,500 MB: 61 ms (random routes; random weights of 1 bit, .64 MB per expert).
+
+Running: A; compare.sh (GGUF files, window 1). Then: drop.py (leave out experts with a small share), join + check.py of A,
+tune.py, then B with about 8 GB (step 4e-6, dense 1.5, table 5e-6).
 
 Next, in this order:
 1. tune.py: experts in batches (sorted by their number of rows, 16 at a time, padded, torch.bmm). `codes` over the last
