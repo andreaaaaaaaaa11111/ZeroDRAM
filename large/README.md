@@ -36,4 +36,5 @@ original, and how many are asked. At the end it compares the answers with those 
 `--step` is the main option: half of it makes the file about a bit per weight larger. `--share` is the limit below which an expert is
 not asked. The other defaults are the values of the published file.
 
-`compress.py compare model --data texts.npz --gguf FILE` measures GGUF files in the same way.
+`compress.py compare model --data texts.npz --file qwen3-30b.zdram` lets the engine itself answer the test texts, and with `--gguf FILE`
+it measures GGUF files. `--after 4` takes other texts than `run` does.

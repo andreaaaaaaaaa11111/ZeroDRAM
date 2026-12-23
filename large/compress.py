@@ -20,6 +20,8 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
+import zerodram as zd
+
 torch.set_grad_enabled(False)
 torch.backends.cuda.matmul.allow_tf32 = False
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1101,13 +1103,14 @@ EXAM = 16141, 25, (362, 425, 356, 422)  # "Answer", ":", " A" to " D" for the to
 
 @careful
 def compare(first, second, net, X, Y, ids, names):
-    """Distance between the answers of two networks from their last hidden states. first, second: table and norm."""
-    (head, last), (head2, last2), T = first, second, net.T
+    """Distance between the answers of two networks from their last hidden states X and Y. first, second: table and
+    norm. Without Y second is a function that gives the scores for the text with a number."""
+    (head, last), T = first, net.T
     sums, right, letters = {}, [], torch.tensor(EXAM[2], device=ids.device)
     for r, name in enumerate(names):
         s = slice(r * T, (r + 1) * T)
         p = (X[s] / net.rms(X[s]) * last @ head.T).log_softmax(-1)
-        q = (Y[s] / net.rms(Y[s]) * last2 @ head2.T).log_softmax(-1)
+        q = (second(r) if Y is None else Y[s] / net.rms(Y[s]) * second[1] @ second[0].T).log_softmax(-1)
         want = ids[s][1:, None]
         v = [(p.exp() * (p - q)).sum(-1).mean(), -p[:-1].gather(1, want).mean(), -q[:-1].gather(1, want).mean(),
              (p.argmax(-1) == q.argmax(-1)).float().mean()]
@@ -1125,20 +1128,37 @@ def compare(first, second, net, X, Y, ids, names):
         log(f'  mmlu   right answers {a:.3f} -> {b:.3f} of {len(right)} questions')
 
 
+def engine(path, test):
+    """What the engine answers with a weight file: a function that gives the scores for the test text with a number."""
+    try:
+        m = zd.Model(path, gpu=0)
+    except zd.Error:
+        m = zd.Model(path)
+    log(f'{path}: {m.stats()["file"] / 1e9:.2f} GB, {m.tier}')
+
+    def scores(row):
+        with m.session(test.shape[1]) as s, concurrent.futures.ThreadPoolExecutor(4) as pool:
+            states = [x for a in range(0, test.shape[1], 256) for x in zd.run([(s, test[row, a:a + 256])])[0]]
+            return torch.as_tensor(np.stack(list(pool.map(m.scores, states))), device=dev)
+    return scores
+
+
 def evaluate(files, other, test, names):
-    """Runs the original and other weights over the test texts."""
+    """Runs the original and something else over the test texts: other weights, or the engine with a weight file."""
     c, T = files.config, test.shape[1]
     net, n, start = Net(c, T), c['num_hidden_layers'], time.time()
-    ids = torch.as_tensor(test, device=dev).long()
-    X, Y = (f('model.embed_tokens.weight', 'cpu')[ids.flatten().cpu()].to(dev).float() for f in (files, other))
-    for (i, L), (_, K) in zip(Loader(files, net, range(n)), Loader(other, net, range(n))):
-        if i % 12 == 0:
-            log(f'layer {i}')
-        for Z, W in ((X, L), (Y, K)):
+    ids, own = torch.as_tensor(test, device=dev).long().flatten(), isinstance(other, str)
+    sources = [files] if own else [files, other]
+    states = [f('model.embed_tokens.weight', 'cpu')[ids.cpu()].to(dev).float() for f in sources]
+    for loaded in zip(*(Loader(f, net, range(n)) for f in sources)):
+        if loaded[0][0] % 12 == 0:
+            log(f'layer {loaded[0][0]}')
+        for Z, (_, W) in zip(states, loaded):
             for s in chunks(len(Z), 8 * T):
                 Z[s] = layer(net, W, Z[s])
     log(f'{time.time() - start:.0f} s')
-    compare(last_product(files), last_product(other), net, X, Y, ids.flatten(), names)
+    compare(last_product(files), engine(other, test) if own else last_product(other), net, states[0],
+            None if own else states[1], ids, names)
 
 
 def main():
@@ -1167,6 +1187,7 @@ def main():
     p.add_argument('--group', type=int, default=16, help='experts at the same time')
     p.add_argument('--fast', action='store_true', help='states with 16 bits, products of numbers with 11 bits')
     p.add_argument('--tests', type=int, default=4, help='texts of every kind for the test')
+    p.add_argument('--after', type=int, default=0, help='compare: not the first texts of every kind')
     p.add_argument('--exam', type=int, default=96, help='texts with exam questions for the test')
     p.add_argument('--every', type=int, default=6, help='layers between tests')
     p.add_argument('--parts', help='folder for finished layers')
@@ -1179,6 +1200,7 @@ def main():
     p.add_argument('--license', help='join: its licence')
     p.add_argument('--origin', help='join: where it comes from')
     p.add_argument('--gguf', help='compare: a GGUF file or its parts')
+    p.add_argument('--file', help='compare: a weight file, for the engine')
     o = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = o.fast
     if o.what == 'join':
@@ -1188,8 +1210,11 @@ def main():
         rows = data['train'][:, :o.length]
         return statistics(files, rows[-o.rows:], o.statistics, o.layers, rows[-o.rows - o.more:-o.rows])
     names = data['names']
-    pick = [i for i, x in enumerate(names) if list(names[:i]).count(x) < (o.exam if x == 'mmlu' else o.tests)]
+    pick = [i for i, x in enumerate(names) if (0 if x == 'mmlu' else o.after) <= list(names[:i]).count(x)
+            < (o.exam if x == 'mmlu' else o.after + o.tests)]
     test, names = data['test'][pick, :o.length], names[pick]
+    if o.what == 'compare' and o.file:
+        return evaluate(files, o.file, test, names)
     if o.what == 'compare':
         g = Gguf(o.gguf.split(','), files.config)
         log(f'{o.gguf}: {g.size() / 1e9:.2f} GB')
