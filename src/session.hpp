@@ -3,87 +3,270 @@
 #include "cipher.hpp"
 #include "model.hpp"
 #include <cstdlib>
-// The cache is a sequence of records for 32 positions of one layer. In compact files they have a fixed size, and records of the same
-// positions are neighbours. In exact files the size depends on the content (struct Exact), so every layer has its own region.
-struct zd_session{
-    zd_model* m;int limit,cap,n=0;
-    zd::Map kv;                                    // the cache. With a file: only the records that are being filled
+
+// The cache is a sequence of records for 32 positions of one layer. In compact files they have a fixed size, and
+// records of the same positions are neighbours. In exact files the size depends on the content (struct Exact), so every
+// layer has its own region.
+struct zd_session {
+    zd_model* m;
+    int limit, cap, n = 0;
+    zd::Map kv; // the cache. With a file: only the records that are being filled
     std::atomic<bool> busy{false};
-    int file=-1,stored=0,sealed=0;                 // file: finished records, a region for every layer. stored: positions in kv and file
-    uint8_t* view[2]={};std::vector<uint64_t> stamp; // with a file, during a pass: records of even and odd layers. The first `sealed` are encrypted, with these numbers
-    std::vector<uint32_t> start;                   // exact files: [layers][panels+1], places in the region in units of 16 bytes
-    zd_session(zd_model* model,int c);
-    ~zd_session(){if(file>=0)close(file);zd_close(m);}
-    zd_session(const zd_session&)=delete;zd_session& operator=(const zd_session&)=delete;
-    uint32_t& at(int l,int panel){return start[size_t(l)*size_t(cap/zd::R+1)+size_t(panel)];}
-    size_t spot(int l,int panel)const{return m->compact?size_t(panel)*m->width(l):size_t(start[size_t(l)*size_t(cap/zd::R+1)+size_t(panel)])*16;} // of a record in the region
-    int64_t region(int l)const{return int64_t(l)*((int64_t(cap/zd::R)*int64_t(m->most)+zd::PAGE-1)/zd::PAGE*zd::PAGE);}
-    uint8_t* record(int l,int panel)const{return file>=0?view[l&1]+spot(l,panel):m->compact?kv.p+size_t(panel)*m->segment+m->place[size_t(l)]:kv.p+region(l)+spot(l,panel);}
-    size_t size(int l,const uint8_t* record)const{return m->compact?m->width(l):size_t(reinterpret_cast<const uint32_t*>(record+zd::R*4)[2*m->h.kv])*16;}
-    size_t open_size()const{return m->compact?m->segment:size_t(m->h.layers)*step();} // of kv with a file
-    uint8_t* open_record(int l,const zd::Map& all)const{return all.p+(m->compact?m->place[size_t(l)]:size_t(l)*step());}
-    size_t bytes()const; // of all records
-    const uint8_t* read(int l,int panel,size_t from,size_t bytes,uint8_t* room)const; // a part of a record during a pass. Uses room if it is encrypted
-    void fetch(int l,int panel,size_t from,size_t bytes,uint8_t* to)const;            // the same between passes
-    void rewind(int n);                                                               // forget the positions from n on
-private:
-    size_t step()const{return (m->most+size_t(zd::PAGE)-1)/size_t(zd::PAGE)*size_t(zd::PAGE);}
-};
-namespace zd {
-constexpr const char* NO_FILE="cannot use the temporary file of the conversation";
-// The records of a session are in an unnamed temporary file, layer after layer, encrypted with a key that exists only in memory.
-// During a pass one thread reads the next layer and writes the new records of the last one.
-class Spill{
-public:
-    explicit Spill(zd_model& model):m(model),helper([this]{work();}){}
-    ~Spill(){{std::lock_guard<std::mutex> g(lock);stop=true;}wake.notify_all();helper.join();}
-    Spill(const Spill&)=delete;Spill& operator=(const Spill&)=delete;
-    void begin(zd_session* s,int first,int count){ // this pass appends positions to the session
-        const int full=(first+count)/R;need(first==s->stored,"unexpected position");if(s->stamp.size()<size_t(full))s->stamp.resize(size_t(full));
-        for(int p=first/R;p<full;p++)s->stamp[size_t(p)]=++number;
-        s->sealed=first/R;guests.push_back({s,first,first+count,0,first/R!=full&&(first+count)%R?Map(s->open_size()):Map()});}
-    void run(){ // the pass starts
-        size_t size=0,used=0;for(auto& g:guests){g.at=size;size+=size_t(g.s->region(1));used+=size_t((g.after+R-1)/R)*m.usual;}
-        size_t most=peak.load(std::memory_order_relaxed);if(window.n<2*size||used*4<most){window=Map(2*size);most=0;} // give back what one long conversation needed
-        peak.store(std::max(most,used),std::memory_order_relaxed);half=size;{std::lock_guard<std::mutex> g(lock);loaded=freed=0;failed=skip=false;busy=true;}wake.notify_all();}
-    bool ready(int l)const{return loaded.load(std::memory_order_acquire)>l;} // the views are those of layer l
-    bool broken()const{return failed.load(std::memory_order_relaxed);}
-    void acquire(int l){std::unique_lock<std::mutex> g(lock);done.wait(g,[&]{return ready(l)||failed;});need(ready(l),NO_FILE);}
-    void release(int l){{std::lock_guard<std::mutex> g(lock);freed=l+1;}wake.notify_all();} // no thread uses the records of layer l any more
-    void end(bool good){ // waits for the file. Without success the sessions stay as they were
-        {std::unique_lock<std::mutex> g(lock);if(!good){skip=true;freed=int(m.h.layers);wake.notify_all();}done.wait(g,[&]{return !busy;});good&=!failed;}
-        if(good)for(auto& g:guests){if(g.tail.p)std::swap(g.s->kv,g.tail);g.s->stored=g.after;}
-        guests.clear();need(!failed,NO_FILE);}
-    size_t bytes()const{return 2*peak.load(std::memory_order_relaxed);} // pages of the window that were used, about
-    Cipher cipher;
-private:
-    struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished records after this pass, if they are others. Until the end nothing in the session is lost
-    uint8_t* records(const Guest& g,int l)const{return window.p+size_t(l&1)*half+g.at;}
-    void load(int l){
-        for(auto& g:guests){
-            const zd_session& s=*g.s;uint8_t* p=records(g,l);const size_t sealed=s.spot(l,g.before/R);if(sealed)transfer(s.file,false,p,(sealed+size_t(PAGE)-1)/size_t(PAGE)*size_t(PAGE),s.region(l),NO_FILE);
-            if(g.before%R){const uint8_t* o=s.open_record(l,s.kv);std::memcpy(p+sealed,o,s.size(l,o));}
-            g.s->view[l&1]=p;}}
-    void store(int l){
-        for(auto& g:guests){
-            zd_session& s=*g.s;uint8_t* p=records(g,l);const int first=g.before/R,full=g.after/R;const size_t from=s.spot(l,first),to=s.spot(l,full);
-            if(g.after%R)std::memcpy(s.open_record(l,g.tail.p?g.tail:s.kv),p+to,s.size(l,p+to));
-            for(int i=first;i<full;i++)cipher.apply(s.stamp[size_t(i)],uint64_t(l)<<32,p+s.spot(l,i),p+s.spot(l,i),s.spot(l,i+1)-s.spot(l,i));
-            if(full>first)transfer(s.file,true,p+from,to-from,s.region(l)+int64_t(from),NO_FILE);}}
-    void work(){
-        const int L=int(m.h.layers);std::unique_lock<std::mutex> g(lock);
-        for(;;){
-            wake.wait(g,[&]{return stop||busy;});if(stop)return;
-            for(int l=0;l<L+2;l++){
-                if(l>1){wake.wait(g,[&]{return freed>l-2;});if(!skip&&!failed){g.unlock();bool ok=true;try{store(l-2);}catch(...){ok=false;}g.lock();if(!ok)failed=true;}}
-                if(l<L){if(!skip&&!failed){g.unlock();bool ok=true;try{load(l);}catch(...){ok=false;}g.lock();if(!ok)failed=true;}
-                    if(!failed)loaded.store(l+1,std::memory_order_release);
-                    done.notify_all();}
-                if(failed)freed=L;
-            }
-            busy=false;done.notify_all();}
+    std::vector<uint32_t> start; // exact files: [layers][panels+1], places in the region in units of 16 bytes
+    // Finished records in a temporary file, a region for every layer.
+    int file = -1, stored = 0;   // stored: positions in kv and file
+    std::vector<uint64_t> stamp; // the numbers with which the records are encrypted
+    // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
+    uint8_t* view[2] = {};
+    int sealed = 0;
+    zd_session(zd_model* model, int c);
+
+    ~zd_session() {
+        if (file >= 0) close(file);
+        zd_close(m);
     }
-    zd_model& m;std::vector<Guest> guests;Map window;size_t half=0;std::atomic<size_t> peak{0};uint64_t number=0;
-    std::mutex lock;std::condition_variable wake,done;std::atomic<int> loaded{0};std::atomic<bool> failed{false};int freed=0;bool stop=false,busy=false,skip=false;std::thread helper;
+
+    zd_session(const zd_session&) = delete;
+    zd_session& operator=(const zd_session&) = delete;
+
+    uint32_t& at(int l, int panel) { return start[size_t(l) * size_t(cap / zd::R + 1) + size_t(panel)]; }
+
+    // Place of a record in the region.
+    size_t spot(int l, int panel) const {
+        return m->compact ? size_t(panel) * m->width(l)
+                          : size_t(start[size_t(l) * size_t(cap / zd::R + 1) + size_t(panel)]) * 16;
+    }
+
+    int64_t region(int l) const {
+        return int64_t(l) * ((int64_t(cap / zd::R) * int64_t(m->most) + zd::PAGE - 1) / zd::PAGE * zd::PAGE);
+    }
+
+    uint8_t* record(int l, int panel) const {
+        return file >= 0    ? view[l & 1] + spot(l, panel)
+               : m->compact ? kv.p + size_t(panel) * m->segment + m->place[size_t(l)]
+                            : kv.p + region(l) + spot(l, panel);
+    }
+
+    size_t size(int l, const uint8_t* record) const {
+        return m->compact ? m->width(l)
+                          : size_t(reinterpret_cast<const uint32_t*>(record + zd::R * 4)[2 * m->h.kv]) * 16;
+    }
+
+    // With a file: the size of kv, and a record in it.
+    size_t open_size() const { return m->compact ? m->segment : size_t(m->h.layers) * step(); }
+
+    uint8_t* open_record(int l, const zd::Map& all) const {
+        return all.p + (m->compact ? m->place[size_t(l)] : size_t(l) * step());
+    }
+
+    size_t bytes() const; // of all records
+    // A part of a record during a pass. Uses room if it is encrypted.
+    const uint8_t* read(int l, int panel, size_t from, size_t bytes, uint8_t* room) const;
+    void fetch(int l, int panel, size_t from, size_t bytes, uint8_t* to) const; // the same between passes
+    void rewind(int n);                                                         // forget the positions from n on
+private:
+    size_t step() const { return (m->most + size_t(zd::PAGE) - 1) / size_t(zd::PAGE) * size_t(zd::PAGE); }
 };
-}
+
+namespace zd {
+constexpr const char* NO_FILE = "cannot use the temporary file of the conversation";
+
+// The records of a session are in an unnamed temporary file, layer after layer, encrypted with a key that exists only
+// in memory. During a pass one thread reads the next layer and writes the new records of the last one.
+class Spill {
+public:
+    explicit Spill(zd_model& model) : m(model), helper([this] { work(); }) {}
+
+    ~Spill() {
+        {
+            std::lock_guard<std::mutex> g(lock);
+            stop = true;
+        }
+        wake.notify_all();
+        helper.join();
+    }
+
+    Spill(const Spill&) = delete;
+    Spill& operator=(const Spill&) = delete;
+
+    // This pass appends positions to the session.
+    void begin(zd_session* s, int first, int count) {
+        const int full = (first + count) / R;
+        need(first == s->stored, "unexpected position");
+        if (s->stamp.size() < size_t(full)) s->stamp.resize(size_t(full));
+        for (int p = first / R; p < full; p++) s->stamp[size_t(p)] = ++number;
+        s->sealed = first / R;
+        guests.push_back(
+            {s, first, first + count, 0, first / R != full && (first + count) % R ? Map(s->open_size()) : Map()});
+    }
+
+    // The pass starts.
+    void run() {
+        size_t size = 0, used = 0;
+        for (auto& g : guests) {
+            g.at = size;
+            size += size_t(g.s->region(1));
+            used += size_t((g.after + R - 1) / R) * m.usual;
+        }
+        // Give back what one long conversation needed.
+        size_t most = peak.load(std::memory_order_relaxed);
+        if (window.n < 2 * size || used * 4 < most) {
+            window = Map(2 * size);
+            most = 0;
+        }
+        peak.store(std::max(most, used), std::memory_order_relaxed);
+        half = size;
+        {
+            std::lock_guard<std::mutex> g(lock);
+            loaded = freed = 0;
+            failed = skip = false;
+            busy = true;
+        }
+        wake.notify_all();
+    }
+
+    // Are the views those of layer l?
+    bool ready(int l) const { return loaded.load(std::memory_order_acquire) > l; }
+
+    bool broken() const { return failed.load(std::memory_order_relaxed); }
+
+    void acquire(int l) {
+        std::unique_lock<std::mutex> g(lock);
+        done.wait(g, [&] { return ready(l) || failed; });
+        need(ready(l), NO_FILE);
+    }
+
+    // No thread uses the records of layer l any more.
+    void release(int l) {
+        {
+            std::lock_guard<std::mutex> g(lock);
+            freed = l + 1;
+        }
+        wake.notify_all();
+    }
+
+    // Waits for the file. Without success the sessions stay as they were.
+    void end(bool good) {
+        {
+            std::unique_lock<std::mutex> g(lock);
+            if (!good) {
+                skip = true;
+                freed = int(m.h.layers);
+                wake.notify_all();
+            }
+            done.wait(g, [&] { return !busy; });
+            good &= !failed;
+        }
+
+        if (good)
+            for (auto& g : guests) {
+                if (g.tail.p) std::swap(g.s->kv, g.tail);
+                g.s->stored = g.after;
+            }
+        guests.clear();
+        need(!failed, NO_FILE);
+    }
+
+    // Memory of the window, about.
+    size_t bytes() const { return 2 * peak.load(std::memory_order_relaxed); }
+
+    Cipher cipher;
+
+private:
+    struct Guest {
+        zd_session* s;
+        int before, after; // positions
+        size_t at;         // in the window
+        Map tail; // the unfinished records after this pass, if they are others. So nothing is lost before the end
+    };
+
+    uint8_t* records(const Guest& g, int l) const { return window.p + size_t(l & 1) * half + g.at; }
+
+    void load(int l) {
+        for (auto& g : guests) {
+            const zd_session& s = *g.s;
+            uint8_t* p = records(g, l);
+            const size_t sealed = s.spot(l, g.before / R);
+            if (sealed)
+                transfer(s.file, false, p, (sealed + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), s.region(l),
+                         NO_FILE);
+            if (g.before % R) {
+                const uint8_t* o = s.open_record(l, s.kv);
+                std::memcpy(p + sealed, o, s.size(l, o));
+            }
+            g.s->view[l & 1] = p;
+        }
+    }
+
+    void store(int l) {
+        for (auto& g : guests) {
+            zd_session& s = *g.s;
+            uint8_t* p = records(g, l);
+            const int first = g.before / R, full = g.after / R;
+            const size_t from = s.spot(l, first), to = s.spot(l, full);
+            if (g.after % R) std::memcpy(s.open_record(l, g.tail.p ? g.tail : s.kv), p + to, s.size(l, p + to));
+            for (int i = first; i < full; i++)
+                cipher.apply(s.stamp[size_t(i)], uint64_t(l) << 32, p + s.spot(l, i), p + s.spot(l, i),
+                             s.spot(l, i + 1) - s.spot(l, i));
+            if (full > first) transfer(s.file, true, p + from, to - from, s.region(l) + int64_t(from), NO_FILE);
+        }
+    }
+
+    void work() {
+        const int L = int(m.h.layers);
+        std::unique_lock<std::mutex> g(lock);
+        for (;;) {
+            wake.wait(g, [&] { return stop || busy; });
+            if (stop) return;
+            for (int l = 0; l < L + 2; l++) {
+                if (l > 1) {
+                    wake.wait(g, [&] { return freed > l - 2; });
+                    if (!skip && !failed) {
+                        g.unlock();
+                        bool ok = true;
+                        try {
+                            store(l - 2);
+                        } catch (...) {
+                            ok = false;
+                        }
+                        g.lock();
+                        if (!ok) failed = true;
+                    }
+                }
+                if (l < L) {
+                    if (!skip && !failed) {
+                        g.unlock();
+                        bool ok = true;
+                        try {
+                            load(l);
+                        } catch (...) {
+                            ok = false;
+                        }
+                        g.lock();
+                        if (!ok) failed = true;
+                    }
+                    if (!failed) loaded.store(l + 1, std::memory_order_release);
+                    done.notify_all();
+                }
+                if (failed) freed = L;
+            }
+            busy = false;
+            done.notify_all();
+        }
+    }
+
+    zd_model& m;
+    std::vector<Guest> guests;
+    Map window;
+    size_t half = 0;
+    std::atomic<size_t> peak{0};
+    uint64_t number = 0;
+    std::mutex lock;
+    std::condition_variable wake, done;
+    std::atomic<int> loaded{0};
+    std::atomic<bool> failed{false};
+    int freed = 0;
+    bool stop = false, busy = false, skip = false;
+    std::thread helper;
+};
+} // namespace zd

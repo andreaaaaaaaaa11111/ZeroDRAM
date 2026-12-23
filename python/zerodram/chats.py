@@ -1,16 +1,19 @@
-"""Text that a model writes alone, as rows of tokens [chats, length]. It answers questions, and if there are none it also writes
-the questions. The rows serve as samples for `compress` and as the source of the table of likely next tokens."""
+"""Text that a model writes alone, as rows of tokens [chats, length]. It answers questions, and if there are none it
+also writes the questions. The rows serve as samples for `compress` and as the source of the table of likely next
+tokens."""
 import numpy as np
 
 from .core import run
 
 
 def frame(model):
-    """The fixed tokens of a chat: before the first question, between question and answer, between answer and question."""
+    """The fixed tokens of a chat: before the first question, between question and answer, between answer and
+    question."""
     one, other = (model.chat([dict(role='user', content=c)]).tolist() for c in 'ab')
     same = next(i for i, (x, y) in enumerate(zip(one, other)) if x != y)
     ask, answer = one[:same], one[same + 1:]
-    two = model.chat([dict(role='user', content='a'), dict(role='assistant', content='b'), dict(role='user', content='a')]).tolist()
+    talk = [dict(role='user', content='a'), dict(role='assistant', content='b'), dict(role='user', content='a')]
+    two = model.chat(talk).tolist()
     return ask, answer, two[len(one) + 1:len(two) - len(answer) - 1]
 
 
@@ -39,8 +42,8 @@ def last_states(jobs):
 
 
 def write(model, count, length, questions=(), temperature=(0.3, 0.8), seed=0, together=64, longest=60, log=None):
-    """`count` chats of `length` tokens. Every chat uses one of the temperatures for its answers. A chat whose answer ends goes
-    on with the next question. longest: most tokens of a question that the model writes."""
+    """`count` chats of `length` tokens. Every chat uses one of the temperatures for its answers. A chat whose answer
+    ends goes on with the next question. longest: most tokens of a question that the model writes."""
     rng, rows = np.random.default_rng(seed), []
     ask, answer, after = frame(model)
     ends = {answer[0], *(t for t in range(8) if t in (ask + after))}  # the special tokens of the template

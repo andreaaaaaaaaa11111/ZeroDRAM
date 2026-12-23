@@ -1,88 +1,254 @@
 """Small random models of both kinds, and an independent evaluation of them in NumPy."""
-from pathlib import Path
 import numpy as np
+
 from zerodram import convert as cv
-def tokenizer(rng,vocab=1024,missing=5):
-    """A random byte-level BPE vocabulary with the numbering of SmolLM2. Returns the section for the file, the token texts and the merges."""
-    from zerodram.text import characters,section
-    names=['<|endoftext|>','<|im_start|>','<|im_end|>','<extra>'];b=[c for c,v in sorted(characters().items(),key=lambda x:x[1])];gone=set(rng.permutation(np.arange(128,256))[:missing].tolist());b=[c for i,c in enumerate(b) if i not in gone];t=names+b;merges=[];seen=set(t);low=[characters()[c] for c in b];common=[len(names)+i for i,v in enumerate(low) if 32<=v<127]
-    while len(t)<vocab:
-        x,y=(int(rng.choice(common)) if rng.random()<.6 or len(t)<300 else int(rng.integers(len(names)+len(b),len(t))) for _ in 'xy');s=t[x]+t[y]
-        if s not in seen and len(s)<40:merges.append((t[x],t[y]));t.append(s);seen.add(s)
-    return section(t,merges,set(range(len(names))),1,2,"{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"),t,merges
-PATH=np.array([4*(i%8)+i//8 for i in range(32)]) # columns of a panel in the order of the trellis
-def trellis(rng,k,n,zeros=.1,wide=.02):
+from zerodram.convert import NAMES
+from zerodram.text import characters, section
+
+
+def tokenizer(rng, vocab=1024, missing=5):
+    """A random byte-level BPE vocabulary with the numbering of SmolLM2, without `missing` of the bytes.
+
+    Returns the section for the file, the token texts and the merges."""
+    special = ['<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>']
+    value = characters()
+    gone = set(rng.permutation(np.arange(128, 256))[:missing].tolist())
+    single = [c for c in sorted(value, key=value.get) if value[c] not in gone]
+    texts, merges = special + single, []
+    first = len(special)
+    common = [first + i for i, c in enumerate(single) if 32 <= value[c] < 127]
+    seen = set(texts)
+
+    def part():
+        if rng.random() < .6 or len(texts) < 300:
+            return texts[int(rng.choice(common))]
+        return texts[int(rng.integers(first + len(single), len(texts)))]
+
+    while len(texts) < vocab:
+        a, b = part(), part()
+        if a + b not in seen and len(a + b) < 40:
+            merges.append((a, b))
+            texts.append(a + b)
+            seen.add(a + b)
+    template = "{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"
+    return section(texts, merges, set(range(first)), 1, 2, template), texts, merges
+
+
+PATH = np.array([4 * (i % 8) + i // 8 for i in range(32)])  # columns of a panel in the order of the trellis
+
+
+def trellis(rng, k, n, zeros=.1, wide=.02):
     """Trellis integers in blocks of 4 inputs x 32 columns with widths 0 to 12. Some blocks have only -2 to 1."""
-    w=rng.integers(2,9,(k//4,n//32));w[rng.random(w.shape)<zeros]=0;hit=(rng.random((k//4,1))<.1)&(rng.random(w.shape)<wide*10);w[hit]=rng.integers(9,13,hit.sum())
-    b=np.repeat(np.repeat(w,4,0),32,1);q=np.floor((rng.random((k,n))+rng.random((k,n))-1)*2.**(b-1)).astype('i4');q[b==0]=0
-    x=q.reshape(k,n//32,32)[:,:,PATH];o=x&1;x=x&~2|(np.roll(o,1,2)^np.roll(o,-2,2)^np.roll(o,-3,2))<<1;tiny=rng.random((k//4,n//32))<.1;x=np.where(np.repeat(tiny,4,0)[:,:,None],((x&3)+2)%4-2,x);q=np.empty((k,n//32,32),'i4');q[:,:,PATH]=x;return q.reshape(k,n)
+    width = rng.integers(2, 9, (k // 4, n // 32))
+    width[rng.random(width.shape) < zeros] = 0
+    hit = (rng.random((k // 4, 1)) < .1) & (rng.random(width.shape) < wide * 10)
+    width[hit] = rng.integers(9, 13, hit.sum())
+    b = np.repeat(np.repeat(width, 4, 0), 32, 1)
+    q = np.floor((rng.random((k, n)) + rng.random((k, n)) - 1) * 2.**(b - 1)).astype('i4')
+    q[b == 0] = 0
+    x = q.reshape(k, n // 32, 32)[:, :, PATH]
+    odd = x & 1  # the second bit of a number follows from the lowest bits of its neighbours
+    x = x & ~2 | (np.roll(odd, 1, 2) ^ np.roll(odd, -2, 2) ^ np.roll(odd, -3, 2)) << 1
+    tiny = rng.random((k // 4, n // 32)) < .1
+    x = np.where(np.repeat(tiny, 4, 0)[:, :, None], ((x & 3) + 2) % 4 - 2, x)
+    q = np.empty((k, n // 32, 32), 'i4')
+    q[:, :, PATH] = x
+    return q.reshape(k, n)
+
+
 def ties(h):
-    """States without their second half: tokens of the third quarter of the vocabulary score exactly like those of the first, but
-    their rows have other norms, so their bounds come in another order."""
-    h=h.copy();h[:,h.shape[1]//2:]=0;return h
-def half(x):u=np.float32(np.abs(x).max());return (np.asarray(x,'d')/float(u)).astype('f2').astype('f')*u # as the file keeps it
-def compact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,calm=False,small=True,text=None):
-    """calm: no wide blocks and small layer outputs, so one flipped rounding stays small."""
-    rng=np.random.default_rng(seed);H=dim//64;W=(H+2*kv)*64;f=lambda *s:rng.normal(size=s).astype('f')
-    def matrix(k,n,size):q=trellis(rng,k,n,wide=0 if calm else .02);return q,half(size*(.3 if calm else 1)*np.exp(.3*f(n))/np.sqrt((q.astype('d')**2).sum(0)+1)),half(.1*f(n))
-    L=[dict(m=[matrix(dim,W,2),matrix(dim,dim,1),matrix(dim,2*hidden,2),matrix(hidden,dim,1)],**{i:(np.exp(.2*f(dim)) if i in ('n1','n2','ao') else .1*f(hidden if i=='zd' else dim)).astype('f2').astype('f') for i in ('n1','z1','n2','z2','ao','zo','zd')},
-        cache=rng.integers(2,9,(kv,2,16))) for _ in range(layers)]
-    q=trellis(rng,dim,vocab);u=np.exp(.3*f(vocab))/np.sqrt((q.astype('d')**2).sum(0)+1);t=vocab//4;q[:dim//2,2*t:3*t]=q[:dim//2,:t];q[:,3*t:]=q[:,t:2*t];u[2*t:3*t]=u[:t];u[3*t:]=u[t:2*t]*1.002;u=half(u) # see ties()
-    m=dict(table=(q,u,rng.permutation(vocab)),norm=np.exp(.2*f(dim)),input=np.exp(.2*f(dim))*3,layers=L)
-    cv.write_compact(path,m,positions,small=small,text=text);return m
-def exact(path,seed=0,dim=192,hidden=256,layers=3,vocab=1024,positions=512,kv=1,small=False,text=None):
-    """A lossless file with random INT8 matrices, written through the same code as real exports."""
-    rng=np.random.default_rng(seed);H=dim//64;f=lambda *s:rng.normal(size=s).astype('f')
-    def w(k,n):
-        a=np.clip(np.round(rng.normal(size=(k,n))*np.repeat(np.repeat(2.**rng.integers(-2,6,(k//4,n//32)),4,0),32,1)),-128,127).astype('i1');return a,np.float32(1/np.sqrt((a.astype('d')**2).sum(0).mean()))
-    t=vocab//4;e=np.clip(np.round(120+20*rng.normal(size=(vocab,dim))),0,255).astype('u1');e[2*t:3*t,:dim//2]=e[:t,:dim//2];e[3*t:]=e[t:2*t];e[np.arange(3*t,4*t),rng.integers(0,dim,t)]^=1 # see ties()
-    src=dict(layers=[dict(q_proj=w(dim,dim),k_proj=w(dim,kv*64),v_proj=w(dim,kv*64),o_proj=w(dim,dim),gate_proj=w(dim,hidden),up_proj=w(dim,hidden),down_proj=w(hidden,dim),n1=np.exp(.2*f(dim)),n2=np.exp(.2*f(dim))) for _ in range(layers)],
-        norm=np.exp(.2*f(dim)),table=e,scale=np.float32(.01),zero=(100,156)[seed%2])
-    old=cv.source;cv.source=lambda _:src
-    try:Path(str(path)+'.src').write_bytes(b'synthetic');cv.convert(str(path)+'.src',path,positions,small=small,text=text)
-    finally:cv.source=old
-    return src
+    """States without their second half: tokens of the third quarter of the vocabulary score exactly like those of the
+    first, but their rows have other norms, so their bounds come in another order."""
+    h = h.copy()
+    h[:, h.shape[1] // 2:] = 0
+    return h
+
+
+def half(x):
+    """Numbers as the file keeps them."""
+    unit = np.float32(np.abs(x).max())
+    return (np.asarray(x, 'd') / float(unit)).astype('f2').astype('f') * unit
+
+
+def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=512, kv=1, calm=False, small=True,
+            text=None):
+    """Writes a random compact model and returns it. calm: no wide blocks and small layer outputs, so one flipped
+    rounding stays small."""
+    rng = np.random.default_rng(seed)
+    noise = lambda *s: rng.normal(size=s).astype('f')
+    length = lambda q: np.sqrt((q.astype('d')**2).sum(0) + 1)
+
+    def matrix(k, n, size):
+        q = trellis(rng, k, n, wide=0 if calm else .02)
+        return q, half(size * (.3 if calm else 1) * np.exp(.3 * noise(n)) / length(q)), half(.1 * noise(n))
+
+    def vector(name):
+        x = np.exp(.2 * noise(dim)) if name in ('n1', 'n2', 'ao') else .1 * noise(hidden if name == 'zd' else dim)
+        return x.astype('f2').astype('f')
+
+    parts = []
+    for _ in range(layers):
+        m = [matrix(dim, dim + 2 * kv * 64, 2), matrix(dim, dim, 1), matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1)]
+        parts.append(dict(m=m, **{k: vector(k) for k in cv.VECTORS}, cache=rng.integers(2, 9, (kv, 2, 16))))
+    q = trellis(rng, dim, vocab)
+    scale, t = np.exp(.3 * noise(vocab)) / length(q), vocab // 4
+    q[:dim // 2, 2 * t:3 * t] = q[:dim // 2, :t]  # see ties()
+    q[:, 3 * t:] = q[:, t:2 * t]
+    scale[2 * t:3 * t] = scale[:t]
+    scale[3 * t:] = scale[t:2 * t] * 1.002
+    m = dict(table=(q, half(scale), rng.permutation(vocab)), norm=np.exp(.2 * noise(dim)),
+             input=np.exp(.2 * noise(dim)) * 3, layers=parts)
+    cv.write_compact(path, m, positions, small=small, text=text)
+    return m
+
+
+def int8(seed=0, dim=192, hidden=256, layers=3, vocab=1024, kv=1):
+    """A random INT8 model as `source` of the converter returns it."""
+    rng = np.random.default_rng(seed)
+    noise = lambda *s: rng.normal(size=s).astype('f')
+
+    def matrix(k, n):
+        w, size = rng.normal(size=(k, n)), 2.**rng.integers(-2, 6, (k // 4, n // 32))
+        w = np.clip(np.round(w * np.repeat(np.repeat(size, 4, 0), 32, 1)), -128, 127).astype('i1')
+        return w, np.float32(1 / np.sqrt((w.astype('d')**2).sum(0).mean()))
+
+    t = vocab // 4
+    table = np.clip(np.round(120 + 20 * rng.normal(size=(vocab, dim))), 0, 255).astype('u1')
+    table[2 * t:3 * t, :dim // 2] = table[:t, :dim // 2]  # see ties()
+    table[3 * t:] = table[t:2 * t]
+    table[np.arange(3 * t, 4 * t), rng.integers(0, dim, t)] ^= 1
+    shapes = [(dim, dim), (dim, kv * 64), (dim, kv * 64), (dim, dim), (dim, hidden), (dim, hidden), (hidden, dim)]
+    parts = [dict({k: matrix(*s) for k, s in zip(NAMES, shapes)}, n1=np.exp(.2 * noise(dim)),
+                  n2=np.exp(.2 * noise(dim))) for _ in range(layers)]
+    return dict(layers=parts, norm=np.exp(.2 * noise(dim)), table=table, scale=np.float32(.01),
+                zero=(100, 156)[seed % 2])
+
+
+def exact(path, seed=0, positions=512, small=False, text=None, **shape):
+    """Writes a random exact model and returns it."""
+    m = int8(seed, **shape)
+    cv.write_exact(path, m, positions, small=small, text=text)
+    return m
+
+
+def unit(x):
+    return x / np.sqrt((x * x).mean() + 1e-5)
+
+
+def softmax(z):
+    p = np.exp(z - z.max())
+    return p / p.sum()
+
+
 class Reference:
-    """Compact model in FP64 with the integer steps of the engine: UINT8 activations per row, bytes in the cache, 14-bit queries and attention."""
-    def __init__(self,m,positions=512,theta=1e5):
-        self.m=m;self.D=len(m['norm']);t=cv.rotary(positions,theta).astype('d');self.c,self.s=t;self.kv=len(m['layers'][0]['cache']);self.H=self.D//64
-    def product(self,x,w):
-        lo,hi=min(0,x.min()),max(0,x.max());s=np.float32(np.float32(hi)-np.float32(lo))/np.float32(255);s=s if s else np.float32(1);z=np.clip(np.rint(-np.float32(lo)/s),0,255);c=np.clip(np.rint(x.astype('f')/s)+z,0,255)
-        q,scale,bias=w;return bias+((c-z)@q.astype('d'))*float(s)*scale
-    def rope(self,x,t):
-        o=x.copy()
-        for h in range(2):a,b=x[32*h:32*h+16],x[32*h+16:32*h+32];c,s=self.c[t,16*h:16*h+16],self.s[t,16*h:16*h+16];o[32*h:32*h+16]=a*c-b*s;o[32*h+16:32*h+32]=b*c+a*s
-        return o
-    def store(self,x,b):
-        b=np.repeat(b,4);lim=(2.**(b-1)-1)*2.**(8-b);s=float(np.float16(np.abs(x/lim).max()));return np.clip(np.rint(x/s*2.**(b-8)),-128,127)*2.**(8-b)*s
-    def run(self,ids):
-        m=self.m;q,scale,order=m['table'];place=np.empty(len(order),int);place[order]=np.arange(len(order));L=len(m['layers']);D=self.D;K=[[] for _ in range(L)];V=[[] for _ in range(L)];out=[];norm=lambda x:x/np.sqrt((x*x).mean()+1e-5)
-        for t,i in enumerate(ids):
-            x=q[:,place[i]]*m['input'].astype('d')*scale[place[i]]
-            for l,w in enumerate(m['layers']):
-                a=self.product(norm(x)*w['n1']-w['z1'],w['m'][0]);y=np.empty(D);n=self.H*64
-                K[l].append([self.store(self.rope(a[n+64*g:n+64*g+64],t),w['cache'][g,0]) for g in range(self.kv)]);V[l].append([self.store(a[n+64*(self.kv+g):n+64*(self.kv+g)+64],w['cache'][g,1]) for g in range(self.kv)])
-                for h in range(self.H):
-                    g=h*self.kv//self.H;u=self.rope(a[64*h:64*h+64],t);s=np.abs(u).max()/8127;u=np.rint(u/s)*s;z=np.array([k[g] for k in K[l]])@u*.125;p=np.exp(z-z.max());p/=p.sum()
-                    v=np.array([k[g] for k in V[l]]);y[64*h:64*h+64]=p@v
-                x=x+self.product(y*w['ao']-w['zo'],w['m'][1]);a=self.product(norm(x)*w['n2']-w['z2'],w['m'][2]).reshape(-1,2,16);g,u=a[:,0].ravel(),a[:,1].ravel()
-                x=x+self.product(g/(1+np.exp(-g))*u-w['zd'],w['m'][3])
-            out.append(norm(x)*m['norm'])
+    """A compact model in FP64 with the integer steps of the engine: UINT8 activations per row, bytes in the cache,
+    14-bit queries."""
+
+    def __init__(self, m, positions=512, theta=1e5):
+        self.m = m
+        self.dim = len(m['norm'])
+        self.heads = self.dim // 64
+        first = m['layers'][0]
+        self.kv = len(first['cache']) if 'cache' in first else first['k_proj'][0].shape[1] // 64
+        self.cos, self.sin = cv.rotary(positions, theta).astype('d')
+
+    def product(self, x, w):
+        """The inputs are rounded to 8 bits, the rest is exact."""
+        q, weight_scale, bias = w
+        low, high = min(0, x.min()), max(0, x.max())
+        scale = np.float32(np.float32(high) - np.float32(low)) / np.float32(255)
+        scale = scale if scale else np.float32(1)
+        zero = np.clip(np.rint(-np.float32(low) / scale), 0, 255)
+        code = np.clip(np.rint(x.astype('f') / scale) + zero, 0, 255)
+        return bias + ((code - zero) @ q.astype('d')) * float(scale) * weight_scale
+
+    def rope(self, x, t):
+        """The pairs of a rotation are 16 apart in compact files: 16 fast cosine parts, 16 sine parts, then the slow
+        ones."""
+        out = x.copy()
+        for part in range(2):
+            a, b = x[32 * part:32 * part + 16], x[32 * part + 16:32 * part + 32]
+            c, s = self.cos[t, 16 * part:16 * part + 16], self.sin[t, 16 * part:16 * part + 16]
+            out[32 * part:32 * part + 16] = a * c - b * s
+            out[32 * part + 16:32 * part + 32] = b * c + a * s
+        return out
+
+    @staticmethod
+    def store(x, bits):
+        """Keys or values as the cache returns them. Every row has one scale in half precision."""
+        bits = np.repeat(bits, 4)
+        most = (2.**(bits - 1) - 1) * 2.**(8 - bits)
+        scale = float(np.float16(np.abs(x / most).max()))
+        return np.clip(np.rint(x / scale * 2.**(bits - 8)), -128, 127) * 2.**(8 - bits) * scale
+
+    def run(self, ids):
+        """The hidden state after every token."""
+        m, q_width = self.m, self.dim
+        q, scale, order = m['table']
+        place = np.empty(len(order), int)
+        place[order] = np.arange(len(order))
+        keys, values = [[] for _ in m['layers']], [[] for _ in m['layers']]
+        out = []
+        for t, token in enumerate(ids):
+            x = q[:, place[token]] * m['input'].astype('d') * scale[place[token]]
+            for w, K, V in zip(m['layers'], keys, values):
+                a = self.product(unit(x) * w['n1'] - w['z1'], w['m'][0])
+                queries, k, v = np.split(a, [q_width, q_width + 64 * self.kv])
+                K.append([self.store(self.rope(k[64 * g:64 * g + 64], t), w['cache'][g, 0]) for g in range(self.kv)])
+                V.append([self.store(v[64 * g:64 * g + 64], w['cache'][g, 1]) for g in range(self.kv)])
+                y = np.empty(self.dim)
+                for h in range(self.heads):
+                    g = h * self.kv // self.heads
+                    u = self.rope(queries[64 * h:64 * h + 64], t)
+                    step = np.abs(u).max() / 8127
+                    u = np.rint(u / step) * step
+                    share = softmax(np.array([row[g] for row in K]) @ u * .125)
+                    y[64 * h:64 * h + 64] = share @ np.array([row[g] for row in V])
+                x = x + self.product(y * w['ao'] - w['zo'], w['m'][1])
+                a = self.product(unit(x) * w['n2'] - w['z2'], w['m'][2]).reshape(-1, 2, 16)
+                gate, up = a[:, 0].ravel(), a[:, 1].ravel()
+                x = x + self.product(gate / (1 + np.exp(-gate)) * up - w['zd'], w['m'][3])
+            out.append(unit(x) * m['norm'])
         return np.array(out)
-    def scores(self,h):q,scale,order=self.m['table'];o=np.empty(len(order));o[order]=(h@q)*scale;return o
+
+    def scores(self, h):
+        q, scale, order = self.m['table']
+        out = np.empty(len(order))
+        out[order] = (h @ q) * scale
+        return out
+
+
 class ExactReference(Reference):
     """The same for exact files: INT8 weights with one scale per matrix, keys and values that are not rounded."""
-    def __init__(self,m,positions=512,theta=1e5):self.m=m;self.D=len(m['norm']);self.c,self.s=cv.rotary(positions,theta).astype('d');self.kv=m['layers'][0]['k_proj'][0].shape[1]//64;self.H=self.D//64
-    def rope(self,x,t):a,b=x[:32],x[32:];c,s=self.c[t],self.s[t];return np.concatenate([a*c-b*s,b*c+a*s])
-    def run(self,ids):
-        m=self.m;K=[[] for _ in m['layers']];V=[[] for _ in m['layers']];out=[];norm=lambda x:x/np.sqrt((x*x).mean()+1e-5)
-        for t,i in enumerate(ids):
-            x=(m['table'][i].astype('d')-m['zero'])*float(m['scale'])
-            for l,w in enumerate(m['layers']):
-                by=lambda x,k:self.product(x,(w[k][0],float(w[k][1]),0.));a=norm(x)*w['n1'];q,k,v=(by(a,j+'_proj').reshape(-1,64) for j in 'qkv');y=np.empty((self.H,64))
-                K[l].append([self.rope(u,t) for u in k]);V[l].append(v)
-                for h in range(self.H):g=h*self.kv//self.H;z=np.array([k[g] for k in K[l]])@self.rope(q[h],t)*.125;p=np.exp(z-z.max());p/=p.sum();y[h]=p@np.array([v[g] for v in V[l]])
-                x=x+by(y.ravel(),'o_proj');a=norm(x)*w['n2'];g,u=by(a,'gate_proj'),by(a,'up_proj');x=x+by(g/(1+np.exp(-g))*u,'down_proj')
-            out.append(norm(x)*m['norm'])
-        self.cache=[np.array(K).transpose(0,2,1,3),np.array(V).transpose(0,2,1,3)];return np.array(out) # [layers, heads, positions, 64]
-    def scores(self,h):return ((self.m['table'].astype('d')-self.m['zero'])@h)*float(self.m['scale'])
+
+    def rope(self, x, t):
+        a, b = x[:32], x[32:]
+        return np.concatenate([a * self.cos[t] - b * self.sin[t], b * self.cos[t] + a * self.sin[t]])
+
+    def run(self, ids):
+        """Also keeps the keys and values: cache [keys, values] of [layers, heads, positions, 64]."""
+        m, out = self.m, []
+        keys, values = [[] for _ in m['layers']], [[] for _ in m['layers']]
+        for t, token in enumerate(ids):
+            x = (m['table'][token].astype('d') - m['zero']) * float(m['scale'])
+            for w, K, V in zip(m['layers'], keys, values):
+                by = lambda x, name: self.product(x, (w[name][0], float(w[name][1]), 0.))
+                a = unit(x) * w['n1']
+                q, k, v = (by(a, name).reshape(-1, 64) for name in ('q_proj', 'k_proj', 'v_proj'))
+                K.append([self.rope(u, t) for u in k])
+                V.append(v)
+                y = np.empty((self.heads, 64))
+                for h in range(self.heads):
+                    g = h * self.kv // self.heads
+                    share = softmax(np.array([row[g] for row in K]) @ self.rope(q[h], t) * .125)
+                    y[h] = share @ np.array([row[g] for row in V])
+                x = x + by(y.ravel(), 'o_proj')
+                a = unit(x) * w['n2']
+                gate, up = by(a, 'gate_proj'), by(a, 'up_proj')
+                x = x + by(gate / (1 + np.exp(-gate)) * up, 'down_proj')
+            out.append(unit(x) * m['norm'])
+        self.cache = [np.array(c).transpose(0, 2, 1, 3) for c in (keys, values)]
+        return np.array(out)
+
+    def scores(self, h):
+        return ((self.m['table'].astype('d') - self.m['zero']) @ h) * float(self.m['scale'])

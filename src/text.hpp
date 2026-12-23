@@ -4,41 +4,101 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
 namespace zd {
-constexpr uint32_t BROKEN=0xFFFFFFFF;
-inline uint32_t character(std::string_view s,size_t& i){ // the UTF-8 character at i, or one byte that belongs to none (BROKEN)
-    const auto at=[&](size_t j){return i+j<s.size()?uint8_t(s[i+j]):0u;};const auto tail=[&](size_t n){for(size_t j=1;j<n;j++)if((at(j)&0xC0)!=0x80)return false;return true;};
-    const uint32_t b=at(0);uint32_t c=BROKEN;size_t n=1;if(b<128)c=b;
-    else if(b>=0xC2&&b<0xE0&&tail(2)){c=(b&31)<<6|(at(1)&63);n=2;}
-    else if((b&0xF0)==0xE0&&tail(3)){c=(b&15)<<12|(at(1)&63)<<6|(at(2)&63);n=3;if(c<0x800||c-0xD800<0x800u){c=BROKEN;n=1;}}
-    else if(b>=0xF0&&b<0xF5&&tail(4)){c=(b&7)<<18|(at(1)&63)<<12|(at(2)&63)<<6|(at(3)&63);n=4;if(c<0x10000||c>0x10FFFF){c=BROKEN;n=1;}}
-    i+=n;return c;}
-size_t whole(std::string_view); // bytes before an unfinished character at the end
-// Section of the weight file. Token numbers: special tokens, single bytes, then the merges in the order of their rank.
-// After this header: the bytes of the single byte tokens, the parts of all merges (two numbers each, 16 bits if the vocabulary
-// allows it, 4-byte aligned), then the special tokens and the default system message, each as a length (16 bits) and its bytes.
-struct TextFile{int32_t specials,singles,merges,start,end,bytes;}; // start, end: special tokens around a message. bytes: of the section
-class Text{
-public:
-    void open(const uint8_t* section,int64_t bytes,int64_t vocab); // throws if the section is damaged
-    bool ready()const{return file!=nullptr;}
-    bool same(const Text&)const; // both have the same tokens
-    // special: strings of special tokens in the text become these tokens. Leave it off for text that is not trusted.
-    void encode(std::string_view text,bool special,std::vector<int64_t>& out)const;
-    void decode(int64_t token,std::string& out)const; // special tokens are left out
-    void message(std::string_view role,std::string_view text,std::vector<int64_t>& out)const;
-    void answer(std::vector<int64_t>& out)const;      // the start of the next message of the model
-    bool special(int64_t token)const{return token<file->specials;}
-    int64_t end()const{return file->end;}
-    const std::string& system()const{return prompt;}
-private:
-    uint32_t part(int64_t token,int side)const{const int64_t i=2*(token-first)+side;return wide?reinterpret_cast<const uint32_t*>(pairs)[i]:reinterpret_cast<const uint16_t*>(pairs)[i];}
-    uint32_t join(uint32_t a,uint32_t b)const; // token of a pair, 0 if there is none
-    void word(std::string_view,std::vector<int64_t>& out)const;
-    const TextFile* file=nullptr;const uint8_t *singles=nullptr,*pairs=nullptr;int64_t first=0;bool wide=false; // first: number of the first merge
-    // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many merges.
-    uint32_t entry(size_t i)const{return table[i]|(high.empty()?0u:uint32_t(high[i])<<16);}
-    size_t slot(uint32_t a,uint32_t b)const{return (uint64_t(a)<<32|b)*0x9E3779B97F4A7C15ull>>40&(table.size()-1);}
-    std::vector<uint16_t> table;std::vector<uint8_t> high;uint32_t byte[256]={};std::vector<std::string> names;std::string prompt;
-};
+constexpr uint32_t BROKEN = 0xFFFFFFFF;
+
+// The UTF-8 character at i, or one byte that belongs to none (BROKEN).
+inline uint32_t character(std::string_view s, size_t& i) {
+    const auto at = [&](size_t j) { return i + j < s.size() ? uint8_t(s[i + j]) : 0u; };
+    const auto tail = [&](size_t n) {
+        for (size_t j = 1; j < n; j++)
+            if ((at(j) & 0xC0) != 0x80) return false;
+        return true;
+    };
+    const uint32_t b = at(0);
+    uint32_t c = BROKEN;
+    size_t n = 1;
+    if (b < 128)
+        c = b;
+    else if (b >= 0xC2 && b < 0xE0 && tail(2)) {
+        c = (b & 31) << 6 | (at(1) & 63);
+        n = 2;
+    } else if ((b & 0xF0) == 0xE0 && tail(3)) {
+        c = (b & 15) << 12 | (at(1) & 63) << 6 | (at(2) & 63);
+        n = 3;
+        if (c < 0x800 || c - 0xD800 < 0x800u) {
+            c = BROKEN;
+            n = 1;
+        }
+    } else if (b >= 0xF0 && b < 0xF5 && tail(4)) {
+        c = (b & 7) << 18 | (at(1) & 63) << 12 | (at(2) & 63) << 6 | (at(3) & 63);
+        n = 4;
+        if (c < 0x10000 || c > 0x10FFFF) {
+            c = BROKEN;
+            n = 1;
+        }
+    }
+    i += n;
+    return c;
 }
+
+size_t whole(std::string_view); // bytes before an unfinished character at the end
+
+// Section of the weight file. Token numbers: special tokens, single bytes, then the merges in the order of their rank.
+// After this header: the bytes of the single byte tokens, the parts of all merges (two numbers each, 16 bits if the
+// vocabulary allows it, 4-byte aligned), then the special tokens and the default system message, each as a length (16
+// bits) and its bytes.
+struct TextFile {
+    int32_t specials, singles, merges;
+    int32_t start, end; // special tokens around a message
+    int32_t bytes;      // of the section
+};
+
+class Text {
+public:
+    void open(const uint8_t* section, int64_t bytes, int64_t vocab); // throws if the section is damaged
+
+    bool ready() const { return file != nullptr; }
+
+    bool same(const Text&) const; // both have the same tokens
+    // special: strings of special tokens in the text become these tokens. Leave it off for text that is not trusted.
+    void encode(std::string_view text, bool special, std::vector<int64_t>& out) const;
+    void decode(int64_t token, std::string& out) const; // special tokens are left out
+    void message(std::string_view role, std::string_view text, std::vector<int64_t>& out) const;
+    void answer(std::vector<int64_t>& out) const; // the start of the next message of the model
+
+    bool special(int64_t token) const { return token < file->specials; }
+
+    int64_t end() const { return file->end; }
+
+    const std::string& system() const { return prompt; }
+
+private:
+    uint32_t part(int64_t token, int side) const {
+        const int64_t i = 2 * (token - first) + side;
+        return wide ? reinterpret_cast<const uint32_t*>(pairs)[i] : reinterpret_cast<const uint16_t*>(pairs)[i];
+    }
+
+    uint32_t join(uint32_t a, uint32_t b) const; // token of a pair, 0 if there is none
+    void word(std::string_view, std::vector<int64_t>& out) const;
+    const TextFile* file = nullptr;
+    const uint8_t *singles = nullptr, *pairs = nullptr;
+    int64_t first = 0; // token of the first merge
+    bool wide = false;
+
+    // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
+    // merges.
+    uint32_t entry(size_t i) const { return table[i] | (high.empty() ? 0u : uint32_t(high[i]) << 16); }
+
+    size_t slot(uint32_t a, uint32_t b) const {
+        return (uint64_t(a) << 32 | b) * 0x9E3779B97F4A7C15ull >> 40 & (table.size() - 1);
+    }
+
+    std::vector<uint16_t> table;
+    std::vector<uint8_t> high;
+    uint32_t byte[256] = {};
+    std::vector<std::string> names;
+    std::string prompt;
+};
+} // namespace zd

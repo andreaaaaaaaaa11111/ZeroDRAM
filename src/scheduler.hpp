@@ -1,78 +1,186 @@
 // Several answers at once. One thread owns all sessions, and every pass over the weights carries the next token of each
-// conversation, guesses for the tokens after it, and pieces of new prompts. The company never changes an answer: the engine
-// gives the same bits for every split, and the random number of a token depends only on the seed and on its position. This also
-// holds for guesses. The large model checks them all in the pass that also computes the next token. They come from what followed
-// the same words earlier in the conversation, from the table of likely next tokens in the weight file, or from a draft model,
-// which chooses with the random numbers that the large model will use, so it is right more often.
+// conversation, guesses for the tokens after it, and pieces of new prompts. The company never changes an answer: the
+// engine gives the same bits for every split, and the random number of a token depends only on the seed and on its
+// position. This also holds for guesses. The large model checks them all in the pass that also computes the next token.
+// They come from what followed the same words earlier in the conversation, from the table of likely next tokens in the
+// weight file, or from a draft model, which chooses with the random numbers that the large model will use, so it is
+// right more often.
 #pragma once
 #include "model.hpp"
 #include <condition_variable>
 #include <deque>
+
 namespace zd {
-struct Options{ // temperature 0: always the best token. limit: most tokens of the answer. guess: false needs one pass per token
-    double temperature=.2,top_p=.9;int top_k=40,limit=1024;uint64_t seed=0;std::vector<std::string> stop;bool guess=true;
+struct Options {
+    double temperature = .2, top_p = .9; // temperature 0: always the best token
+    int top_k = 40;
+    int limit = 1024; // most tokens of the answer
+    uint64_t seed = 0;
+    std::vector<std::string> stop;
+    bool guess = true; // false: one pass per token
 };
-class Answer{
+
+class Answer {
 public:
-    enum State{OPEN,STOP,LENGTH,CANCELLED,FAILED};
-    State read(std::string& text,int milliseconds); // adds new text; waits for some if there is none. OPEN: more may come
-    void cancel(){__atomic_store_n(&quit,1,__ATOMIC_RELAXED);}
-    struct Numbers{int prompt=0,reused=0,written=0,passes=0;double wait=0,first=0,total=0;}; // tokens, then seconds: in the queue, to the first token, all
-    Numbers numbers;std::string error;                                                       // valid at the end
+    enum State { OPEN, STOP, LENGTH, CANCELLED, FAILED };
+
+    // Adds new text to `text`, and waits for some if there is none. OPEN: more may come.
+    State read(std::string& text, int milliseconds);
+
+    void cancel() { __atomic_store_n(&quit, 1, __ATOMIC_RELAXED); }
+
+    struct Numbers {
+        int prompt = 0, reused = 0, written = 0, passes = 0;
+        double wait = 0, first = 0, total = 0; // seconds: in the queue, to the first token, all
+    };
+
+    // Valid at the end.
+    Numbers numbers;
+    std::string error;
+
 private:
     friend class Scheduler;
-    std::vector<int64_t> tokens;Options o;std::string owner,text,ready;size_t sent=0;int32_t quit=0;State state=OPEN;double start=0;std::mutex lock;std::condition_variable more;
+    std::vector<int64_t> tokens;
+    Options o;
+    std::string owner, text, ready;
+    size_t sent = 0;
+    int32_t quit = 0;
+    State state = OPEN;
+    double start = 0;
+    std::mutex lock;
+    std::condition_variable more;
 };
-class Echo{ // where the last two or three tokens of a conversation occurred before
+
+// Where the last two or three tokens of a conversation occurred before.
+class Echo {
 public:
     void push(const std::vector<int64_t>& all); // after a token was added
-    size_t find(const std::vector<int64_t>& all,const int64_t* end,int count)const; // position after the previous occurrence of the `count` tokens that end here, 0 for none
-    void clear(){for(auto& t:last)t.clear();}
+    // Position after the previous occurrence of the `count` tokens that end here, 0 for none.
+    size_t find(const std::vector<int64_t>& all, const int64_t* end, int count) const;
+
+    void clear() {
+        for (auto& t : last) t.clear();
+    }
+
 private:
-    static size_t hash(const int64_t* end,int count){uint64_t k=0;for(int i=count;i;i--)k=k*0x9E3779B97F4A7C15ull+uint64_t(end[-i])+1;return size_t(k^k>>29);}
-    void add(const std::vector<int64_t>& all,size_t n); // the contexts before token n-1
-    std::vector<uint32_t> last[2];                      // of two and of three tokens. A newer context replaces an older one with the same hash
+    static size_t hash(const int64_t* end, int count) {
+        uint64_t k = 0;
+        for (int i = count; i; i--) k = k * 0x9E3779B97F4A7C15ull + uint64_t(end[-i]) + 1;
+        return size_t(k ^ k >> 29);
+    }
+
+    void add(const std::vector<int64_t>& all, size_t n); // the contexts before token n-1
+    // For contexts of two and of three tokens. A newer one replaces an older one with the same hash.
+    std::vector<uint32_t> last[2];
 };
-class Scheduler{
+
+class Scheduler {
 public:
-    struct Limits{int sessions=8,context=0,queue=64;int64_t cache=int64_t(1)<<30;}; // context 0: all positions of the model. cache: bytes of all conversations before idle ones are forgotten
-    struct Totals{int64_t answers=0,written=0,passes=0,guessed=0,right=0,reused=0;int sessions=0,active=0,waiting=0;int64_t cache=0;};
-    Scheduler(zd_model*,Limits,zd_model* draft=nullptr); // draft: a smaller model with the same tokens that writes ahead
-    ~Scheduler();
-    // Conversations with the same owner may continue from each other's cache. Different owners cannot notice each other's prompts.
-    std::shared_ptr<Answer> ask(std::vector<int64_t> prompt,Options,std::string owner={});
-    Totals totals();
-    int context()const{return limits.context;}
-    zd_model* helper()const{return draft;}
-private:
-    struct Seat{ // a session, its tokens (the first `fed` are in the cache) and the answer that is being written, if any
-        zd_session* session=nullptr;std::string owner;std::vector<int64_t> tokens;size_t fed=0;uint64_t used=0;std::shared_ptr<Answer> answer;
-        zd_session* aid=nullptr;size_t aided=0; // the session of the draft model and its tokens
-        // Guesses are copies from the conversation (kind 0), tokens of the draft model (1) or of the table (2). ease: how much
-        // more often than expected those of a kind were right lately, as an addition to the log odds.
-        Echo echo;double ease[3]={};
-        void push(int64_t token){tokens.push_back(token);echo.push(tokens);}
-        double chance(int kind,double expected)const;
-        void keep(size_t n){if(aided>n){aided=n;if(zd_truncate(aid,int(n)))aided=0;}} // of the tokens of the draft model
-        ~Seat(){zd_session_close(session);zd_session_close(aid);}
+    struct Limits {
+        int sessions = 8;
+        int context = 0; // tokens of a conversation, 0: all positions of the model
+        int queue = 64;
+        int64_t cache = int64_t(1) << 30; // bytes of all conversations before idle ones are forgotten
     };
-    struct Guess{int64_t token;int kind;double right,all;}; // chance that it is right, and that all up to it are
-    struct Plan{Seat* s;int most,write;std::vector<Guess> guess;}; // for the next tokens of an answer. write: tokens that the draft model writes
+
+    struct Totals {
+        int64_t answers = 0, written = 0, passes = 0, guessed = 0, right = 0, reused = 0;
+        int sessions = 0, active = 0, waiting = 0;
+        int64_t cache = 0;
+    };
+
+    // draft: a smaller model with the same tokens that writes ahead.
+    Scheduler(zd_model*, Limits, zd_model* draft = nullptr);
+    ~Scheduler();
+    // Conversations with the same owner may continue from each other's cache. Different owners cannot notice each
+    // other's prompts.
+    std::shared_ptr<Answer> ask(std::vector<int64_t> prompt, Options, std::string owner = {});
+    Totals totals();
+
+    int context() const { return limits.context; }
+
+    zd_model* helper() const { return draft; }
+
+private:
+    // One conversation.
+    struct Seat {
+        zd_session* session = nullptr;
+        std::string owner;
+        std::vector<int64_t> tokens;
+        size_t fed = 0;                 // so many tokens are in the cache
+        uint64_t used = 0;              // when it was used
+        std::shared_ptr<Answer> answer; // the one that is being written, if any
+        zd_session* aid = nullptr;      // the session of the draft model
+        size_t aided = 0;               // and its tokens
+        // Guesses are copies from the conversation (kind 0), tokens of the draft model (1) or of the table (2). ease:
+        // how much more often than expected those of a kind were right lately, as an addition to the log odds.
+        Echo echo;
+        double ease[3] = {};
+
+        void push(int64_t token) {
+            tokens.push_back(token);
+            echo.push(tokens);
+        }
+
+        double chance(int kind, double expected) const;
+
+        // The draft model forgets all tokens after the first n.
+        void keep(size_t n) {
+            if (aided > n) {
+                aided = n;
+                if (zd_truncate(aid, int(n))) aided = 0;
+            }
+        }
+
+        ~Seat() {
+            zd_session_close(session);
+            zd_session_close(aid);
+        }
+    };
+
+    struct Guess {
+        int64_t token;
+        int kind;
+        double right, all; // chance that it is right, and that all up to it are
+    };
+
+    // The guesses for one answer in a pass.
+    struct Plan {
+        Seat* s;
+        int most;  // so many are allowed
+        int write; // so many come from the draft model
+        std::vector<Guess> guess;
+    };
+
     void work();
     void admit();
     void pass();
-    void add(Seat&,int64_t token);
-    void finish(Seat&,Answer::State,const char* error="");
-    void publish(Answer&,bool all);
-    void foresee(Plan&)const;
-    void weigh(std::vector<Plan>&,int others)const;
+    void add(Seat&, int64_t token);
+    void finish(Seat&, Answer::State, const char* error = "");
+    void publish(Answer&, bool all);
+    void foresee(Plan&) const;
+    void weigh(std::vector<Plan>&, int others) const;
     void write_ahead(std::vector<Plan>&);
-    double cost(int rows)const;
-    void learn(int rows,double seconds);
-    int64_t bytes(size_t tokens)const{return int64_t((tokens+R-1)/R)*unit;}
-    zd_model* m;Limits limits;int64_t unit=0;std::vector<std::unique_ptr<Seat>> seat;uint64_t clock=0;zd_model* draft;
-    double pace[16]={},step=0; // seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model
-    std::mutex lock;std::condition_variable wake;std::deque<std::shared_ptr<Answer>> queue;Totals sum;bool stop=false;std::thread thread;
+    double cost(int rows) const;
+    void learn(int rows, double seconds);
+
+    int64_t bytes(size_t tokens) const { return int64_t((tokens + R - 1) / R) * unit; }
+
+    zd_model* m;
+    Limits limits;
+    int64_t unit = 0;
+    std::vector<std::unique_ptr<Seat>> seat;
+    uint64_t clock = 0;
+    zd_model* draft;
+    // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model.
+    double pace[16] = {}, step = 0;
+    std::mutex lock;
+    std::condition_variable wake;
+    std::deque<std::shared_ptr<Answer>> queue;
+    Totals sum;
+    bool stop = false;
+    std::thread thread;
 };
+
 double now(); // seconds
-}
+} // namespace zd

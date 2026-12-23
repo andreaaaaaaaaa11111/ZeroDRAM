@@ -39,7 +39,8 @@ def note(args):
 
 def convert(args):
     from .convert import convert as make
-    result = make(args.source, args.out, args.positions, args.theta, small=not args.plain, text=tokenizer(args), note=note(args))
+    result = make(args.source, args.out, args.positions, args.theta, small=not args.plain, text=tokenizer(args),
+                  note=note(args))
     print(json.dumps(result))
 
 
@@ -69,8 +70,8 @@ def compress(args):
     rows = np.load(args.samples)[:, :-1]
     if rows.ndim != 2 or len(rows) < 64:
         raise SystemExit('at least 64 rows of samples are needed, 1000 and more are better')
-    size = build(args.out, model, rows, args.layers, args.table, args.cache, small=not args.plain, positions=args.positions,
-                 text=text, note=dict(kind='compact', **note(args)), log=log)
+    size = build(args.out, model, rows, args.layers, args.table, args.cache, small=not args.plain,
+                 positions=args.positions, text=text, note=dict(kind='compact', **note(args)), log=log)
     print(json.dumps(dict(bytes=size)))
 
 
@@ -78,7 +79,8 @@ def repack(args):
     from .convert import read_compact, write_compact
     from .guesses import attach, section_of
     model, positions, text, info = read_compact(args.model)
-    size, table = write_compact(args.out, model, positions, args.theta, not args.plain, text, info), section_of(args.model)
+    size = write_compact(args.out, model, positions, args.theta, not args.plain, text, info)
+    table = section_of(args.model)
     if table:
         size = attach(args.out, args.out, table)
     print(json.dumps(dict(bytes=size)))
@@ -97,11 +99,13 @@ def guesses(args):
     if args.save:
         np.save(args.save, rows)
     section = pack(rows, vocab, args.most)
-    print(json.dumps(dict(bytes=attach(args.model, args.out, section), table=len(section), text_tokens=int((rows >= 0).sum()))))
+    size, words = attach(args.model, args.out, section), int((rows >= 0).sum())
+    print(json.dumps(dict(bytes=size, table=len(section), text_tokens=words)))
 
 
 def main():
-    p = argparse.ArgumentParser('python -m zerodram', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser('python -m zerodram', description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(required=True, metavar='COMMAND')
 
     def command(run, text, *files):
@@ -128,7 +132,8 @@ def main():
     for q in (a, r):
         q.add_argument('--theta', type=float, default=1e5, help='base of the rotary embedding')
     b.add_argument('--samples', required=True, help='rows of tokens [N, 257], .npy')
-    b.add_argument('--layers', type=float, default=1.114e-4, help='step of the layer weights: four times larger is one bit less')
+    b.add_argument('--layers', type=float, default=1.114e-4,
+                   help='step of the layer weights: four times larger is one bit less')
     b.add_argument('--table', type=float, default=1.83e-4, help='the same for the token table')
     b.add_argument('--cache', type=float, default=5.25, help='bits per number in the cache')
     s.add_argument('text', nargs='*', help='text files')
@@ -138,7 +143,8 @@ def main():
     s.add_argument('--length', type=int, default=256)
     s.add_argument('--seed', type=int, default=0)
     g.add_argument('--tokens', type=int, default=1000000, help='length of the text that the model writes, some minutes')
-    g.add_argument('--rows', nargs='+', help='use this text instead: .npy files [texts, tokens], -1 after the end of a text')
+    g.add_argument('--rows', nargs='+',
+                   help='use this text instead: .npy files [texts, tokens], -1 after the end of a text')
     g.add_argument('--save', help='keep the text, for other files of the same model family')
     g.add_argument('--most', type=int, default=1 << 18, help='entries, 5 bytes each')
     g.add_argument('--threads', type=int, default=4)

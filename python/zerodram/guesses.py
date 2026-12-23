@@ -1,13 +1,13 @@
 """A table of likely next tokens, made from text that the model wrote itself.
 
-A pass over the weights can carry guesses for the tokens after the next one. The model checks every guess in the same pass, so
-the table changes the speed and never an answer. It stays in the file: the engine reads 4 KB per question, so it costs no memory.
+A pass over the weights can carry guesses for the tokens after the next one. The model checks every guess in the same
+pass, so the table changes the speed and never an answer. It stays in the file: the engine reads 4 KB per question, so
+it costs no memory.
 
-An entry belongs to the last one, two or three tokens. It is a number of 32 bits: the token in the low bits, then 3 bits for the
-chance that the guess is right, then a check of the context. Sixteen entries form a set and 64 sets a page. The hash of the last
-two tokens selects the page for contexts of two and of three tokens, so one read answers both. See zd_model::likely in
-src/engine.cpp.
-"""
+An entry belongs to the last one, two or three tokens. It is a number of 32 bits: the token in the low bits, then 3 bits
+for the chance that the guess is right, then a check of the context. Sixteen entries form a set and 64 sets a page. The
+hash of the last two tokens selects the page for contexts of two and of three tokens, so one read answers both. See
+zd_model::likely in src/engine.cpp."""
 import shutil
 import struct
 from pathlib import Path
@@ -72,7 +72,8 @@ def following(rows, order):
 
 
 def entries(rows):
-    """All useful entries: order, context, token, chance, and how many more guesses would have been right in the rows."""
+    """All useful entries: order, context, token, chance, and how many more guesses would have been right in the
+    rows."""
     out, lower = [], None
     for order in (1, 2, 3):
         key, total, token, count, count_of = following(rows, order)
@@ -103,7 +104,8 @@ def pack(rows, vocab, most=1 << 18):
     bits = 16 if vocab <= 1 << 16 else 20
     with np.errstate(over='ignore'):
         code = mix(order.astype(U) << U(60) | key.astype(U))
-        near = np.where(order == 3, 2, order).astype(U) << U(60) | np.where(order == 3, key & (1 << 40) - 1, key).astype(U)
+        near = np.where(order == 3, key & (1 << 40) - 1, key).astype(U)
+        near |= np.where(order == 3, 2, order).astype(U) << U(60)
         page = (mix(near) >> U(32)) * U(pages) >> U(32)
     place = (page * U(SETS) + (code & U(SETS - 1))).astype('i8')
     check = code >> U(6) & U((1 << 29 - bits) - 1)
