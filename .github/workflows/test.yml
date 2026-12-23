@@ -5,6 +5,9 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency: # only the last commit of a branch
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
