@@ -147,20 +147,16 @@ void qk(const float* qp,int rows,const float* keys,size_t panels,float* s,size_t
     float q[HD];
     for(int i=0;i<rows;i++){for(int d=0;d<HD;d++)q[d]=qp[d*R+i];neon_qk1(q,keys,panels,s+i*stride);}
 }
-void product(const float* p,const float* v,size_t n,float* y,size_t C){
-    for(size_t s=0;s==0||s<n;s+=C){
-        float32x4_t a[16]={};
-        for(size_t t=s;t<std::min(n,s+C);t++){
-            const float32x4_t x=vdupq_n_f32(p[t]);const float* o=v+t*HD;
+void product(const float* p,const float* v,size_t n,float* y,int sum){
+    float32x4_t a[16];for(int j=0;j<16;j++)a[j]=sum==GO_ON?vld1q_f32(y+4*j):vdupq_n_f32(0);
+    for(size_t t=0;t<n;t++){
+        const float32x4_t x=vdupq_n_f32(p[t]);const float* o=v+t*HD;
 #pragma clang loop unroll(full)
-            for(int j=0;j<16;j++)a[j]=vfmaq_f32(a[j],x,vld1q_f32(o+4*j));
-        }
-        for(int j=0;j<16;j++)vst1q_f32(y+4*j,s?vaddq_f32(vld1q_f32(y+4*j),a[j]):a[j]);
+        for(int j=0;j<16;j++)a[j]=vfmaq_f32(a[j],x,vld1q_f32(o+4*j));
     }
+    for(int j=0;j<16;j++)vst1q_f32(y+4*j,sum==ADD?vaddq_f32(vld1q_f32(y+4*j),a[j]):a[j]);
 }
-void pv(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float*,size_t chunk){
-    for(int i=0;i<rows;i++)product(p+i*stride,v,n,y+i*HD,chunk);
-}
+void pv(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float*,int sum){for(int i=0;i<rows;i++)product(p+i*stride,v,n,y+i*HD,sum);}
 const Isa fast{"neon",128,turn,tiles<false>,tiles<true>,qk,pv},ref{"scalar",0,turn,slow<false>,slow<true>,qk,pv};
 template<int N> void score(const int8_t* x,size_t k,size_t next,const int8_t* w,int32_t* acc,size_t stride){
     for(int h=0;h<2;h++){ // 16 columns at a time keep every sum in a register
@@ -225,6 +221,8 @@ void neon_floats(const int32_t* acc,int rows,Columns c,const int32_t* shift,cons
             vst1q_f32(out+4*g,add?vaddq_f32(vld1q_f32(out+4*g),v):v);}
     }
 }
+void neon_whole(const int32_t* acc,int rows,const int32_t* sum,const int32_t* shift,int32_t* out,size_t stride){
+    for(int r=0;r<rows;r++,acc+=R,out+=stride)for(int g=0;g<R;g+=4){const int32x4_t a=vld1q_s32(acc+g);vst1q_s32(out+g,sum?vmlaq_n_s32(a,vld1q_s32(sum+g),shift[r]):a);}}
 bool tree_table(const uint8_t* lengths,uint32_t* table){
     for(int s=0;s<SHAPES;s++,lengths+=256,table+=1<<CODE){ // canonical codes: ordered by length, then by symbol. Entry: length, class of weight i in the top bits of byte i
         uint32_t next=0;for(int v=0;v<256;v++)if(!lengths[v]||lengths[v]>CODE)return false;
@@ -279,7 +277,7 @@ void neon_qk1(const float* q,const float* keys,size_t panels,float* s){
     }
 }
 // A single query uses the matrix-vector path of the reference, which never splits the inner dimension.
-void neon_pv1(const float* p,const float* v,size_t n,float* y){product(p,v,n,y,WHOLE);}
+void neon_pv1(const float* p,const float* v,size_t n,float* y){product(p,v,n,y,GO_ON);}
 void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride){
     for(size_t n=0;n<panels;n++,keys+=HD*16){
         float32x4_t a[12]={};
@@ -296,7 +294,6 @@ void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t str
 // Eight cache rows at a time: each query keeps its 64 running sums in registers for the whole group, and the
 // cache itself is read once, strictly forwards. The order of additions for every sum is still t = 0, 1, 2, ...
 void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y){
-    std::memset(y,0,3*HD*sizeof(float));
     for(size_t s=0;s<n;s+=8){
         const size_t e=std::min(n,s+8);
         for(int i=0;i<3;i++){

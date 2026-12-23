@@ -7,8 +7,8 @@
 namespace zd {
 constexpr int R=32;         // rows per block and columns per weight panel
 constexpr int HD=64;        // attention head dimension
-constexpr size_t CHUNK=256; // inner block of the reference SGEMM, used by the prompt domain
-constexpr size_t WHOLE=size_t(1)<<40;
+constexpr int CHUNK=256;    // inner block of the reference SGEMM, used by the prompt domain
+enum Sum{FIRST,ADD,GO_ON};  // y = sum; y += sum, as the reference adds its blocks; the additions go on from y, as if there was one piece
 // Weight tree. A panel holds 32 columns. Its blocks (4 inputs x 32 columns) are visited sorted by width, so no branch
 // depends on the data. Integer addition commutes, so this is exact. A block of b bits holds unsigned lanes v; the weight is
 // v-2^(b-1), and the constant leaves through one product per width.
@@ -49,18 +49,19 @@ struct Isa{
     void (*scores)(const uint8_t* xp,int rows,size_t k,const int8_t* w,size_t panels,int32_t* acc); // the same for signed codes
     // q: [64][32 rows]. keys: [64][16 positions] panels, an even count. s: [32][stride].
     void (*qk)(const float* q,int rows,const float* keys,size_t panels,float* s,size_t stride);
-    // p: [16][stride]. v: [n][64]. y: [16][64]. tmp: 16*(n+16) floats.
-    void (*pv)(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,size_t chunk);
+    // p: [16][stride]. v: [n][64], n up to CHUNK. y: [16][64]. tmp: 16*(n+16) floats. Long sums come in pieces, see Sum.
+    void (*pv)(const float* p,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,int sum);
 };
 struct Columns{const int32_t* sum;const float16_t *scale,*bias;float unit,base;}; // of one panel. sum null: zeros. scale null: use the two row scales
 // out = (or +=) float(acc + sum*shift[r]) * (scale[r]*low), high for the upper 16 columns; with column scales c and biases b:
 // base*b + float(..) * (scale[r]*low*unit*c).
 void neon_floats(const int32_t* acc,int rows,Columns,const int32_t* shift,const float* scale,float low,float high,float* out,size_t stride,bool add);
+void neon_whole(const int32_t* acc,int rows,const int32_t* sum,const int32_t* shift,int32_t* out,size_t stride); // out = acc + sum*shift[r]
 const Isa* scalar_isa();
 const Isa* neon_isa();
 const Isa* sme_isa();       // nullptr without SME2 and 512-bit streaming vectors
 void neon_qk1(const float* q,const float* keys,size_t panels,float* s);
-void neon_pv1(const float* p,const float* v,size_t n,float* y);
+void neon_pv1(const float* p,const float* v,size_t n,float* y); // the additions go on from y
 // Three queries that share one key/value head, one pass over the cache. q: [3][64], s, p: [3][stride], y: [3][64].
 void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride);
 void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y);
@@ -73,4 +74,18 @@ void cache_read(const Stream&,const uint8_t* record,int8_t* out,Strides);
 void cache_write(const Stream&,uint8_t* record,int first,int count,const int8_t* rows,bool value); // rows: [count][64]
 // Decoded cache times rows of k signed codes, which are `next` apart: acc[r][32*panel+column] for panels of [k/4][32][4].
 void neon_scores(const int8_t* x,int rows,size_t k,size_t next,const int8_t* w,size_t step,size_t panels,int32_t* acc,size_t stride);
+// Cache of exact files. Keys and values are integer sums times the scale of their row, so the sums are stored: nothing is lost,
+// and they need about 15 bits instead of 32. A record holds 32 positions of a layer: this header, then for every key/value head
+// a part with its keys and one with its values. A part starts with the widths of its 16 blocks of 4 dimensions x 32 positions,
+// 9 to 32 bits. A block has its lowest full bytes first, 128 at a time, then the other bits as lanes (lanes.hpp).
+struct Exact{
+    static constexpr size_t PART=16+16*16*32;                               // most bytes of a part
+    static size_t head(int kv){return (R*4+size_t(2*kv+1)*4+15)/16*16;}     // scales of the rows, places of the parts and the end, in units of 16 bytes
+    static size_t most(int kv){return head(kv)+size_t(2*kv)*PART;}          // bytes of a record
+};
+void exact_widths(const int32_t* rows,int count,size_t stride,uint8_t* width); // raises the 16 widths to what these rows need
+void exact_write(uint8_t* part,const int32_t* rows,size_t stride,bool value);  // 32 rows of 64. The widths are in the part already
+void exact_read(const uint8_t* part,int32_t* rows,bool value);                 // [32][64]
+void exact_values(const uint8_t* part,const float* scale,float* out);          // [32][64]
+void exact_keys(const uint8_t* part,const float* scale,const float* turn,float* out); // [2][64][16], turned by their position. turn: [2][cos, sin][32][16]
 }

@@ -58,7 +58,7 @@ __arm_locally_streaming __arm_new("za") void qk(const float* qp,int rows,const f
         }
     }
 }
-__arm_locally_streaming __arm_new("za") void pv(const float* pr,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,size_t chunk){
+__arm_locally_streaming __arm_new("za") void pv(const float* pr,size_t stride,int rows,const float* v,size_t n,float* y,float* tmp,int sum){
     const svbool_t p=svptrue_b32();const svcount_t c=svptrue_c32();
     for(size_t t=0;t<n;t+=16){
         const svbool_t in=svwhilelt_b32_u64(t,n);
@@ -66,18 +66,18 @@ __arm_locally_streaming __arm_new("za") void pv(const float* pr,size_t stride,in
         for(int i=0;i<rows;i++)svld1_hor_za32(0,i,in,pr+i*stride+t);
         for(int g=0;g<16;g+=4)svst1(c,tmp+(t+g)*16,svread_ver_za32_f32_vg4(0,g));
     }
-    for(size_t s=0;s<n;s+=chunk){
-        svzero_za();const size_t e=std::min(n,s+chunk);size_t t=s;
-        for(;t+4<=e;t+=4){const svfloat32x4_t a=svld1_x4(c,tmp+t*16);
+    svzero_za();
+    if(sum==GO_ON)for(int i=0;i<rows;i++){svld1_hor_za32(0,i,p,y+i*HD);svld1_hor_za32(1,i,p,y+i*HD+16);svld1_hor_za32(2,i,p,y+i*HD+32);svld1_hor_za32(3,i,p,y+i*HD+48);}
+    size_t t=0;
+    for(;t+4<=n;t+=4){const svfloat32x4_t a=svld1_x4(c,tmp+t*16);
 #define ROW(k) {const svfloat32x4_t o=svld1_x4(c,v+(t+k)*HD);svmopa_za32_m(0,p,p,svget4(a,k),svget4(o,0));svmopa_za32_m(1,p,p,svget4(a,k),svget4(o,1));svmopa_za32_m(2,p,p,svget4(a,k),svget4(o,2));svmopa_za32_m(3,p,p,svget4(a,k),svget4(o,3));}
-            ROW(0) ROW(1) ROW(2) ROW(3)}
-        for(;t<e;t++){const svfloat32_t a=svld1(p,tmp+t*16);const svfloat32x4_t o=svld1_x4(c,v+t*HD);svmopa_za32_m(0,p,p,a,svget4(o,0));svmopa_za32_m(1,p,p,a,svget4(o,1));svmopa_za32_m(2,p,p,a,svget4(o,2));svmopa_za32_m(3,p,p,a,svget4(o,3));}
-        for(int i=0;i<rows;i+=4){
-            const svfloat32x4_t a=svread_hor_za32_f32_vg4(0,i),b=svread_hor_za32_f32_vg4(1,i),d=svread_hor_za32_f32_vg4(2,i),f=svread_hor_za32_f32_vg4(3,i);
+        ROW(0) ROW(1) ROW(2) ROW(3)}
+    for(;t<n;t++){const svfloat32_t a=svld1(p,tmp+t*16);const svfloat32x4_t o=svld1_x4(c,v+t*HD);svmopa_za32_m(0,p,p,a,svget4(o,0));svmopa_za32_m(1,p,p,a,svget4(o,1));svmopa_za32_m(2,p,p,a,svget4(o,2));svmopa_za32_m(3,p,p,a,svget4(o,3));}
+    for(int i=0;i<rows;i+=4){
+        const svfloat32x4_t a=svread_hor_za32_f32_vg4(0,i),b=svread_hor_za32_f32_vg4(1,i),d=svread_hor_za32_f32_vg4(2,i),f=svread_hor_za32_f32_vg4(3,i);
 #define OUT(k) if(i+k<rows){float* o=y+(i+k)*HD;svfloat32_t r0=svget4(a,k),r1=svget4(b,k),r2=svget4(d,k),r3=svget4(f,k);\
-            if(s){r0=svadd_x(p,r0,svld1(p,o));r1=svadd_x(p,r1,svld1(p,o+16));r2=svadd_x(p,r2,svld1(p,o+32));r3=svadd_x(p,r3,svld1(p,o+48));}svst1(c,o,svcreate4(r0,r1,r2,r3));}
-            OUT(0) OUT(1) OUT(2) OUT(3)
-        }
+        if(sum==ADD){r0=svadd_x(p,r0,svld1(p,o));r1=svadd_x(p,r1,svld1(p,o+16));r2=svadd_x(p,r2,svld1(p,o+32));r3=svadd_x(p,r3,svld1(p,o+48));}svst1(c,o,svcreate4(r0,r1,r2,r3));}
+        OUT(0) OUT(1) OUT(2) OUT(3)
     }
 }
 __arm_locally_streaming uint64_t width(){return svcntb();}

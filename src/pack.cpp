@@ -22,10 +22,11 @@ int bits(int m){int b=1;while(m>>(b-1))b++;return b;} // two's complement width
 struct Prefix{uint32_t code[SHAPES][256];uint8_t len[SHAPES][256];};
 }
 // w [k][n]. flags: 1 coded storage, 2 trellis integers (compact files). top: offset of 8-bit blocks in exact files.
-// lengths [SHAPES][256], classes [16]: see Codes. The tree starts at offset `base` of the file, dir receives its panels.
+// lengths [SHAPES][256], classes [16]: see Codes. side [n/32][lead]: bytes to put before every panel. The tree starts at offset
+// `base` of the file, dir receives its panels.
 // Returns the size, or -1 if a value does not fit. out may be NULL. counts [16][256]: symbols per class.
-extern "C" int64_t zd_pack(const int16_t* w,int k,int n,int flags,int top,const uint8_t* lengths,const uint8_t* classes,int64_t base,uint8_t* out,void* dir,int64_t* counts){
-    const bool coded=flags&1,trellis=flags&2;const int groups=k/4;if(base%16||k%4||n%R||groups>GROUPS)return -1;
+extern "C" int64_t zd_pack(const int16_t* w,int k,int n,int flags,int top,const uint8_t* lengths,const uint8_t* classes,const uint8_t* side,int lead,int64_t base,uint8_t* out,void* dir,int64_t* counts){
+    const bool coded=flags&1,trellis=flags&2;const int groups=k/4;if(base%16||k%4||n%R||groups>GROUPS||lead%16)return -1;
     Out o{out};std::unique_ptr<Prefix> prefix;
     if(coded){
         prefix.reset(new Prefix);std::vector<uint32_t> table(size_t(SHAPES)<<CODE);if(!tree_table(lengths,table.data()))return -1;
@@ -34,7 +35,7 @@ extern "C" int64_t zd_pack(const int16_t* w,int k,int n,int flags,int top,const 
     }
     std::vector<Digits> d;std::vector<uint8_t> cls(size_t(groups+31)/32*32);
     for(int p=0;p<n/R;p++){
-        d.clear();
+        d.clear();if(lead)o.put(side+size_t(p)*size_t(lead),size_t(lead));
         for(int g=0;g<groups;g++){
             Digits a{g,0,{}},b{g,1,{}};bool some=false,wide=false;
             for(int c=0;c<R;c++)for(int i=0;i<4;i++){const int v=w[size_t(4*g+i)*size_t(n)+size_t(p*R+c)];a.v[4*c+i]=int16_t(v);some|=v!=0;wide|=v<-128||v>127;}

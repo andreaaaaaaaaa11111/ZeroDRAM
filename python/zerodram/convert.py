@@ -27,12 +27,6 @@ def rotary(positions,theta):
     if theta==1e5:
         d=np.load(Path(__file__).with_name('rotary.npz'))['ulp'];n=min(positions,d.shape[1]);t.view('i4')[:,:n]+=d[:,:n]
     return t
-def divisor(x):
-    """Root mean square of every token vector with the addition order of the reference (two registers of four lanes)."""
-    p=x*x;a=np.zeros((len(x),8),'f')
-    for j in range(0,x.shape[1],8):a+=p[:,j:j+8]
-    a=a[:,:4]+a[:,4:];s=(a[:,0]+a[:,1])+(a[:,2]+a[:,3])
-    return np.sqrt(s/np.float32(x.shape[1])+np.float32(1e-5))
 def source(path):
     """Weights, scales and norms of the export."""
     import onnx
@@ -49,52 +43,58 @@ def source(path):
         norm=norm('model.norm'),table=table,scale=scale.reshape(())[()],zero=int(zero.reshape(())))
 def interleave(a,b):
     k,n=a.shape;return np.stack([a.reshape(k,n//16,16),b.reshape(k,n//16,16)],2).reshape(k,2*n)
-def upward(q,t='f'):
-    """FP32 (or half precision) values that are not below q."""
-    q=q*(1+2**-50);n=q.astype(t);return np.where(n.astype('d')<q,np.nextafter(n,np.array(np.inf,t)),n).astype(t)
-HEADER='<8s12q'+'3q2f'+'12q2f2i32s';DIGEST=struct.calcsize(HEADER)-32
+def norms(q):
+    """Lengths of the columns in half precision, never too small."""
+    x=np.sqrt((q.astype('i8')**2).sum(0).astype('d'))*(1+2**-50);n=x.astype('<f2');return np.where(n.astype('d')<x,np.nextafter(n,np.float16(np.inf)),n).astype('<f2')
+HEADER='<8s12q'+'q2f'+'10q2f2i32s';DIGEST=struct.calcsize(HEADER)-32
 class File:
-    """Writes one .zdram file, format 4. The layout is described in src/model.hpp."""
+    """Writes one .zdram file, format 5. The layout is described in src/model.hpp."""
     def __init__(self,path):self.path=path;self.f=open(path,'wb');self.at=HEAD;self.small=0
     def __enter__(self):return self
     def __exit__(self,*_):self.f.close()
     def put(self,a,align=64):
         a=np.frombuffer(a,'u1') if isinstance(a,bytes) else np.ascontiguousarray(a);self.at=(self.at+align-1)//align*align;self.f.seek(self.at);self.f.write(memoryview(a).cast('B'));self.at+=a.nbytes;return self.at-a.nbytes
-    def trees(self,trees,kind,small,jobs=4):
+    def trees(self,trees,fronts,kind,small,jobs=4):
         """Write all weight matrices, the token table first, then those of the layers in the order of their use. trees: arguments
-        of pack. Returns one directory offset per matrix and the offset of the codes. Everything else follows."""
+        of pack. fronts: the vectors of every layer, written before its first matrix. Returns one directory offset per matrix, the
+        offset of the codes and those of the vectors. Everything else follows."""
         with ThreadPoolExecutor(jobs) as e:
-            coder=Coder(kind).train(trees,e.map) if small else None;out=[]
-            for o,d in e.map(lambda t:pack(*t,coder=coder),trees):
+            coder=Coder(kind).train(trees,e.map) if small else None;out=[];front=[]
+            for i,(o,d) in enumerate(e.map(lambda t:pack(*t,coder=coder),trees)):
+                if i%4==1:front.append(self.put(fronts[i//4]))
                 at=self.put(o,16)
                 if small:d=d+at
                 else:d['at']+=at
                 out.append(d)
-        self.at=self.small=(self.at+63)//64*64;return [self.put(d.view('u1')) for d in out],self.put(np.concatenate([coder.lengths.ravel(),coder.classes])) if small else 0
-    def halves(self,x):
-        """Half precision numbers and their unit."""
-        u=float(np.abs(x).max()) or 1.;return self.put((np.asarray(x,'d')/u).astype('<f2')),u
+        self.at=self.small=(self.at+63)//64*64;return [self.put(d.view('u1')) for d in out],self.put(np.concatenate([coder.lengths.ravel(),coder.classes])) if small else 0,front
     def finish(self,kind,small,dim,hidden,kv,heads,vocab,positions,theta,head,layers,text=None,note=None):
-        t=rotary(positions,theta) if kind==0 else rotary(128*(positions+127)//128,theta)[:,np.r_[:128,:positions:128]];head=dict(head,cos=self.put(t[0]),sin=self.put(t[1]))
-        rec=[struct.pack('<'+'3q2f'*4+'8q7fi',*[x for y in l['m'] for x in y],*[l.get(k,0) for k in ('n1','z1','n2','z2','ao','zo','zd','cache')],*l.get('scales',[1]*7),0) for l in layers]
-        head['layer']=self.put(b''.join(rec))
+        head=dict(head);n=(positions+15)//16*16
+        if kind:t=rotary(128*(positions+127)//128,theta)[:,np.r_[:128,:positions:128]];head.update(cos=self.put(t[0]),sin=self.put(t[1]))
+        rec=[struct.pack('<'+'q2f'*4+'2q7fi',*[x for y in l['m'] for x in y],l['front'],l.get('cache',0),*l.get('scales',[1]*7),0) for l in layers];head['layer']=self.put(b''.join(rec))
         if text:head['text']=self.put(text)
         if note:b=json.dumps(note,ensure_ascii=False).encode();head['note']=self.put(struct.pack('<I',len(b))+b)
+        if not kind:head['turn']=self.put(rotary(n,theta).reshape(2,n//16,16,32).transpose(1,0,3,2),16384) # the last item: with a memory limit only the beginning is read
         size=(self.at+1024+4095)//4096*4096;self.f.truncate(size);self.f.seek(0) # room for reads beyond the last item
-        self.f.write(struct.pack(HEADER,b'ZDARBOR\0',4,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,self.small,*head['table'],
-            *[head.get(k,0) for k in ('codes','tnorm','order','place','inv','cos','sin','norm','input','layer','text','note')],head.get('scale',1),1e-5,head.get('zero',0),0,bytes(32)));self.f.flush();seal(self.path);return size
+        self.f.write(struct.pack(HEADER,b'ZDARBOR\0',5,kind,int(small),len(rec),dim,hidden,kv,heads,vocab,positions,size,self.small,*head['table'],
+            *[head.get(k,0) for k in ('codes','place','norm','input','cos','sin','turn','layer','text','note')],head.get('scale',1),1e-5,head.get('zero',0),0,bytes(32)));self.f.flush();seal(self.path);return size
+def halves(x):
+    """Half precision numbers and their unit."""
+    u=float(np.abs(x).max()) or 1.;return (np.asarray(x,'d')/u).astype('<f2'),u
+def side(*columns):
+    """The numbers of the columns, 32 of every kind, as bytes [panels, bytes]."""
+    return np.concatenate([c.reshape(len(c)//32,32).view('u1') for c in columns],1)
 def write_compact(path,m,positions=8192,theta=1e5,small=True,text=None,note=None):
     """Write a compact model. A matrix is (q, scale, bias): trellis integers [inputs, columns] with a scale and a bias per
     column. The token table is stored in the given order of tokens and has no bias. small: coded storage."""
     D,V=m['table'][0].shape;every=[m['table']]+[x for l in m['layers'] for x in l['m']]
     path=Path(path);tmp=path.with_suffix('.tmp')
+    for x in every:need(np.abs(x[0].astype('i4')).sum(0,dtype='i8').max()*255<2**31,'weights too large for 32-bit sums')
+    q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);c,unit=halves(scale);trees=[(q,True,0,side(norms(q),c,order.astype('<u2'),*([(order>>16).astype('<u2')] if V>65536 else [])))];units=[(unit,1.)]
+    for w,scale,bias in every[1:]:c,u=halves(scale);b,v=halves(bias);trees.append((w,True,0,side(c,b)));units.append((u,v))
     with File(tmp) as f:
-        for x in every:need(np.abs(x[0].astype('i4')).sum(0,dtype='i8').max()*255<2**31,'weights too large for 32-bit sums')
-        at,codes=f.trees([(x[0],True) for x in every],'compact',small);at=iter(at)
-        def tree(q,scale,bias=None):t=next(at);c,u=f.halves(scale);b,v=(0,1.) if bias is None else f.halves(bias);return t,c,b,u,v
-        q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);index='<u2' if V<=65536 else '<u4';half=lambda x:f.put(np.asarray(x,'<f2'))
-        head=dict(table=tree(q,scale),codes=codes,tnorm=half(upward(np.sqrt((q.astype('i8')**2).sum(0).astype('d')),'e')),order=f.put(order.astype(index)),place=f.put(place.astype(index)),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
-        rec=[dict(m=[tree(*x) for x in l['m']],cache=f.put(l['cache'].astype('u1')),**{k:half(l[k]) for k in ('n1','z1','n2','z2','ao','zo','zd')}) for l in m['layers']]
+        at,codes,front=f.trees(trees,[np.concatenate([np.asarray(l[k],'<f2') for k in ('n1','z1','n2','z2','ao','zo','zd')]) for l in m['layers']],'compact',small);at=[(t,*u) for t,u in zip(at,units)]
+        head=dict(table=at[0],codes=codes,place=f.put(place.astype('<u2' if V<=65536 else '<u4')),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
+        rec=[dict(m=at[4*i+1:4*i+5],front=front[i],cache=f.put(l['cache'].astype('u1'))) for i,l in enumerate(m['layers'])]
         l=m['layers'][0];kv=len(l['cache']);size=f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec,text,note)
     verify(tmp,q,[[x[0] for x in l['m']] for l in m['layers']]);os.replace(tmp,path);return size
 def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
@@ -105,11 +105,9 @@ def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
     tmp=dest.with_suffix('.tmp');note=dict(kind='exact',source=path.name,source_sha256=digest(path),int8_bytes=sum(l[k][0].nbytes for l in m['layers'] for k in NAMES)+m['table'].nbytes,**note or {})
     w=[(np.concatenate([l[k][0] for k in NAMES[:3]],1),l['o_proj'][0],interleave(l['gate_proj'][0],l['up_proj'][0]),l['down_proj'][0]) for l in m['layers']];c=m['table'].astype('i2')-np.int16(m['zero'])
     with File(tmp) as f:
-        at,codes=f.trees([(c.T,False,m['zero']-128)]+[(x,False) for l in w for x in l],'exact',small);at=iter(at)
-        tree=lambda x:(next(at),0,0,1.,1.)
-        head=dict(table=tree(c.T),codes=codes,tnorm=f.put(upward(np.sqrt((c.astype('i8')**2).sum(1).astype('d')))),
-            inv=f.put(divisor((m['table'].astype('f')-np.float32(m['zero']))*m['scale'])),norm=f.put(m['norm']),scale=m['scale'],zero=m['zero'])
-        rec=[dict(m=[tree(x) for x in t],n1=f.put(l['n1']),n2=f.put(l['n2']),scales=[l[k][1] for k in NAMES]) for t,l in zip(w,m['layers'])]
+        at,codes,front=f.trees([(c.T,False,m['zero']-128,side(norms(c.T)))]+[(x,False) for l in w for x in l],[np.concatenate([l['n1'],l['n2']]) for l in m['layers']],'exact',small);at=[(t,1.,1.) for t in at]
+        head=dict(table=at[0],codes=codes,norm=f.put(m['norm']),scale=m['scale'],zero=m['zero'])
+        rec=[dict(m=at[4*i+1:4*i+5],front=front[i],scales=[l[k][1] for k in NAMES]) for i,l in enumerate(m['layers'])]
         size=f.finish(0,small,D,hidden,kv,heads,V,positions,theta,head,rec,text,note)
     verify(tmp,(m['table'].astype('i2')-128).T,w);os.replace(tmp,dest);return dict(note,bytes=size,ratio=round(size/note['int8_bytes'],4))
 def verify(path,table,layers):

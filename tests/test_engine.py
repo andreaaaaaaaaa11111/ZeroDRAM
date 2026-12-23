@@ -18,7 +18,7 @@ class Engine(unittest.TestCase):
             ids=np.random.default_rng(seed).integers(0,VOCAB,75);ref=None
             for small in (True,False):
                 p=self.model(kind,seed=seed,dim=dim,kv=kv,small=small,layers=5 if dim<500 else 2);size=os.path.getsize(p)
-                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,.5),(zd.SCALAR,1,.75),(0,3,.9),(0,2,1.4),*(((zd.DISK,1,0),(zd.DISK,4,1),(zd.DISK|zd.NEON,3,1),(zd.DISK|zd.SCALAR,2,.5)) if kind=='compact' else ())):
+                for flags,threads,memory in ((0,1,0),(0,3,0),(zd.NEON,1,0),(zd.NEON,4,0),(zd.SCALAR,2,0),(0,1,1),(0,4,1),(zd.NEON,2,.5),(zd.SCALAR,1,.75),(0,3,.9),(0,2,1.4),(zd.DISK,1,0),(zd.DISK,4,1),(zd.DISK|zd.NEON,3,1),(zd.DISK|zd.SCALAR,2,.5)):
                     if 0<memory<1 or memory>1: # this part of the weights stays in memory
                         with zd.Model(p,threads,flags,1) as m:least=m.stats()['least'];floor=m.stats()['weights_held']
                         memory=int(least+memory*size)
@@ -41,7 +41,7 @@ class Engine(unittest.TestCase):
     def test_sessions(self):
         for kind in ('compact','exact'):
             p=self.model(kind,seed=5);ids=np.random.default_rng(5).integers(0,VOCAB,120)
-            for flags,memory in ((0,0),(0,1),*(((zd.DISK,0),(zd.DISK,1)) if kind=='compact' else ())):
+            for flags,memory in ((0,0),(0,1),(zd.DISK,0),(zd.DISK,1)):
                 with zd.Model(p,3,flags,memory) as m:
                     s=m.session(130);s.append(ids[:50]);want=[m.session(130) for _ in range(2)];a=want[0].append(ids);b=want[1].append(np.r_[ids[:50],ids[60:90]]);f=s.fork();self.assertEqual(s.append(ids[50:]).tobytes(),a.tobytes());self.assertEqual(f.append(ids[60:90]).tobytes(),b.tobytes());self.assertEqual((len(s),len(f)),(120,80))
                     s.rewind(50);self.assertEqual(s.append(ids[60:90]).tobytes(),b.tobytes());g=f.fork();f.close();g.rewind(33);self.assertEqual(g.append(np.r_[ids[33:50],ids[60:90]]).tobytes(),b.tobytes())
@@ -55,8 +55,8 @@ class Engine(unittest.TestCase):
                     self.assertEqual(len(s),0);self.assertEqual(s.append(ids).tobytes(),a.tobytes())
     def test_random_histories(self):
         """The same random operations with the cache in memory and in a file."""
-        for seed in range(6):
-            rng=np.random.default_rng(100+seed);p=self.model(seed=seed,kv=(1,3)[seed%2],layers=(1,2,3)[seed%3])
+        for seed in range(12):
+            rng=np.random.default_rng(100+seed);p=self.model(('compact','exact')[seed//6],seed=seed,kv=(1,3)[seed%2],layers=(1,2,3)[seed%3])
             with zd.Model(p,1+seed%4) as a,zd.Model(p,1+seed%3,zd.DISK,seed%2) as b:
                 pairs=[(a.session(400),b.session(400))]
                 for _ in range(120):
@@ -76,7 +76,7 @@ class Engine(unittest.TestCase):
                     if rng.random()<.2:self.assertEqual(x.kv().tobytes(),y.kv().tobytes())
     def test_full_disk(self):
         """A write that fails changes nothing: the session keeps its length and can go on."""
-        p=self.model(seed=7);code="""
+        code="""
 import sys,signal,resource,numpy as np,zerodram as zd
 signal.signal(signal.SIGXFSZ,signal.SIG_IGN);ids=np.random.default_rng(0).integers(0,1024,300)
 with zd.Model(sys.argv[1],2) as a,zd.Model(sys.argv[1],2,zd.DISK,1) as b:
@@ -88,11 +88,12 @@ with zd.Model(sys.argv[1],2) as a,zd.Model(sys.argv[1],2,zd.DISK,1) as b:
         assert len(y)==70
     resource.setrlimit(resource.RLIMIT_FSIZE,(resource.RLIM_INFINITY,resource.RLIM_INFINITY))
     assert x.append(ids[70:]).tobytes()==y.append(ids[70:]).tobytes() and x.kv().tobytes()==y.kv().tobytes();print('fine')"""
-        r=subprocess.run([sys.executable,'-c',code,p],capture_output=True,text=True,timeout=60);self.assertEqual(r.stdout,'fine\n',r.stderr)
+        for kind in ('compact','exact'):r=subprocess.run([sys.executable,'-c',code,self.model(kind,seed=7)],capture_output=True,text=True,timeout=60);self.assertEqual(r.stdout,'fine\n',r.stderr)
     def test_threads(self):
         """Callers that share a model, also one session, and answers that do not depend on the company."""
-        p=self.model(seed=6);ids=np.random.default_rng(6).integers(0,VOCAB,60)
-        for flags,memory in ((0,0),(0,1),(zd.DISK,0),(zd.DISK,1)):
+        ids=np.random.default_rng(6).integers(0,VOCAB,60)
+        for kind,flags,memory in ((k,f,m) for k in ('compact','exact') for f in (0,zd.DISK) for m in (0,1)):
+            p=self.model(kind,seed=6)
             with zd.Model(p,2,flags,memory) as m:
                 s=m.session(200);want=s.append(ids).tobytes(),*(x.tobytes() for x in m.select(s.append(ids[:1]),5));bad=[]
                 def work(i):

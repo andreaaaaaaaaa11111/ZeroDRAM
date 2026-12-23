@@ -33,7 +33,7 @@ Query split(const float* x,int n,float scale,int8_t* q0,int8_t* q1){
     const double kappa=2.*(n/16.+12.)*0x1p-24*(norm+left[1]),inner=(norm+left[1]+left[2])/step[0]*0x1p-21;
     o.unit=double(scale)*step[0];o.e=up(((left[2]+kappa)/step[0]*(1+0x1p-20)+inner)*up30);o.ratio=float(step[1]/step[0]);o.base=up(TINY/o.unit*up30);return o;
 }
-struct Candidate{float upper,score;uint32_t id;};
+struct Candidate{float upper,score;uint32_t spot,token;}; // spot: place in the table
 struct Track{
     std::vector<Candidate> v;std::vector<float> low;size_t k;float bar=-std::numeric_limits<float>::infinity(); // low: min-heap of the k best lower bounds
     explicit Track(size_t n):k(n){v.reserve(256);low.reserve(n+1);}
@@ -42,19 +42,19 @@ struct Track{
         low.push_back(l);std::push_heap(low.begin(),low.end(),std::greater<>());if(low.size()==k)bar=low.front();}
     void trim(){size_t n=0;for(auto& c:v)if(!(c.upper<bar))v[n++]=c;v.resize(n);}
     // d, d2: integer scores of the two digits. shift, sum, factor remove the offsets of the array tier.
-    void panel(const int32_t* d,const int32_t* d2,const int32_t* shift,const int32_t* sum,int32_t factor,const float* near,const float* scale,uint32_t id,const Query& q){
+    void panel(const int32_t* d,const int32_t* d2,const int32_t* shift,const int32_t* sum,int32_t factor,const float* near,const float* scale,const Names* names,bool wide,uint32_t spot,const Query& q){
         float u[R],l[R],mid[R];F best=vdupq_n_f32(-std::numeric_limits<float>::infinity());const F e=vdupq_n_f32(q.e),b=vdupq_n_f32(q.base);
         auto whole=[&](const int32_t* p,int g,int k){int32x4_t t=vaddq_s32(vld1q_s32(p+4*g),vdupq_n_s32(shift[k]));return vcvtq_f32_s32(factor?vmlaq_n_s32(t,vld1q_s32(sum+4*g),factor):t);};
         for(int g=0;g<8;g++){
             const F s=vfmaq_n_f32(whole(d,g,0),whole(d2,g,1),q.ratio),r=vld1q_f32(near+4*g),c=scale?vld1q_f32(scale+4*g):vdupq_n_f32(1);
             const F h=vmulq_f32(vaddq_f32(vfmaq_f32(s,r,e),b),c);best=vmaxq_f32(best,h);vst1q_f32(u+4*g,h);vst1q_f32(mid+4*g,vmulq_f32(s,c));vst1q_f32(l+4*g,vmulq_f32(vsubq_f32(vfmsq_f32(s,r,e),b),c));}
         if(vmaxvq_f32(best)<bar)return;
-        for(int i=0;i<R;i++)if(!(u[i]<bar)){v.push_back({u[i],mid[i],id+uint32_t(i)});lower(l[i]);}
+        for(int i=0;i<R;i++)if(!(u[i]<bar)){const uint32_t s=spot+uint32_t(i);v.push_back({u[i],mid[i],s,names?names->number(i,wide):s});lower(l[i]);}
         if(v.size()>8192)trim();
     }
 };
 }
-float zd_model::score(const int16_t* row,const float* x,int spot)const{return compact? ::score(row,x,int(h.dim),1.f,0,float(table.scale[spot])*table.unit): ::score(row,x,int(h.dim),h.scale,128-h.zero,1.f);}
+float zd_model::score(const int16_t* row,const float* x,float scale)const{return compact? ::score(row,x,int(h.dim),1.f,0,scale): ::score(row,x,int(h.dim),h.scale,128-h.zero,1.f);}
 extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,uint32_t* ids,float* scores){
     try{
         const auto& h=m->h;const int D=int(h.dim),V=int(h.vocab),top=m->table.t.top;need(x&&ids&&scores&&rows>0&&rows<=256&&k>0&&k<=1024&&k<=V,"invalid selection");need(strict_environment(),"unexpected floating point mode");
@@ -79,11 +79,11 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
                 for(int p=first+count*part/parts;p<first+count*(part+1)/parts;p++){
                     if(tree){const Row x2[]={{s,a0.rest,a0.xs},{s+D,a0.rest,a0.xs+D/4}};tree_dot(w.t,p,2,x2,a.acc);}
                     else{a.unfold(w.t,p);a.multiply(*m->isa,a0.packed,n,size_t(D));}
-                    const int64_t v=int64_t(p)*R;alignas(16) float fine[R],scale[R];const float* near=fine;
-                    if(m->compact)for(int i=0;i<R;i+=4){vst1q_f32(fine+i,load(m->at<float16_t>(h.tnorm)+v+i));vst1q_f32(scale+i,vmulq_n_f32(load(w.scale+v+i),w.unit));}else near=m->at<float>(h.tnorm)+v;
+                    const Names& o=*w.side<Names>(p);alignas(16) float near[R],scale[R];
+                    for(int i=0;i<R;i+=4){vst1q_f32(near+i,load(o.norm+i));if(m->compact)vst1q_f32(scale+i,vmulq_n_f32(load(o.scale+i),w.unit));}
                     for(int r=0;r<c;r++){
                         const Query& y=q[size_t(r)];const int32_t shift[]={-off*y.sum[0],-off*y.sum[1]};
-                        mine[r].panel(a.acc+r*R,a.acc+(c+r)*R,shift,a.sum,factor,near,m->compact?scale:nullptr,uint32_t(v),y);}
+                        mine[r].panel(a.acc+r*R,a.acc+(c+r)*R,shift,a.sum,factor,near,m->compact?scale:nullptr,m->compact?&o:nullptr,m->where.wide,uint32_t(p*R),y);}
                 }});
             if(m->feed)m->feed->drop(area.piece);}
             alignas(16) int16_t row[8192];int64_t exact=0;
@@ -91,15 +91,14 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
                 Track all{size_t(k)};for(int p=0;p<parts;p++){Track& o=t[size_t(p*c+r)];for(float l:o.low)all.lower(l);all.v.insert(all.v.end(),o.v.begin(),o.v.end());}
                 all.trim();
                 if(!strict){
-                    for(auto& o:all.v)if(m->compact)o.id=m->order[o.id];
-                    std::partial_sort(all.v.begin(),all.v.begin()+k,all.v.end(),[](auto& a,auto& b){return a.score!=b.score?a.score>b.score:a.id<b.id;});
-                    for(int i=0;i<k;i++){ids[size_t(at+r)*k+i]=all.v[size_t(i)].id;scores[size_t(at+r)*k+i]=float(double(all.v[size_t(i)].score)*q[size_t(r)].unit);}
+                    std::partial_sort(all.v.begin(),all.v.begin()+k,all.v.end(),[](auto& a,auto& b){return a.score!=b.score?a.score>b.score:a.token<b.token;});
+                    for(int i=0;i<k;i++){ids[size_t(at+r)*k+i]=all.v[size_t(i)].token;scores[size_t(at+r)*k+i]=float(double(all.v[size_t(i)].score)*q[size_t(r)].unit);}
                     continue;}
                 std::sort(all.v.begin(),all.v.end(),[](auto& a,auto& b){return a.upper>b.upper;});
                 uint32_t* id=ids+size_t(at+r)*k;float* best=scores+size_t(at+r)*k;int got=0;const float* v=x+size_t(at+r)*D;
                 for(const auto& o:all.v){
                     const double u=double(o.upper)*q[size_t(r)].unit;if(got==k&&u+std::fabs(u)*0x1p-50<double(best[k-1]))break;
-                    m->column(int(o.id),row);const float f=m->score(row,v,int(o.id));exact++;const uint32_t token=m->compact?m->order[o.id]:o.id;
+                    const float scale=m->column(int(o.spot),row),f=m->score(row,v,scale);exact++;const uint32_t token=o.token;
                     int i=got<k?got++:f>best[k-1]||(f==best[k-1]&&token<id[k-1])?k-1:-1;if(i<0)continue;
                     for(;i&&(f>best[i-1]||(f==best[i-1]&&token<id[i-1]));i--){best[i]=best[i-1];id[i]=id[i-1];}
                     best[i]=f;id[i]=token;
@@ -112,6 +111,6 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
 }
 extern "C" int zd_scores(zd_model* m,const float* x,float* out){
     alignas(16) int16_t row[8192];if(m->feed){zd::report("all scores need a model without a memory limit");return 1;}
-    for(int t=0;t<m->h.vocab;t++){m->column(t,row);out[m->compact?m->order[t]:uint32_t(t)]=m->score(row,x,t);}
+    for(int t=0;t<m->h.vocab;t++){const float scale=m->column(t,row);out[m->compact?m->table.side<Names>(t/R)->number(t%R,m->where.wide):uint32_t(t)]=m->score(row,x,scale);}
     return 0;
 }

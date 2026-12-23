@@ -11,7 +11,7 @@ flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -I
 sme=(); [[ $(uname) = Darwin ]] && sme=(-march=armv8.6-a+sme2) # elsewhere this file compiles to an empty tier
 pids=()
 sha=(); [[ $(uname) = Darwin ]] && sha=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
-for f in engine head neon round pack text scheduler server main; do "${CXX:-c++}" "${flags[@]}" ${sha[@]+"${sha[@]}"} -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
+for f in engine head neon exact round pack text scheduler server main; do "${CXX:-c++}" "${flags[@]}" ${sha[@]+"${sha[@]}"} -c "src/$f.cpp" -o "$obj/$f.o" & pids+=($!); done
 "${CXX:-c++}" "${flags[@]}" ${sme[@]+"${sme[@]}"} -c src/sme.cpp -o "$obj/sme.o" & pids+=($!)
 "${CXX:-c++}" "${flags[@]}" -march=armv8.2-a+dotprod+crypto -c src/cipher.cpp -o "$obj/cipher.o" & pids+=($!) # used only if the CPU has these instructions
 for p in "${pids[@]}"; do wait "$p"; done

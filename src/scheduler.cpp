@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "session.hpp"
 #include <chrono>
 #include <cstdio>
 namespace zd {
@@ -37,7 +38,7 @@ std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt,Options o,std
 Scheduler::Totals Scheduler::totals(){std::lock_guard<std::mutex> g(lock);Totals t=sum;t.waiting=int(queue.size());return t;}
 void Scheduler::work(){
     for(;;){
-        {std::unique_lock<std::mutex> g(lock);sum.sessions=int(seat.size());sum.active=0;sum.cache=0;for(auto& s:seat){sum.active+=s->answer!=nullptr;sum.cache+=bytes(s->fed);}
+        {std::unique_lock<std::mutex> g(lock);sum.sessions=int(seat.size());sum.active=0;sum.cache=0;for(auto& s:seat){sum.active+=s->answer!=nullptr;for(auto* x:{s->session,s->aid})if(x)sum.cache+=int64_t(x->bytes());}
             wake.wait(g,[&]{return stop||!queue.empty()||sum.active;});if(stop)break;}
         try{admit();pass();}catch(const std::exception& e){for(auto& s:seat)if(s->answer)finish(*s,Answer::FAILED,e.what());}}
     for(auto& s:seat)if(s->answer)finish(*s,Answer::CANCELLED);

@@ -10,7 +10,7 @@ extern "C" {
 typedef struct zd_model zd_model;
 typedef struct zd_session zd_session;
 /* Flags of zd_open. ZD_DISK: sessions keep the finished parts of their cache in an unnamed temporary file (in TMPDIR), encrypted
-   with a key that exists only in memory. Compact models only. The others are test hooks: force a kernel tier, fail once in layer 1. */
+   with a key that exists only in memory. The others are test hooks: force a kernel tier, fail once in layer 1. */
 enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
 /* Quantisation domain of the activations. The two give different, individually reproducible, results.
    ZD_ROW:    every token has its own scale. Results do not depend on how a prompt is split into calls.
@@ -22,12 +22,13 @@ const char* zd_error(void);
    every pass. Same results. Below the smallest possible limit, see zd_stats, that one is used. Caches count only with ZD_DISK. */
 zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 void zd_close(zd_model*);                                    /* sessions keep the weights alive */
-int zd_info(const zd_model*, int64_t out[10]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind, cache bytes of 32 tokens */
+int zd_info(const zd_model*, int64_t out[10]); /* layers, dim, hidden, kv heads, heads, vocab, positions, bytes, kind, usual cache bytes of 32 tokens */
 const char* zd_tier(const zd_model*);
 zd_session* zd_session_open(zd_model*, int capacity);
 void zd_session_close(zd_session*);
 zd_session* zd_fork(const zd_session*); /* copy-on-write on macOS, a copy elsewhere */
 int zd_length(const zd_session*);
+int64_t zd_size(const zd_session*); /* bytes of its cache */
 int zd_truncate(zd_session*, int n);
 /* Append n tokens. hidden receives the normalised state of the last one. cancel may be NULL. */
 int zd_append(zd_session*, const int64_t* ids, int n, int domain, float* hidden, const int32_t* cancel);
@@ -51,7 +52,7 @@ int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv he
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
-int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, int64_t base, uint8_t* out, void* dir, int64_t* counts);
+int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes, const uint8_t* side, int lead, int64_t base, uint8_t* out, void* dir, int64_t* counts);
 /* file, reserved scratch bytes, scratch sets, selections, exact scores, and with a memory limit: weights in memory, workspace of
    ZD_DISK, the smallest possible limit */
 int zd_stats(zd_model*, int64_t out[8]);

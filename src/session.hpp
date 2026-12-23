@@ -3,28 +3,36 @@
 #include "cipher.hpp"
 #include "model.hpp"
 #include <cstdlib>
+// The cache is a sequence of records for 32 positions of one layer. In compact files they have a fixed size, and records of the same
+// positions are neighbours. In exact files the size depends on the content (struct Exact), so every layer has its own region.
 struct zd_session{
     zd_model* m;int limit,cap,n=0;
-    zd::Map kv;                   // the whole cache. With a file: the panel (32 positions) that is being filled, for all layers
+    zd::Map kv;                                    // the cache. With a file: only the records that are being filled
     std::atomic<bool> busy{false};
-    struct View{uint8_t* p;size_t step;} view[2]; // where the panels of even and odd layers are now, see record()
-    int file=-1,stored=0,sealed=0;std::vector<uint64_t> stamp; // file: finished panels. stored: positions in kv and file. sealed: panels of the views that are encrypted. stamp: number of every panel for the cipher
+    int file=-1,stored=0,sealed=0;                 // file: finished records, a region for every layer. stored: positions in kv and file
+    uint8_t* view[2]={};std::vector<uint64_t> stamp; // with a file, during a pass: records of even and odd layers. The first `sealed` are encrypted, with these numbers
+    std::vector<uint32_t> start;                   // exact files: [layers][panels+1], places in the region in units of 16 bytes
     zd_session(zd_model* model,int c);
     ~zd_session(){if(file>=0)close(file);zd_close(m);}
     zd_session(const zd_session&)=delete;zd_session& operator=(const zd_session&)=delete;
-    // Kind 0 stores FP32 rows, kind 1 one record per layer, head and 32 positions. Records of the same positions are neighbours.
-    float* keys(int l,int g)const{return reinterpret_cast<float*>(kv.p)+(size_t(l)*2*size_t(m->h.kv)+size_t(g))*size_t(cap)*zd::HD;} // [cap/16][64][16]
-    float* values(int l,int g)const{return keys(l,int(m->h.kv)+g);}                                                               // [cap][64]
-    uint8_t* record(const zd::Slot& c,int panel)const{const View& v=view[c.layer&1];return v.p+size_t(panel)*v.step+c.at;}
-    const uint8_t* open(const zd::Slot& c,int panel,size_t from,size_t bytes,uint8_t* room)const; // a part of a record. Uses room if it is encrypted
-    int64_t region(int l)const;                      // of a layer in the file
-    void rewind(int n);                              // forget the positions from n on
-    void fetch(const zd::Slot& c,int panel,uint8_t* to)const; // one record between passes
+    uint32_t& at(int l,int panel){return start[size_t(l)*size_t(cap/zd::R+1)+size_t(panel)];}
+    size_t spot(int l,int panel)const{return m->compact?size_t(panel)*m->width(l):size_t(start[size_t(l)*size_t(cap/zd::R+1)+size_t(panel)])*16;} // of a record in the region
+    int64_t region(int l)const{return int64_t(l)*((int64_t(cap/zd::R)*int64_t(m->most)+zd::PAGE-1)/zd::PAGE*zd::PAGE);}
+    uint8_t* record(int l,int panel)const{return file>=0?view[l&1]+spot(l,panel):m->compact?kv.p+size_t(panel)*m->segment+m->place[size_t(l)]:kv.p+region(l)+spot(l,panel);}
+    size_t size(int l,const uint8_t* record)const{return m->compact?m->width(l):size_t(reinterpret_cast<const uint32_t*>(record+zd::R*4)[2*m->h.kv])*16;}
+    size_t open_size()const{return m->compact?m->segment:size_t(m->h.layers)*step();} // of kv with a file
+    uint8_t* open_record(int l,const zd::Map& all)const{return all.p+(m->compact?m->place[size_t(l)]:size_t(l)*step());}
+    size_t bytes()const; // of all records
+    const uint8_t* read(int l,int panel,size_t from,size_t bytes,uint8_t* room)const; // a part of a record during a pass. Uses room if it is encrypted
+    void fetch(int l,int panel,size_t from,size_t bytes,uint8_t* to)const;            // the same between passes
+    void rewind(int n);                                                               // forget the positions from n on
+private:
+    size_t step()const{return (m->most+size_t(zd::PAGE)-1)/size_t(zd::PAGE)*size_t(zd::PAGE);}
 };
 namespace zd {
 constexpr const char* NO_FILE="cannot use the temporary file of the conversation";
-// The panels of a session are in an unnamed temporary file, layer after layer, encrypted with a key that exists only in memory.
-// During a pass one thread reads the next layer and writes the new panels of the last one.
+// The records of a session are in an unnamed temporary file, layer after layer, encrypted with a key that exists only in memory.
+// During a pass one thread reads the next layer and writes the new records of the last one.
 class Spill{
 public:
     explicit Spill(zd_model& model):m(model),helper([this]{work();}){}
@@ -33,36 +41,35 @@ public:
     void begin(zd_session* s,int first,int count){ // this pass appends positions to the session
         const int full=(first+count)/R;need(first==s->stored,"unexpected position");if(s->stamp.size()<size_t(full))s->stamp.resize(size_t(full));
         for(int p=first/R;p<full;p++)s->stamp[size_t(p)]=++number;
-        s->sealed=first/R;guests.push_back({s,first,first+count,0,first/R!=full&&(first+count)%R?Map(m.segment):Map()});}
+        s->sealed=first/R;guests.push_back({s,first,first+count,0,first/R!=full&&(first+count)%R?Map(s->open_size()):Map()});}
     void run(){ // the pass starts
-        size_t size=0,used=0;for(auto& g:guests){g.at=size;size+=size_t(g.s->region(1));used+=size_t((g.after+R-1)/R)*m.widest;}
+        size_t size=0,used=0;for(auto& g:guests){g.at=size;size+=size_t(g.s->region(1));used+=size_t((g.after+R-1)/R)*m.usual;}
         size_t most=peak.load(std::memory_order_relaxed);if(window.n<2*size||used*4<most){window=Map(2*size);most=0;} // give back what one long conversation needed
         peak.store(std::max(most,used),std::memory_order_relaxed);half=size;{std::lock_guard<std::mutex> g(lock);loaded=freed=0;failed=skip=false;busy=true;}wake.notify_all();}
     bool ready(int l)const{return loaded.load(std::memory_order_acquire)>l;} // the views are those of layer l
     bool broken()const{return failed.load(std::memory_order_relaxed);}
     void acquire(int l){std::unique_lock<std::mutex> g(lock);done.wait(g,[&]{return ready(l)||failed;});need(ready(l),NO_FILE);}
-    void release(int l){{std::lock_guard<std::mutex> g(lock);freed=l+1;}wake.notify_all();} // no thread uses the panels of layer l any more
+    void release(int l){{std::lock_guard<std::mutex> g(lock);freed=l+1;}wake.notify_all();} // no thread uses the records of layer l any more
     void end(bool good){ // waits for the file. Without success the sessions stay as they were
         {std::unique_lock<std::mutex> g(lock);if(!good){skip=true;freed=int(m.h.layers);wake.notify_all();}done.wait(g,[&]{return !busy;});good&=!failed;}
         if(good)for(auto& g:guests){if(g.tail.p)std::swap(g.s->kv,g.tail);g.s->stored=g.after;}
         guests.clear();need(!failed,NO_FILE);}
-    size_t bytes()const{return 2*peak.load(std::memory_order_relaxed);} // pages of the window that were used
+    size_t bytes()const{return 2*peak.load(std::memory_order_relaxed);} // pages of the window that were used, about
     Cipher cipher;
 private:
-    struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished panel after this pass, if it is another one. Until the end nothing in the session is lost
-    uint8_t* panels(const Guest& g,int l)const{return window.p+size_t(l&1)*half+g.at;}
+    struct Guest{zd_session* s;int before,after;size_t at;Map tail;}; // tail: the unfinished records after this pass, if they are others. Until the end nothing in the session is lost
+    uint8_t* records(const Guest& g,int l)const{return window.p+size_t(l&1)*half+g.at;}
     void load(int l){
-        const size_t w=m.width(l);
         for(auto& g:guests){
-            uint8_t* p=panels(g,l);const size_t sealed=size_t(g.before/R)*w;if(sealed)transfer(g.s->file,false,p,(sealed+size_t(PAGE)-1)/size_t(PAGE)*size_t(PAGE),g.s->region(l),NO_FILE);
-            if(g.before%R)std::memcpy(p+sealed,g.s->kv.p+m.place[size_t(l)],w);
-            g.s->view[l&1]={p-m.place[size_t(l)],w};}}
+            const zd_session& s=*g.s;uint8_t* p=records(g,l);const size_t sealed=s.spot(l,g.before/R);if(sealed)transfer(s.file,false,p,(sealed+size_t(PAGE)-1)/size_t(PAGE)*size_t(PAGE),s.region(l),NO_FILE);
+            if(g.before%R){const uint8_t* o=s.open_record(l,s.kv);std::memcpy(p+sealed,o,s.size(l,o));}
+            g.s->view[l&1]=p;}}
     void store(int l){
-        const size_t w=m.width(l);
         for(auto& g:guests){
-            uint8_t* p=panels(g,l);const int first=g.before/R,full=g.after/R;if(g.after%R)std::memcpy((g.tail.p?g.tail:g.s->kv).p+m.place[size_t(l)],p+size_t(full)*w,w);
-            for(int i=first;i<full;i++)cipher.apply(g.s->stamp[size_t(i)],uint64_t(l)<<32,p+size_t(i)*w,p+size_t(i)*w,w);
-            if(full>first)transfer(g.s->file,true,p+size_t(first)*w,size_t(full-first)*w,g.s->region(l)+int64_t(size_t(first)*w),NO_FILE);}}
+            zd_session& s=*g.s;uint8_t* p=records(g,l);const int first=g.before/R,full=g.after/R;const size_t from=s.spot(l,first),to=s.spot(l,full);
+            if(g.after%R)std::memcpy(s.open_record(l,g.tail.p?g.tail:s.kv),p+to,s.size(l,p+to));
+            for(int i=first;i<full;i++)cipher.apply(s.stamp[size_t(i)],uint64_t(l)<<32,p+s.spot(l,i),p+s.spot(l,i),s.spot(l,i+1)-s.spot(l,i));
+            if(full>first)transfer(s.file,true,p+from,to-from,s.region(l)+int64_t(from),NO_FILE);}}
     void work(){
         const int L=int(m.h.layers);std::unique_lock<std::mutex> g(lock);
         for(;;){

@@ -14,33 +14,40 @@ namespace zd {
 void report(const char*)noexcept; // message of zd_error()
 [[noreturn]] inline void fail(const char* s){throw std::runtime_error(s);}
 inline void need(bool v,const char* s){if(!v)fail(s);}
-// File layout: this header, the weights of the token table and of the layers one after the other, then at `small` everything
-// else. All numbers are little endian, offsets count from the start of the file.
+// File layout: this header, the token table and the layers one after the other, then at `small` everything else. Numbers that
+// belong to a panel lie right before its blocks, and the vectors of a layer before its first panel, so they are read, used and
+// forgotten together. All numbers are little endian, offsets count from the start of the file.
 // kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. storage 0: plain, 1: coded.
-// Compact files keep numbers per column, dimension and token in half precision (order and place in 16 bits if the vocabulary
-// allows it), and sines and cosines of the positions 0..127 followed by those of 0, 128, 256 and so on.
-struct MatrixFile{int64_t tree,scale,bias;float unit,base;}; // tree: directory of the panels. scale and bias of the columns are in these units
+struct MatrixFile{int64_t tree;float unit,base;}; // tree: directory of the panels. Scales and biases of the columns are in these units
 struct Header{
     char magic[8];int64_t version,kind,storage,layers,dim,hidden,kv,heads,vocab,positions,bytes,small;MatrixFile table;
-    int64_t codes,tnorm,order,place,inv,cos,sin,norm,input,layer,text,note;float scale,eps;int32_t zero,pad;
+    // place: panel and column of every token (kind 1). cos, sin: for the positions 0..127, then for 0, 128, 256, .. (kind 1).
+    // turn: [positions/16][cos, sin][32][16 positions] (kind 0), at the very end.
+    int64_t codes,place,norm,input,cos,sin,turn,layer,text,note;float scale,eps;int32_t zero,pad;
     uint8_t digest[32]; // SHA-256 of the file with these bytes set to zero
 };
-struct LayerFile{MatrixFile m[4];int64_t n1,z1,n2,z2,ao,zo,zd,cache;float q,k,v,so,g,u,d;int32_t pad;}; // cache: widths, [kv heads][keys, values][16]
+struct LayerFile{MatrixFile m[4];int64_t front,cache;float q,k,v,so,g,u,d;int32_t pad;}; // front: the vectors. cache: widths, [kv heads][keys, values][16]
+struct Side{float16_t scale[R],bias[R];};                    // before a panel of a layer, kind 1
+struct Names{ // before a panel of the token table. kind 0 has only the norms, and high is there if there are more than 65,536 tokens
+    float16_t norm[R],scale[R];uint16_t token[R],high[R];static size_t bytes(bool compact,int64_t vocab){return compact?vocab>65536?256:192:64;}
+    uint32_t number(int i,bool wide)const{return wide?uint32_t(high[i])<<16|token[i]:token[i];}};
 constexpr int64_t HEAD=4096; // the weights start here
-static_assert(sizeof(Header)==280&&sizeof(LayerFile)==224);
+static_assert(sizeof(Header)==248&&sizeof(LayerFile)==112&&sizeof(Side)==128&&sizeof(Names)==256);
 class Spill;
 struct Part{int first,last,piece;}; // panels of a matrix that lie in one piece of the file
 struct Matrix{
-    Tree t;std::vector<Part> part;const float16_t *scale=nullptr,*bias=nullptr;float unit=1,base=1;
-    Columns columns(int p,const int32_t* sum)const{return {sum,scale?scale+p*R:nullptr,scale?bias+p*R:nullptr,unit,base};}
+    Tree t;std::vector<Part> part;int64_t end=0;int lead=0;float unit=1,base=1; // lead: bytes of the numbers before every panel
+    int64_t start(int p)const{return p==t.panels?end:(t.codes?t.at[p]:t.dir[p].at)-lead;} // of a panel with its numbers, in the file
+    template<class T> const T* side(int p)const{return reinterpret_cast<const T*>(t.base+start(p));}
+    Columns columns(int p,const int32_t* sum)const{if(!lead)return {sum,nullptr,nullptr,1,1};const Side* s=side<Side>(p);return {sum,s->scale,s->bias,unit,base};}
 };
-// Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. The z are null in kind 0.
-struct Slot{Stream k,v;size_t at;int layer;static constexpr size_t scales=2*R*sizeof(float16_t);}; // record of one head: scales of keys and values, keys, values
-struct Layer{std::vector<Slot> slot;Matrix m[4];const float *n1,*n2;const float16_t *h1,*z1,*h2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down; n for kind 0, h for kind 1
+// Inputs are x/rms(x)*n1-z1 (n2, z2 for the second half of a layer), output*ao-zo and act-zd. Kind 0 has only n1 and n2, in FP32.
+struct Slot{Stream k,v;size_t at;static constexpr size_t scales=2*R*sizeof(float16_t);}; // of one head in the record of a layer: scales of keys and values, keys, values
+struct Layer{std::vector<Slot> slot;Matrix m[4];int64_t front;const float *n1,*n2;const float16_t *h1,*z1,*h2,*z2,*ao,*zo,*zd;float q,k,v,so,g,u,d;}; // qkv, out, gate/up, down; n for kind 0, h for kind 1
 struct Index{const void* p=nullptr;bool wide=false;uint32_t operator[](int64_t i)const{return wide?static_cast<const uint32_t*>(p)[i]:static_cast<const uint16_t*>(p)[i];}};
 constexpr int CHUNKS=8*R; // most rows that are multiplied with a panel in one go
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
-    Map raw;uint8_t *codes,*packed,*pick;int8_t *panel,*second,*open,*rest;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp;
+    Map raw;uint8_t *codes,*packed,*pick,*old;int8_t *panel,*second,*open,*rest;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp; // old: a record of the exact cache
     alignas(16) int32_t sum[R];uint16_t* list;int two=0; // of the unfolded panel: sums of its columns, groups with second digits
     explicit Arena(const Header&);
     void unfold(const Tree& t,int p){two=tree_unfold(t,p,panel,sum,list,second);}
@@ -58,15 +65,19 @@ struct Scratch{
 }
 struct zd_model{
     // file: the whole file, or with a memory limit its last part. base: where its offset 0 would be. held: pieces that stay in memory
-    zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index order,where;std::unique_ptr<zd::Codes> codes;size_t segment=0,widest=0;bool compact=false; // segment: cache bytes of 32 positions, compact kind
-    std::vector<size_t> place;size_t width(int layer)const{return place[size_t(layer)+1]-place[size_t(layer)];} // of the layers in a segment. widest: the largest width
+    zd::Map file,held;const uint8_t* base=nullptr;zd::Header h{};std::vector<zd::Layer> l;zd::Matrix table{};zd::Index where;std::unique_ptr<zd::Codes> codes;bool compact=false; // where: place of a token in the table
+    zd::Map front;size_t vectors=0,resident=0;int turned=0; // vectors: bytes of the vectors of a layer. With a memory limit: front holds those of the current layer, the sines of `turned` positions are in memory, and `resident` bytes stay there
+    // Cache of compact files. segment: bytes of 32 positions. place: of the layers in it. Both kinds, for 32 positions of a layer: most bytes, usual bytes.
+    size_t segment=0,most=0,usual=0;std::vector<size_t> place;size_t width(int layer)const{return place[size_t(layer)+1]-place[size_t(layer)];}
     std::unique_ptr<zd::Feed> feed;std::unique_ptr<zd::Spill> spill;std::mutex pass;zd::Text text;std::string note; // feed: with a memory limit. spill: with conversations in files. With one of them a single pass runs at a time
     const zd::Isa* isa=nullptr;int threads=1,flags=0,talks=1,batch=0;int64_t least=0; // batch: prompt rows of a pass. talks: conversations at once that a memory limit allows for. least: the smallest limit that can be kept
     std::atomic<int> refs{1};std::atomic<bool> fault{false};std::atomic<int64_t> selections{0},exact{0};
     std::mutex lock;std::vector<std::unique_ptr<zd::Scratch>> idle;int sets=0; // scratch returns here after every call
     template<class T> const T* at(int64_t o)const{return o?reinterpret_cast<const T*>(base+o):nullptr;}
-    float score(const int16_t* row,const float* x,int spot)const; // reference score of the token at a place of the table
-    void column(int spot,int16_t* row)const;                      // its weights
+    float score(const int16_t* row,const float* x,float scale)const; // reference score of a token
+    float column(int spot,int16_t* row)const;                        // weights and scale of the token at a place of the table
+    void enter(int layer);                                           // makes its vectors available
+    void reach(int positions);                                       // makes the sines and cosines of these positions available
     void open(const char* path,int64_t memory);
     zd_model();
     ~zd_model();

@@ -15,7 +15,7 @@ def library():
         if not Path(path).exists():raise Error(f'{name} is missing: run ./build.sh first')
         d=C.CDLL(str(path))
         for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I,C.c_int64),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
-                ('length',I,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,C.c_int64,V,V,V)]:
+                ('length',I,V),('size',C.c_int64,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,V,I,C.c_int64,V,V,V)]:
             f=getattr(d,'zd_'+name);f.restype=res;f.argtypes=args
         _dll=d
     return _dll
@@ -30,7 +30,7 @@ class Model:
     """Read-only weights, shared by all sessions. threads: used by one call; the result never depends on it."""
     def __init__(self,path,threads=None,flags=0,memory=0):
         """memory: 0, or a limit in bytes for weights and working space; the other weights are read from the file in every pass.
-        flags=DISK: conversations stay in an encrypted temporary file (compact models)."""
+        flags=DISK: conversations stay in an encrypted temporary file."""
         self.path=Path(path);self.dll=library();self.threads=threads or min(4,os.cpu_count() or 1);self.h=self.dll.zd_open(str(path).encode(),self.threads,flags,int(memory))
         if not self.h:raise Error(self.dll.zd_error().decode())
         a=np.zeros(10,'i8');self.dll.zd_info(self.h,a.ctypes.data)
@@ -84,6 +84,9 @@ class Session:
         a=np.ascontiguousarray(a,'i8');x=np.empty(self.model.dim,'f')
         with self.lock:self._live();check(self.dll.zd_append(self.h,a.ctypes.data,len(a),self.domain=='prompt',x.ctypes.data,C.addressof(cancel.flag) if cancel else None))
         return x
+    def size(self):
+        """Bytes of its cache."""
+        with self.lock:self._live();return self.dll.zd_size(self.h)
     def rewind(self,n):
         with self.lock:self._live();check(self.dll.zd_truncate(self.h,n))
     def fork(self):

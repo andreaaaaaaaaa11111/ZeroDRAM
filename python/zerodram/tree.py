@@ -30,10 +30,11 @@ class Coder:
             for v in range(1,16):f[self.classes[v]>>4]+=count[v]
             self.lengths=np.stack([lengths(x) if x.sum() else l for x,l in zip(f,self.lengths)])
         return self
-def pack(w,compact,top=0,base=0,coder=None,count=False,size=False):
-    """w [inputs, columns]: integers. Returns the bytes for file offset `base` and the directory, or the symbol counts, or the size."""
+def pack(w,compact,top=0,side=None,base=0,coder=None,count=False,size=False):
+    """w [inputs, columns]: integers. side [panels, bytes]: what to put before every panel. Returns the bytes for file offset
+    `base` and the directory, or the symbol counts, or the size."""
     w=np.ascontiguousarray(w,'<i2');k,n=w.shape;f=library().zd_pack;p=lambda a:None if a is None else a.ctypes.data
-    arg=(p(w),k,n,(coder is not None)|2*compact,top,p(coder.lengths) if coder else None,p(coder.classes) if coder else None)
+    arg=(p(w),k,n,(coder is not None)|2*compact,top,p(coder.lengths) if coder else None,p(coder.classes) if coder else None,p(side),0 if side is None else side.shape[1])
     c=np.zeros((16,256),'i8') if count else None;b=f(*arg,0,None,None,p(c))
     if b<0:raise ValueError('weights out of range')
     if count or size:return c if count else b
