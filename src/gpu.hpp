@@ -23,7 +23,7 @@ struct GpuLayer {
 
 struct GpuModel {
     int layers, dim, hidden, kv, heads, head, vocab, experts, top;
-    float eps;
+    float eps, share; // an expert with a smaller share is left out
     int64_t from, to; // the part of the file with the weights that stay on the GPU
     const GpuLayer* layer;
     GpuMatrix table;

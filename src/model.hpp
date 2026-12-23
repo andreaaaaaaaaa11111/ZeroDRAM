@@ -53,6 +53,8 @@ struct Header {
     MatrixFile first;     // table of the input tokens. tree 0: it is the same as the last one
     int64_t seat;         // place of every token in it
     int64_t expert;       // [layers][experts] ExpertFile
+    float share;          // an expert with a smaller share in the result for a token is left out. Below 1/top
+    int32_t rest;
 };
 
 struct LayerFile {
@@ -102,7 +104,7 @@ struct ExpertHead {
 };
 
 constexpr int64_t HEAD = 4096; // the weights start here
-static_assert(sizeof(Header) == 312 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
+static_assert(sizeof(Header) == 320 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
               sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16);
 class Spill;
 class Store;

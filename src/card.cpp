@@ -43,6 +43,7 @@ Card::Card(zd_model& m, int number, int64_t memory) : library(driver()) {
     o.experts = int(h.experts);
     o.top = int(h.top);
     o.eps = h.eps;
+    o.share = h.share;
     o.from = HEAD;
     o.to = h.small;
     std::vector<GpuLayer> layer(m.l.size());

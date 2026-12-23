@@ -9,7 +9,7 @@ file.
 
 | position | content |
 |---|---|
-| 0 | header, `Header` in `src/model.hpp`, 248 bytes (format 6: 312), then zeros up to 4,096 |
+| 0 | header, `Header` in `src/model.hpp`, 248 bytes (format 6: 320), then zeros up to 4,096 |
 | 4,096 | the token table, then the layers. A layer has its vectors first, then its four matrices in the order of their use |
 | `small` | everything else: directories, last norm, rotary tables, prefix codes, tokenizer, JSON note |
 | `guess` | the table of likely next tokens, if there is one. Always the last item |
@@ -101,6 +101,9 @@ say where something lies are checked too. A damaged expert ends the pass with an
 The inputs of a panel come in sections of 1,024. A section starts with the number of its blocks of each of the 16 kinds, then come the
 numbers of the groups, one byte each, then the blocks, sorted by kind. This directory costs 0.06 bits per weight. `src/grid.hpp` has
 the details.
+
+**Weak experts.** The results of the experts of a token are added with shares that sum to one. The header can name a smallest
+share. An expert with less is not asked, so it is not read either. The shares of the others stay as they are.
 
 **Numbers of a layer.** Inputs of every product are shifted and scaled per input (float16), quantised to 8 bits with one range per
 row, and multiplied in integers. Results get a scale and a bias per column. The keys and values of a conversation have 2 to 8 bits per

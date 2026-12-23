@@ -126,9 +126,16 @@ def grid(rng, k, n, zeros=.1, wide=.02):
     return np.where(full(kind) > 0, (2 + full(three)) * (2 * y + 1), 0).astype('i2'), kind.astype('u1')
 
 
+# Large models of all kinds.
+SHAPES = (dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(share=.15),
+          dict(experts=64, top=8, kv=2, heads=4, dim=256, two=False),
+          dict(head=64, heads=6, kv=3, experts=96, top=2, share=.35))
+
+
 def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512, kv=1, heads=2, head=128, experts=32,
-          top=4, two=True, text=None, theta=1e6, calm=False):
-    """Writes a random large model and returns it. experts 0: ordinary layers. two: another table for the input."""
+          top=4, two=True, text=None, theta=1e6, calm=False, share=0):
+    """Writes a random large model and returns it. experts 0: ordinary layers. two: another table for the input. share: the
+    smallest one of an expert that is not left out."""
     rng = np.random.default_rng(seed)
     noise = lambda *s: rng.normal(size=s).astype('f')
     length = lambda q: np.sqrt((q.astype('d')**2).sum(0) + 1)
@@ -151,7 +158,7 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         return w, kind, half(np.exp(.3 * noise(vocab)) / length(w)), rng.permutation(vocab)
 
     m = dict(kv=kv, heads=heads, head=head, hidden=hidden, theta=theta, eps=1e-6, top=top if experts else 0,
-             count=experts, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
+             count=experts, share=share, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
              first=table() if two else None, layers=[layer() for _ in range(layers)])
     w, kind, scale, _ = m['table']
     t = vocab // 4  # see ties()
@@ -338,8 +345,9 @@ class LargeReference(Reference):
                     continue
                 score = self.product(a, f['m'][2])
                 best = np.sort(np.lexsort((np.arange(len(score)), -score))[:m['top']])
-                self.routes.append(best)
                 share = softmax(score[best])
+                best, share = best[share >= m['share']], share[share >= m['share']]
+                self.routes.append(best)
                 for e, s in zip(best, share):
                     gate, down, mean = m['experts'][l * len(score) + e]
                     x = x + s * self.product(self.gated(self.product(a, gate), mean), down)

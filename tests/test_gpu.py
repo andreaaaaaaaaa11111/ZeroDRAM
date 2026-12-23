@@ -11,12 +11,11 @@ from pathlib import Path
 import numpy as np
 
 import zerodram as zd
+from synthetic import SHAPES
 from test_engine import VOCAB, Tools, results, same, tokens
 
 ROOT = Path(__file__).resolve().parents[1]
 CHUNK = 1 << 18  # the memory of the GPU is given out in parts of this size, or larger ones
-SHAPES = (dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(),
-          dict(experts=64, top=8, kv=2, heads=4, dim=256, two=False), dict(head=64, heads=6, kv=3, experts=96, top=2))
 folder = None
 
 

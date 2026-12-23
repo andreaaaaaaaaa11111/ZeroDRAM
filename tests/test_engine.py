@@ -191,8 +191,7 @@ class Engine(Tools):
         self.same_bits('exact', (2, 192, 1), (3, 192, 3))
 
     def test_same_bits_large(self):
-        for seed, shape in enumerate((dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(), dict(
-                experts=64, top=8, kv=2, heads=4, dim=256, two=False), dict(head=64, heads=6, kv=3, experts=96, top=2))):
+        for seed, shape in enumerate(synthetic.SHAPES):
             self.same_bits_of('large', seed, [dict(seed=seed, **shape)])
 
     def same_bits(self, kind, *cases):
@@ -272,7 +271,7 @@ class Engine(Tools):
 
     def test_large_against_numpy(self):
         """Large models: a single layer agrees closely, with several an input can be rounded to the other side."""
-        for seed, shape in enumerate((dict(experts=0), dict(kv=2, heads=4, two=False), dict(head=64, heads=6, kv=3))):
+        for seed, shape in enumerate((dict(experts=0), dict(kv=2, heads=4, two=False), dict(head=64, heads=6, kv=3, share=.2))):
             for layers, most in ((1, 1e-3), (3, .04)):
                 path, ids = self.model('large', seed=seed, layers=layers, calm=True, **shape), tokens(seed, 40)
                 reference = synthetic.LargeReference(self.source)

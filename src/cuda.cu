@@ -127,7 +127,7 @@ template <class Fn> __device__ inline void encode(Fn number, int n, Codes to, in
     }
 }
 
-// Results of experts, which are added to the rows: slot [rows][top], or the numbers row*top+k.
+// Results of experts, which are added to the rows: slot [rows][top], or the numbers row*top+k. share 0: left out.
 struct Collect {
     const float *sent, *share;
     const int* slot;
@@ -139,7 +139,7 @@ struct Collect {
             float v = x[d];
             for (int k = 0; k < top; k++) {
                 const int i = row * top + k;
-                v = fmaf(sent[size_t(slot ? slot[i] : i) * D + d], share[i], v);
+                if (share[i] != 0) v = fmaf(sent[size_t(slot ? slot[i] : i) * D + d], share[i], v);
             }
             x[d] = v;
         }
@@ -397,6 +397,7 @@ template <int N, int PART>
 __global__ void expert(Experts e, const Group* group, Codes in, float* out, int stride) {
     __shared__ int room[LANES][R];
     const Group g = group[blockIdx.y];
+    if (!g.count) return;
     const int p = blockIdx.x, P = e.panels[0] + e.panels[1], column = PART ? g.first : g.column;
     const word* record = e.record + size_t(g.expert) * e.words;
     const byte* at = e.pool + size_t(record[(PART ? e.panels[0] : 0) + p]) * 16;
@@ -409,8 +410,9 @@ __global__ void expert(Experts e, const Group* group, Codes in, float* out, int 
                                   out + size_t(g.first) * stride + p * (PART ? R : 16), stride);
 }
 
-// The best experts of every row by their number, and their shares. With `group`: one for every row and expert.
-__global__ void choose(const float* score, int E, int K, int first, int* pick, float* share, Group* group) {
+// The best experts of every row by their number, and their shares. Those with a share below `least` get the number -1 and
+// the share 0. With `group`: one for every row and expert.
+__global__ void choose(const float* score, int E, int K, float least, int first, int* pick, float* share, Group* group) {
     __shared__ float s[1024], top;
     __shared__ word best[1024 / 32];
     const int r = blockIdx.x, t = threadIdx.x;
@@ -433,9 +435,15 @@ __global__ void choose(const float* score, int E, int K, int first, int* pick, f
             pick[r * K + k] = e;
             v[k] = power((s[e] - top) * 1.44269504f);
             sum += v[k];
-            if (group) group[r * K + k] = {first + e, r * K + k, 1, r};
         }
-    for (int k = 0; k < K; k++) share[r * K + k] = v[k] / sum;
+    for (int i = r * K, k = 0; k < K; i++, k++) {
+        share[i] = v[k] / sum;
+        const bool used = share[i] >= least;
+        if (group) group[i] = {first + pick[i], i, used, r};
+        if (used) continue;
+        pick[i] = -1;
+        share[i] = 0;
+    }
 }
 
 // Inputs in the order of the experts. row [slots], -1: empty.
@@ -1310,7 +1318,8 @@ void Device::crowd(int l, int n) {
     wait();
     for (Stage& s : stage) s.busy = false;
     std::vector<int> count(size_t(E) + 1), first(static_cast<size_t>(E));
-    for (int i = 0; i < n * K; i++) count[size_t(pick[i])]++;
+    for (int i = 0; i < n * K; i++)
+        if (pick[i] >= 0) count[size_t(pick[i])]++;
     const int N = n > 2 ? 8 : 1; // rows of a block
     std::vector<int> need;
     int users = 0;
@@ -1321,6 +1330,7 @@ void Device::crowd(int l, int n) {
     }
     std::vector<int> own(size_t(users), -1), slot(static_cast<size_t>(n * K)), next = first;
     for (int i = 0; i < n * K; i++) {
+        if (pick[i] < 0) continue;
         const int s = next[size_t(pick[i])]++;
         own[size_t(s)] = i / K;
         slot[size_t(i)] = s;
@@ -1444,7 +1454,7 @@ const char* Device::pass(const GpuRow* row, int n, const float* from, const int3
                 continue;
             }
             times<SET>(y.m[2], in, n, nullptr, score, E);
-            launch(choose, n, 1, T, score, E, K, l * E, picks, share, alone ? group_ : nullptr);
+            launch(choose, n, 1, T, score, E, K, m.share, l * E, picks, share, alone ? group_ : nullptr);
             if (alone)
                 run(n * K, group_, n * K, 0);
             else

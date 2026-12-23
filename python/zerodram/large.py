@@ -13,7 +13,7 @@ from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, sea
 from .core import Error, last_error, library
 
 VERSION = 6
-MORE = '4q' + 'q2f' + '2q'  # what the header has after that of format 5
+MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
 PAGE = 16384  # experts start at multiples of this
 VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
 
@@ -76,6 +76,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     """Writes the file of a large model.
 
     m: kv, heads, head (dimensions of a head), hidden, theta, eps, top (experts per token, 0 for ordinary layers) and
+    share: an expert with a smaller share in the result for a token is left out (0: none).
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
     first: the same for the input, or None if both are the same table.
@@ -166,7 +167,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         f.f.write(struct.pack(HEADER, MAGIC, VERSION, 2, 0, len(layers), dim, m['hidden'], m['kv'], m['heads'], vocab,
                               positions, size, f.small, *head['table'], *(head.get(k, 0) for k in items), 1., m['eps'], 0,
                               0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
-                                                          directory))
+                                                          directory, m.get('share', 0), 0))
         f.f.flush()
         seal(temporary, far)
     verify(temporary, m)

@@ -465,7 +465,7 @@ struct Decoder {
     std::vector<Job> job;
     std::vector<User> user;
 
-    // The experts of c rows from their scores [c][experts].
+    // The experts of c rows from their scores [c][experts]. -1: its share is too small.
     void choose(const float* score, int c, int* expert, float* share) const {
         const int E = int(m.h.experts), K = int(m.h.top);
         for (int r = 0; r < c; r++, score += E, expert += K, share += K) {
@@ -493,7 +493,10 @@ struct Decoder {
                 share[i] = vgetq_lane_f32(power(vdupq_n_f32((share[i] - top) * 1.44269504f)), 0);
                 sum += share[i];
             }
-            for (int i = 0; i < K; i++) share[i] /= sum;
+            for (int i = 0; i < K; i++) {
+                share[i] /= sum;
+                if (share[i] < m.h.share) expert[i] = -1;
+            }
         }
     }
 
@@ -511,7 +514,8 @@ struct Decoder {
         // The rows of every expert.
         std::vector<int>& at = seen;
         at.assign(size_t(E) + 1, 0);
-        for (int i = 0; i < n * K; i++) at[size_t(pick[i]) + 1]++;
+        for (int i = 0; i < n * K; i++)
+            if (pick[i] >= 0) at[size_t(pick[i]) + 1]++;
         job.clear();
         order.clear();
         crew.clear();
@@ -524,7 +528,8 @@ struct Decoder {
             crew.push_back(c);
         }
         user.resize(size_t(n * K));
-        for (int i = 0; i < n * K; i++) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
+        for (int i = 0; i < n * K; i++)
+            if (pick[i] >= 0) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
         m.store->plan(order.data(), crew.data(), int(order.size()));
         if (direct)
             couple(more);
@@ -595,7 +600,7 @@ struct Decoder {
         for (int i = 0; i < layers; i++) {
             seen.assign(size_t(E), 0);
             for (int j = i * n * K; j < (i + 1) * n * K; j++)
-                if (!seen[size_t(pick[j])]++) order.push_back((l + i) * E + pick[j]);
+                if (pick[j] >= 0 && !seen[size_t(pick[j])]++) order.push_back((l + i) * E + pick[j]);
         }
         m.store->foresee(order.data(), int(order.size()));
     }
@@ -804,20 +809,17 @@ struct Decoder {
             });
         }
         if (broken) return;
+        float share[FEW * 32] = {}; // 0: left out
         for (const Job& j : job)
-            for (int k = j.first; k < j.first + j.count; k++) seat(user[size_t(k)].row * K + user[size_t(k)].slot) = user[size_t(k)].share;
+            for (int k = j.first; k < j.first + j.count; k++) share[user[size_t(k)].row * K + user[size_t(k)].slot] = user[size_t(k)].share;
         each(n, [&](int r, Arena&) {
             float* o = x + size_t(r) * size_t(D);
             for (int k = 0; k < K; k++) {
-                const float *y = out + size_t(r * K + k) * size_t(D), s = seat(r * K + k);
-                for (int d = 0; d < D; d += 4) vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(y + d), s));
+                const float *y = out + size_t(r * K + k) * size_t(D), s = share[r * K + k];
+                for (int d = 0; d < D && s; d += 4) vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(y + d), s));
             }
         });
     }
-
-    float shares[FEW * 32] = {};
-
-    float& seat(int i) { return shares[i]; }
 
     // The query of head h of row r, later its result.
     float* head(int r, int h) const { return w + size_t(r) * size_t(width) + h * hd; }
@@ -1875,8 +1877,8 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
              h.scale <= 1e4f && h.zero >= 0 && h.zero <= 255,
          "unsupported geometry");
     need(large ? h.experts >= 0 && h.experts <= 1024 && h.experts % R == 0 && h.top >= 0 && h.top <= 32 &&
-                     h.top <= h.experts && !h.top == !h.experts
-               : !h.head && !h.experts && !h.top && !h.far && !h.first.tree && !h.seat && !h.expert,
+                     h.top <= h.experts && !h.top == !h.experts && h.share >= 0 && h.share * float(h.top) < .99f
+               : !h.head && !h.experts && !h.top && !h.far && !h.first.tree && !h.seat && !h.expert && !h.share,
          "unsupported geometry");
     const int64_t turns = (h.positions + 15) / 16 * 4096, G = h.kv, W = (h.heads + 2 * G) * hd, A = h.heads * hd,
                   K = std::max({h.dim, h.hidden, A}), E = h.experts;

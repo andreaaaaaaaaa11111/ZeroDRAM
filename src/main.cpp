@@ -357,8 +357,8 @@ int info(zd_model* m, const Arguments& a) {
         double(h.bytes) * 8 / weights, weights / 1e6, (long long)h.layers, (long long)h.dim, (long long)h.vocab,
         (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32, m->isa->name);
     if (h.experts)
-        std::printf("%lld experts in every layer, a token uses %lld of them\n", (long long)h.experts,
-                    (long long)h.top);
+        std::printf("%lld experts in every layer, a token uses %s%lld of them\n", (long long)h.experts,
+                    h.share ? "up to " : "", (long long)h.top);
     if (m->guesses.pages)
         std::printf("table of likely next tokens: %u entries, %s of the file\n", m->guesses.entries,
                     size(h.bytes - int64_t(h.guess) * GuessFile::PAGE).c_str());
