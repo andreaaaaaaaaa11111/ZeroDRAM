@@ -287,7 +287,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                         const Names& o = *w.side<Names>(p);
                         alignas(16) float near[R], scale[R];
                         for (int i = 0; i < R; i += 4) {
-                            vst1q_f32(near + i, load(o.norm + i));
+                            vst1q_f32(near + i, vmulq_n_f32(load(o.norm + i), m->compact ? w.base : 1));
                             if (m->compact) vst1q_f32(scale + i, vmulq_n_f32(load(o.scale + i), w.unit));
                         }
                         for (int r = 0; r < c; r++) {

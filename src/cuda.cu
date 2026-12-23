@@ -687,7 +687,7 @@ __global__ void bound(Dense m, int names, Codes in, const GpuQuery* query, int q
     multiply<N>(at, m.inputs, in.code + first, in.wide, in.zero + first, count, room, v);
     if (t >= R) return;
     const half* side = reinterpret_cast<const half*>(at - names);
-    const float r = __half2float(side[t]), c = __half2float(side[R + t]) * m.unit;
+    const float r = __half2float(side[t]) * m.shift, c = __half2float(side[R + t]) * m.unit;
     for (int i = 0; i < count; i += 2) {
         const int k = (first + i) / 2;
         const GpuQuery q = query[k];

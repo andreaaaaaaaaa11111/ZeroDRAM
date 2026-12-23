@@ -43,6 +43,12 @@ def tokenizer(rng, vocab=1024, missing=5, modern=False):
 PATH = np.array([4 * (i % 8) + i // 8 for i in range(32)])  # columns of a panel in the order of the trellis
 
 
+def ruled(x):
+    """The second bit of a number follows from the lowest bits of its neighbours in the order of the trellis."""
+    odd = x & 1
+    return x & ~2 | (np.roll(odd, 1, -1) ^ np.roll(odd, -2, -1) ^ np.roll(odd, -3, -1)) << 1
+
+
 def trellis(rng, k, n, zeros=.1, wide=.02):
     """Trellis integers in blocks of 4 inputs x 32 columns with widths 0 to 12. Some blocks have only -2 to 1."""
     width = rng.integers(2, 9, (k // 4, n // 32))
@@ -52,9 +58,7 @@ def trellis(rng, k, n, zeros=.1, wide=.02):
     b = np.repeat(np.repeat(width, 4, 0), 32, 1)
     q = np.floor((rng.random((k, n)) + rng.random((k, n)) - 1) * 2.**(b - 1)).astype('i4')
     q[b == 0] = 0
-    x = q.reshape(k, n // 32, 32)[:, :, PATH]
-    odd = x & 1  # the second bit of a number follows from the lowest bits of its neighbours
-    x = x & ~2 | (np.roll(odd, 1, 2) ^ np.roll(odd, -2, 2) ^ np.roll(odd, -3, 2)) << 1
+    x = ruled(q.reshape(k, n // 32, 32)[:, :, PATH])
     tiny = rng.random((k // 4, n // 32)) < .1
     x = np.where(np.repeat(tiny, 4, 0)[:, :, None], ((x & 3) + 2) % 4 - 2, x)
     q = np.empty((k, n // 32, 32), 'i4')
@@ -167,6 +171,10 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
     scale[2 * t:3 * t] = scale[:t]
     scale[3 * t:] = scale[t:2 * t] * 1.002
     scale[:] = half(scale)
+    if not calm:  # columns that are longer than a number of half precision can be
+        w[:, PATH], kind[:, 0] = 2 * (2 * ruled(rng.integers(-4096, 4096, (dim, 32))) + 1), 13
+        scale[:32] = 1 / length(w[:, :32])
+        scale[:] = half(scale)
     m['experts'] = [(matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1), small(hidden))
                     for _ in range(layers * experts)]
     write_large(path, m, (expert(*e) for e in m['experts']), positions, text)

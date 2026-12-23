@@ -101,16 +101,17 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         return *blocks(w, kind, side(c, b)), u, v
 
     with File(temporary) as f, ThreadPoolExecutor(jobs) as pool:
-        numbers, unit = names(tokens, scale, norms(w))
+        long = 2.**max(0, np.ceil(np.log2(np.sqrt((w.astype('i8')**2).sum(0).max() + 1)) - 15.9))
+        numbers, unit = names(tokens, scale, norms(w, long))
         data, at = blocks(w, kind, numbers if wide else numbers[:, :192])
-        table = at + f.put(data, 16) // 16, unit
+        table = at + f.put(data, 16) // 16, unit, long
         records, directories = [], []
         for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
             front = f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
             directories.append([(at + f.put(data, 16) // 16, u, v) for data, at, u, v in parts])
             records.append(front)
         f.at = f.small = (f.at + 63) // 64 * 64
-        head = dict(table=(f.put(table[0].view('u1')), table[1], 1.), place=f.put(places(tokens)),
+        head = dict(table=(f.put(table[0].view('u1')), *table[1:]), place=f.put(places(tokens)),
                     norm=f.put(m['norm'].astype('<f4')), input=f.put(m['input'].astype('<f4')))
         # the turn of a position is the sum of two turns
         t = rotary(128 * ((positions + 127) // 128), m['theta'], m['head'])[:, np.r_[:128, :positions:128]]

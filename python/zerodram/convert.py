@@ -155,9 +155,9 @@ def halves(x):
     return (np.asarray(x, 'd') / unit).astype('<f2'), unit
 
 
-def norms(q):
+def norms(q, unit=1.):
     """Lengths of the columns in half precision, never too small."""
-    x = np.sqrt((q.astype('i8')**2).sum(0).astype('d')) * (1 + 2**-50)
+    x = np.sqrt((q.astype('i8')**2).sum(0).astype('d')) * (1 + 2**-50) / unit
     n = x.astype('<f2')
     return np.where(n.astype('d') < x, np.nextafter(n, np.float16(np.inf)), n).astype('<f2')
 

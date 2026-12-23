@@ -29,7 +29,7 @@ inline void need(bool v, const char* s) {
 // is plain, 1 is coded. docs/format.md describes the format.
 struct MatrixFile {
     int64_t tree;     // directory of the panels
-    float unit, base; // of the scales and the biases of the columns
+    float unit, base; // of the scales and the biases of the columns, or the lengths in a token table
 };
 
 struct Header {

@@ -1978,7 +1978,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         floats(h.cos, (128 + (h.positions + 127) / 128) * hd / 2);
         floats(h.sin, (128 + (h.positions + 127) / 128) * hd / 2);
         floats(h.input, h.dim);
-        need(table.unit > 0, DAMAGED);
+        need(table.unit > 0 && table.base > 0, DAMAGED);
         const bool wide = h.vocab > 65536;
         inside(h.place, h.vocab * (wide ? 4 : 2), 64);
         where = {base + h.place, wide};
