@@ -23,9 +23,9 @@ void zd::report(const char* s)noexcept{try{message=s;}catch(...){}}
 Arena::Arena(const Header& h){
     const size_t D=size_t(h.dim),K=size_t(std::max(h.dim,h.hidden)),P=size_t(h.positions+63)/32*32,Q=h.kind?1:size_t(h.heads/h.kv);size_t n=0; // Q: heads that share the keys and are computed together
     auto take=[&](size_t b){const size_t at=n;n+=(b+127)/64*64;return at;};
-    const size_t o[]={take(R*std::max(K,P)),take(R*(std::max(D,P)+64)),take(CHUNKS*K),take(R*K),take(R*K),take(h.kind?2*P*(HD+4):size_t(CHUNK*HD*4)),take(2*K),take(std::max(2*CHUNKS*R,8*R*R)*4),take(2*K),
+    const size_t o[]={take(R*std::max(K,P)),take(R*(std::max(D,P)+64)),take(CHUNKS*K),take(R*K),take(R*K),take(h.kind?2*P*(HD+4):size_t(CHUNK*HD*4)),take(FEW*K),take(std::max(2*CHUNKS*R,8*R*R)*4),take(FEW*K),
         take(R*std::max(size_t(CHUNKS),D)*4),take(Q*HD*R*4),take(Q*R*P*4),take(Q*R*HD*4),take(16*(P+32)*4),take(K/2),take(h.kind?0:Exact::most(int(h.kv))),
-        take(2*size_t(h.kv)*(P*(6*size_t(h.heads/h.kv)+4)+size_t(h.heads/h.kv)*4*2*HD*4+256))}; // two rows with all heads, see prepare()
+        take(4*size_t(h.kv)*(P*(6*size_t(h.heads/h.kv)+4)+size_t(h.heads/h.kv)*4*2*HD*4+256))}; // four rows with all heads, see prepare()
     raw=Map(n);uint8_t* p=raw.p;auto b=[&](int i){return reinterpret_cast<int8_t*>(p+o[i]);};auto w=[&](int i){return reinterpret_cast<int32_t*>(p+o[i]);};auto f=[&](int i){return reinterpret_cast<float*>(p+o[i]);};
     codes=p+o[0];packed=p+o[1];pick=p+o[2];panel=b(3);second=b(4);open=b(5);rest=b(6);acc=w(7);xs=w(8);row=f(9);q=f(10);score=f(11);y=f(12);tmp=f(13);list=reinterpret_cast<uint16_t*>(p+o[14]);old=p+o[15];share=p+o[16];
 }
@@ -60,16 +60,17 @@ struct Busy{ // one caller per session, also for callers that bypass the Python 
     void take(zd_session* s){need(!s->busy.exchange(true,std::memory_order_acquire),"session in use");held.push_back(s);}
     ~Busy(){for(auto* s:held)s->busy.store(false,std::memory_order_release);}
 };
-// Attention of one or two rows of a session with the heads that share a key/value head. The results replace the queries.
+// Attention of a few rows of a session with the heads that share a key/value head. The results replace the queries.
 // Threads can share the first and the third step: the scores for some cache panels, the weights as soon as all scores are
 // there, and the sums, for some dimensions (exact files) or panels (compact files, whose integers can be added in any order).
 struct Look{
-    const zd_session* s;int l,r,e,j,end,panels,parts=1;size_t stride;float *score,*scale;int8_t* digit;int32_t* sum;float unit[16];std::atomic<int> left{1};
+    static constexpr int MOST=32; // queries, rows times heads
+    const zd_session* s;int l,r,e,j,end,panels,parts=1;size_t stride;float *score,*scale;int8_t* digit;int32_t* sum;float unit[MOST];std::atomic<int> left{1};
     int last(int i)const{return end-(e-r)+i+1;} // positions that row i sees
 };
 // One pass over the layers for the rows in `line`. Every step is a loop over independent tasks for all threads, either over rows or
 // over the panels of a matrix. A thread unpacks one panel, multiplies it with all rows and forgets it, so the memory of a pass
-// does not grow with the size of a layer. One or two rows are multiplied without unpacking anything (direct).
+// does not grow with the size of a layer. A few rows are multiplied with packed weights (direct).
 struct Decoder{
     struct Line{zd_session* s;int pos;int64_t token;float* hidden;};struct Extent{F lo,hi;};
     static constexpr int C=4; // panels of the compact cache in one go, few rows
@@ -77,12 +78,12 @@ struct Decoder{
     std::vector<Line> line;std::vector<int> run;                    // the rows, and where rows of another session or of another cache panel begin
     std::unique_ptr<Look[]> look;std::vector<uint8_t> bits;                                      // of the runs: widths of their records, exact files
     std::vector<Range> range;std::vector<float> scale;std::vector<int32_t> shift;std::vector<Extent> reach; // of the rows, part for every thread
-    int n=0,total=0;bool direct=false;std::atomic<bool> broken{false};Row few[2]={};                 // rows; length of the prompt in the prompt domain, otherwise 0
+    int n=0,total=0;bool direct=false;std::atomic<bool> broken{false};Row few[FEW]={};                 // rows; length of the prompt in the prompt domain, otherwise 0
     float *x=nullptr,*w=nullptr;uint8_t* codes=nullptr;             // [n][D]: residual stream. [n][..]: queries, keys and values, then what attention returns, then hidden units. Packed inputs of the next product
     Decoder(zd_model& model,Scratch& s):m(model),z(s),D(int(m.h.dim)),M(int(m.h.hidden)),H(int(m.h.heads)),G(int(m.h.kv)),group(H/G),width((H+2*G)*HD){}
     template<class Fn> void each(int count,Fn&& f){ // f(task, scratch). Small steps for one or two rows stay on this thread
-        if(direct)for(int i=0;i<count;i++)f(i,z.arena[0]);else z.pool.run(count,[&](int i,int id){f(i,z.arena[size_t(id)]);});}
-    template<class Fn> void rows(Fn&& f){each((n+R-1)/R,[&](int g,Arena& a){f(g*R,std::min(R,n-g*R),a);});} // f(first row, rows, scratch)
+        if(n<3)for(int i=0;i<count;i++)f(i,z.arena[0]);else z.pool.run(count,[&](int i,int id){f(i,z.arena[size_t(id)]);});}
+    template<class Fn> void rows(Fn&& f){const int s=direct?2:R;each((n+s-1)/s,[&](int g,Arena& a){f(g*s,std::min(s,n-g*s),a);});} // f(first row, rows, scratch)
     // Quantises the inputs of the next product. make(first row, rows, scratch, ranges) returns the values and sets their ranges.
     // In the prompt domain all rows share one scale: the ranges come first, and the values are made a second time.
     template<class Fn> void encode(int k,int stride,Fn&& make){
@@ -91,8 +92,8 @@ struct Decoder{
             Range own[R];const float* v=make(r,c,a,total?own:&range[size_t(r)]);
             for(int i=0;i<c;i++){
                 const Quant q=quant(range[size_t(r+i)]);scale[size_t(r+i)]=q.scale;shift[size_t(r+i)]=direct?0:m.isa->bias-q.zero;
-                uint8_t* o=a.codes+size_t(i)*size_t(k);zd::encode(v+size_t(i)*size_t(stride),o,size_t(k),q);if(!direct)continue;
-                int8_t* rest=a.rest+size_t(i)*size_t(k);int32_t* sum=a.xs+size_t(i)*size_t(k/4);few[i]={reinterpret_cast<int8_t*>(o),rest,sum};const uint8x8_t zero=vdup_n_u8(uint8_t(q.zero));
+                Arena& to=direct?z.arena[0]:a;const size_t at=size_t(direct?r+i:i);uint8_t* o=to.codes+at*size_t(k);zd::encode(v+size_t(i)*size_t(stride),o,size_t(k),q);if(!direct)continue;
+                int8_t* rest=to.rest+at*size_t(k);int32_t* sum=to.xs+at*size_t(k/4);few[at]={reinterpret_cast<int8_t*>(o),rest,sum};const uint8x8_t zero=vdup_n_u8(uint8_t(q.zero));
                 for(int j=0;j<k;j+=16){ // code - zero as a sum of two signed bytes
                     const uint8x16_t y=vld1q_u8(o+j);const int16x8_t e=vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(y),zero)),d=vreinterpretq_s16_u16(vsubl_u8(vget_high_u8(y),zero));
                     const int8x8_t s=vqmovn_s16(e),t=vqmovn_s16(d);vst1q_s8(reinterpret_cast<int8_t*>(o+j),vcombine_s8(s,t));vst1q_s8(rest+j,vcombine_s8(vqmovn_s16(vsubw_s8(e,s)),vqmovn_s16(vsubw_s8(d,t))));
@@ -203,7 +204,7 @@ struct Decoder{
                     for(;g<group;g++)neon_qk1(q+g*HD,open,2,to+size_t(g)*o.stride);}}
             return;}
         // Queries and weights have 14 bits in two digits. 128 positions at a time, so the unpacked cache does not leave the first level.
-        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) uint8_t room[Slot::scales+16*128];float unit[16],ks[C*R];
+        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C;alignas(64) int8_t open[C*R*HD],q[2*Look::MOST*HD];alignas(16) uint8_t room[Slot::scales+16*128];float unit[Look::MOST],ks[C*R];
         for(int h=0;h<Q;h++)unit[h]=digits(head(o.r+h/group,o.j*group+h%group),q+h*HD,q+(Q+h)*HD);
         if(!part)std::copy_n(unit,Q,o.unit);
         for(int p=all*part/o.parts*C;p<std::min(o.panels,all*(part+1)/o.parts*C);p+=C){
@@ -220,13 +221,13 @@ struct Decoder{
     void sums(Look& o,int part)const{
         const int c=o.e-o.r,Q=c*group;
         if(!m.compact){
-            alignas(16) uint8_t room[Exact::PART];float sc[R];Want want[16];
+            alignas(16) uint8_t room[Exact::PART];float sc[R];Want want[Look::MOST];
             for(int p=0;p<o.panels;p++){
                 ahead(o,p+1,2*o.j+1,part,o.parts);const uint8_t* b=piece(*o.s,o.l,p,2*o.j+1,sc,room);int k=0;
                 for(int h=0;h<Q;h++)if(const int t=std::min(R,o.last(h/group)-p*R);t>0)want[k++]={o.score+size_t(h)*o.stride+p*R,size_t(t),head(o.r+h/group,o.j*group+h%group)};
                 exact_sums(b,sc,4*part/o.parts,4*(part+1)/o.parts,want,k);}
             return;}
-        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C,len=(o.end+3)&~3;alignas(64) int8_t open[C*R*HD];alignas(16) uint8_t room[16*128];alignas(16) int32_t y[32*HD];
+        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C,len=(o.end+3)&~3;alignas(64) int8_t open[C*R*HD];alignas(16) uint8_t room[16*128];alignas(16) int32_t y[2*Look::MOST*HD];
         int32_t* sum=o.sum+size_t(part*2*Q*HD);std::fill_n(sum,2*Q*HD,0);
         for(int p=all*part/o.parts*C;p<std::min(o.panels,all*(part+1)/o.parts*C);p+=C){
             for(int i=0;i<std::min(C,o.panels-p);i++)cache_read(t.v,o.s->read(o.l,p+i,values,size_t(t.v.bytes),room),open+i*R*R,{C*R*R,16,4*R});
@@ -235,9 +236,10 @@ struct Decoder{
         if(!m.compact)return;
         const int Q=(o.e-o.r)*group,all=2*Q*HD;for(int k=1;k<o.parts;k++)for(int i=0;i<all;i+=4)vst1q_s32(o.sum+i,vaddq_s32(vld1q_s32(o.sum+i),vld1q_s32(o.sum+k*all+i)));
         for(int h=0;h<Q;h++)merge(o.sum+h*HD,o.sum+(Q+h)*HD,o.unit[h],head(o.r+h/group,o.j*group+h%group),HD);}
+    bool light(int count)const{return count<=(m.compact?2:4)&&count*group<=Look::MOST;} // rows for which this is faster
     // More rows use the matrix unit. Exact files: keys and values are unpacked for 256 positions at a time.
     void attention(int l,int r,int e,int j,Arena& a){
-        const int c=e-r;if(c<3&&!total&&!(m.compact&&m.flags&ZD_SCALAR)){Look o;prepare(o,l,r,e,j,1,a.share);scores(o,0,a);weights(o);sums(o,0);finish(o);return;}
+        const int c=e-r;if(light(c)&&!total&&!(m.compact&&m.flags&ZD_SCALAR)){Look o;prepare(o,l,r,e,j,1,a.share);scores(o,0,a);weights(o);sums(o,0);finish(o);return;}
         if(m.compact){recall(l,r,e,j,a);return;}
         const zd_session& s=*line[size_t(r)].s;const int end=line[size_t(e-1)].pos+1,panels=(end+R-1)/R;const size_t stride=size_t(panels)*R,one=stride*R;const auto last=[&](int i){return line[size_t(r+i)].pos+1;}; // one: scores of a head
         float* open=reinterpret_cast<float*>(a.open);const Isa& u=c==1?*neon_isa():*m.isa;constexpr int B=CHUNK/R;
@@ -272,13 +274,13 @@ struct Decoder{
     }
     void attend(int l,bool disk){
         const int looks=(int(run.size())-1)*G,T=z.pool.size();
-        if(!direct||total||disk||looks%T==0||line[0].pos<256){z.pool.run(looks,[&](int i,int id){i=looks-1-i;attention(l,run[size_t(i/G)],run[size_t(i/G+1)],i%G,z.arena[size_t(id)]);});return;} // the longest ones first
+        if(!direct||!light(n)||total||disk||looks%T==0||line[0].pos<256){z.pool.run(looks,[&](int i,int id){i=looks-1-i;attention(l,run[size_t(i/G)],run[size_t(i/G+1)],i%G,z.arena[size_t(id)]);});return;} // the longest ones first
         const int parts=looks*2%T?4:2;if(!look)look.reset(new Look[size_t(looks)]);
         uint8_t* room=z.arena[0].share;for(int i=0;i<looks;i++)room+=prepare(look[i],l,run[size_t(i/G)],run[size_t(i/G+1)],i%G,parts,room);
         const auto share=[&](auto&& f,auto&& end){z.pool.run(looks*parts,[&](int i,int id){Look& o=look[i/parts];f(o,i%parts,z.arena[size_t(id)]);if(o.left.fetch_sub(1,std::memory_order_acq_rel)==1){o.left=parts;end(o);}});};
         share([&](Look& o,int part,Arena& a){scores(o,part,a);},[&](Look& o){weights(o);});share([&](Look& o,int part,Arena&){sums(o,part);},[&](Look& o){finish(o);});}
     void count(){ // after a change of the rows
-        n=int(line.size());direct=n<3&&!(m.flags&ZD_SCALAR);range.resize(size_t(n));scale.resize(size_t(n));shift.resize(size_t(n));reach.resize(size_t(n)*z.arena.size());
+        n=int(line.size());direct=n<=FEW&&!(m.flags&ZD_SCALAR);range.resize(size_t(n));scale.resize(size_t(n));shift.resize(size_t(n));reach.resize(size_t(n)*z.arena.size());
         run.clear();for(int r=0;r<n;r++)if(!r||line[size_t(r)].s!=line[size_t(r-1)].s||line[size_t(r)].pos/R!=line[size_t(r-1)].pos/R)run.push_back(r);
         run.push_back(n);if(!m.compact)bits.resize(run.size()*size_t(32*G));}
     void results(){ // nothing follows the last layer: only rows with a result go on after their cache rows
@@ -367,7 +369,7 @@ void zd_model::open(const char* path,int64_t memory){
     const Piece rest{h.small,compact?h.bytes:h.turn};vectors=size_t(compact?(6*h.dim+h.hidden)*2:h.dim*8);
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads and rows of a prompt.
     const int64_t longest=std::min<int64_t>((h.positions+R-1)/R*R,2048),row=4*(h.dim+std::max(W,h.hidden))+K,own=compact?longest*272:longest*(128*h.heads/G+64)+CHUNK*HD*4+h.heads/G*R*HD*8;
-    batch=SEGMENT/4;least=threads*(R*(2*K+std::max<int64_t>(4*h.dim,1024))+own+20*PAGE)+batch*row;
+    batch=SEGMENT/4;least=threads*(R*(2*K+std::max<int64_t>(4*h.dim,1024))+own+20*PAGE)+batch*row+FEW*3*K;
     const bool whole=!memory||memory>=2*(h.bytes+least);if(whole)batch=SEGMENT;
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}
     else{

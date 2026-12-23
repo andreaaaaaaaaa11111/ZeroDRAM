@@ -110,6 +110,32 @@ template<int N> void dot(const Tree& t,int p,const Row* x,int32_t* acc){
     for(int r=0;r<N;r++)for(int j=0;j<8;j++){
         const int32x4_t v=two?vaddq_s32(sum[0][r][j],vshlq_n_s32(sum[1][r][j],7)):sum[0][r][j];vst1q_s32(acc+R*r+4*j,vsubq_s32(v,vdupq_n_s32(int32_t(fix[r]))));}
 }
+// More rows: some blocks at a time are unpacked into the first level cache and serve all rows, two rows at a time.
+template<int N> void use(const uint8_t* w,const uint16_t* group,int n,const Row* x,int32_t* sum,int64_t* fix,int64_t by){
+    int32x4_t a[N][8];int64_t s[N]={};for(int r=0;r<N;r++)for(int j=0;j<8;j++)a[r][j]=vld1q_s32(sum+R*r+4*j);
+    for(int i=0;i<n;i++,w+=128){
+        const size_t g=group[i]&4095;const int8_t* o=reinterpret_cast<const int8_t*>(w);const int8x16x4_t u=vld1q_s8_x4(o),v=vld1q_s8_x4(o+64);
+#pragma clang loop unroll(full)
+        for(int r=0;r<N;r++){
+            const auto add=[&](const int8_t* y){const int8x16_t c=vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(y+4*g)));
+#pragma clang loop unroll(full)
+                for(int j=0;j<4;j++){a[r][j]=vdotq_s32(a[r][j],u.val[j],c);a[r][4+j]=vdotq_s32(a[r][4+j],v.val[j],c);}};
+            add(x[r].x);uint32_t e;std::memcpy(&e,x[r].rest+4*g,4);if(__builtin_expect(e!=0,0))add(x[r].rest);
+            s[r]+=x[r].sum[g];}
+    }
+    for(int r=0;r<N;r++){for(int j=0;j<8;j++)vst1q_s32(sum+R*r+4*j,a[r][j]);fix[r]+=s[r]*by;}
+}
+void dots(const Tree& t,int p,int rows,const Row* x,int32_t* acc){
+    constexpr int SOME=64;alignas(64) int32_t sum[2][FEW*R];int64_t fix[FEW]={};bool two=false;for(auto& s:sum)std::memset(s,0,size_t(rows)*R*4);
+    visit(t,p,[&]<int B,bool C,bool T>(const Run& q){
+        two|=q.digit;
+        for(int b=0;b<q.n;b+=SOME){
+            alignas(64) uint8_t w[SOME*128];const int n=std::min(SOME,q.n-b);
+            for(int i=0;i<n;i++){uint8x16_t o[8];lanes<B,C,T>(q,b+i,o);for(int j=0;j<8;j++)vst1q_u8(w+128*i+16*j,o[j]);}
+            for(int r=0;r<rows;r+=2)(rows-r==1?use<1>:use<2>)(w,q.group+b,n,x+r,sum[q.digit]+R*r,fix+r,offset(t,B)*(q.digit?128:1));}});
+    for(int r=0;r<rows;r++)for(int j=0;j<R;j+=4){
+        const int32x4_t v=vld1q_s32(sum[0]+R*r+j);vst1q_s32(acc+R*r+j,vsubq_s32(two?vaddq_s32(v,vshlq_n_s32(vld1q_s32(sum[1]+R*r+j),7)):v,vdupq_n_s32(int32_t(fix[r]))));}
+}
 template<class Fn> void walk(const Tree& t,int p,Fn&& f){ // f(digit, group, lanes, width) for every block
     visit(t,p,[&]<int B,bool C,bool T>(const Run& q){for(int b=0;b<q.n;b++){uint8x16_t o[8];lanes<B,C,T>(q,b,o);f(q.digit,int(q.group[b]&4095),o,B);}});}
 // Lanes to weights. 8-bit blocks of the token table of exact files carry the offset top, so every output has it.
@@ -197,7 +223,7 @@ void cache_write(const Stream& s,uint8_t* record,int first,int count,const int8_
             pack<B>(v,p);});
     }
 }
-void tree_dot(const Tree& t,int p,int rows,const Row* x,int32_t* acc){(rows==1?dot<1>:rows==2?dot<2>:dot<3>)(t,p,x,acc);}
+void tree_dot(const Tree& t,int p,int rows,const Row* x,int32_t* acc){if(rows==1)dot<1>(t,p,x,acc);else dots(t,p,rows,x,acc);}
 int tree_unfold(const Tree& t,int p,int8_t* first,int32_t* sum,uint16_t* list,int8_t* second){
     if(t.compact)std::memset(first,0,size_t(t.k)*R); // blocks of zeros are not stored
     int32x4_t s[2][8]={};const int8x16_t one=vdupq_n_s8(1);int n=0;

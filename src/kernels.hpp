@@ -33,7 +33,8 @@ struct Tree{ // narrow: group numbers of the plain storage have 1 byte. top: off
 };
 // Rows of a product with packed weights: numbers in -255..255 as x+rest. Few entries need a rest. sum: of every group of four.
 struct Row{const int8_t *x,*rest;const int32_t* sum;};
-void tree_dot(const Tree&,int panel,int rows,const Row*,int32_t* acc); // 32 dot products per row, 1 to 3 rows
+constexpr int FEW=8;                                                   // most rows of tree_dot
+void tree_dot(const Tree&,int panel,int rows,const Row*,int32_t* acc); // 32 dot products per row
 // first: the first digits, [k/4][32][4]. sum: of all columns. Returns the number of blocks with second digits, puts their group
 // numbers into list and the digits into second, [number][32][4].
 int tree_unfold(const Tree&,int panel,int8_t* first,int32_t* sum,uint16_t* list,int8_t* second);

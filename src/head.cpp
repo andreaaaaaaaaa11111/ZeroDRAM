@@ -64,7 +64,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             for(int r=0;r<c;r++){q[size_t(r)]=split(x+size_t(at+r)*D,D,m->compact?1.f:h.scale,s+size_t(r)*D,s+size_t(c+r)*D);}
             // One digit leaves up to thousands of candidates when a few coordinates are large. Two leave one or two, and
             // the second one shares the decoding of the table with the first.
-            const int n=2*c,parts=c<2?std::max(T,std::min(4*T,w.t.panels)):T;const bool tree=c==1&&!(m->flags&ZD_SCALAR);
+            const int n=2*c;const bool tree=n<=FEW&&!(m->flags&ZD_SCALAR);const int parts=tree?std::max(T,std::min(4*T,w.t.panels)):T;
             if(tree)std::fill_n(a0.rest,D,int8_t(0));
             if(tree)for(int r=0;r<n;r++)for(int i=0;i<D;i+=16)vst1q_s32(a0.xs+r*(D/4)+i/4,vpaddlq_s16(vpaddlq_s8(vld1q_s8(s+size_t(r)*D+i))));
             else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);}
@@ -74,11 +74,11 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             for(const Part& area:w.part){
             if(m->feed)m->table.t.base=m->feed->take(area.piece);
             z->pool.run(parts,[&](int part,int id){
-                Arena& a=z->arena[size_t(id)];Track* mine=track+part*c;
+                Arena& a=z->arena[size_t(id)];Track* mine=track+part*c;Row few[FEW];if(tree)for(int r=0;r<n;r++)few[r]={s+size_t(r)*D,a0.rest,a0.xs+r*(D/4)};
                 // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift and factor remove both.
                 const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int count=area.last-area.first,first=area.first;
                 for(int p=first+count*part/parts;p<first+count*(part+1)/parts;p++){
-                    if(tree){const Row x2[]={{s,a0.rest,a0.xs},{s+D,a0.rest,a0.xs+D/4}};tree_dot(w.t,p,2,x2,a.acc);}
+                    if(tree)tree_dot(w.t,p,n,few,a.acc);
                     else{a.unfold(w.t,p);a.multiply(*m->isa,a0.packed,n,size_t(D));}
                     const Names& o=*w.side<Names>(p);alignas(16) float near[R],scale[R];
                     for(int i=0;i<R;i+=4){vst1q_f32(near+i,load(o.norm+i));if(m->compact)vst1q_f32(scale+i,vmulq_n_f32(load(o.scale+i),w.unit));}
