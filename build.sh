@@ -42,13 +42,18 @@ trap 'rm -rf "$obj"' EXIT
 mkdir -p "$out"
 rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram
 jobs=()
-compile() { # NAME FLAGS
-    "$cxx" "${flags[@]}" "${@:2}" -c "src/$1.cpp" -o "$obj/$1.o" &
+compile() { # NAME FLAGS. NAME: of the source file, and maybe of the object
+    "$cxx" "${flags[@]}" "${@:2}" -c "src/${1%:*}.cpp" -o "$obj/${1#*:}.o" &
     jobs+=($!)
 }
-for f in avx2 card engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
+for f in card engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
+if [[ $arch = x86_64 ]]; then # the same file for three kinds of CPUs, chosen when the program starts
+    compile avx:avx2 "${base[@]}"
+    compile avx:avxvnni "${base[@]}" -mavxvnni
+    compile avx:avx512 "${base[@]}" -mavx512{f,bw,cd,dq,vl,vnni}
+fi
 bad=0
 for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 [[ $bad = 0 ]] || exit 1

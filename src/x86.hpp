@@ -215,6 +215,18 @@ template <int N> ARM __m256i arm_insert_right8(__m256i a, __m256i b) {
     return _mm256_or_si256(_mm256_and_si256(a, _mm256_set1_epi8(int8_t(~(255 >> N)))), arm_right8<N>(b));
 }
 template <int N> ARM __m256i arm_join(__m256i a, __m256i b) { return _mm256_alignr_epi8(b, a, N); }
+#if defined(__AVX512BW__) // and four
+ARM __m512i vandq_u8(__m512i a, __m512i b) { return _mm512_and_si512(a, b); }
+template <int N> ARM __m512i arm_left8(__m512i a) {
+    return _mm512_and_si512(_mm512_slli_epi16(a, N), _mm512_set1_epi8(int8_t(255 << N)));
+}
+template <int N> ARM __m512i arm_right8(__m512i a) {
+    return _mm512_and_si512(_mm512_srli_epi16(a, N), _mm512_set1_epi8(int8_t(255 >> N)));
+}
+template <int N> ARM __m512i arm_insert_right8(__m512i a, __m512i b) { // the lower bits from b
+    return _mm512_ternarylogic_epi64(_mm512_set1_epi8(int8_t(255 >> N)), _mm512_srli_epi16(b, N), a, 0xca);
+}
+#endif
 
 // Wider and narrower lanes.
 ARM __m128i vmovl_u8(__m128i a) { return _mm_cvtepu8_epi16(a); }

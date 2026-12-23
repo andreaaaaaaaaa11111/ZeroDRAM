@@ -45,10 +45,13 @@ inline uint32_t crc32c(const uint8_t* p, size_t n) {
     return ~c;
 }
 #else
-template <class V> inline V same(uint8_t x) {
+template <class V> inline __attribute__((always_inline)) V same(uint8_t x) {
+#if defined(__AVX512BW__)
+    if constexpr (sizeof(V) == 64) return _mm512_set1_epi8(int8_t(x));
+#endif
     if constexpr (sizeof(V) == 32)
         return _mm256_set1_epi8(int8_t(x));
-    else
+    else if constexpr (sizeof(V) == 16)
         return vdupq_n_u8(x);
 }
 
