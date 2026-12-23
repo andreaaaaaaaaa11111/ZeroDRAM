@@ -1480,7 +1480,7 @@ void zd_model::open(const char* path, int64_t memory) {
         const float* n = compact ? nullptr : reinterpret_cast<const float*>(p);
         const float16_t* v = compact ? reinterpret_cast<const float16_t*>(p) : nullptr;
         const int64_t D = h.dim;
-        const auto half = [&](int64_t i) { return v ? v + i * D : nullptr; };
+        const auto half = [&](int64_t part) { return v ? v + part * D : nullptr; };
         Layer o{{},
                 {matrix(y.m[0], D, W, 0, lead), matrix(y.m[1], D, D, 0, lead), matrix(y.m[2], D, 2 * h.hidden, 0, lead),
                  matrix(y.m[3], h.hidden, D, 0, lead)},

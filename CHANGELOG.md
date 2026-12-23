@@ -24,6 +24,9 @@ format with a message.
 * Together, measured with the eight files in `docs/results.md`: whole answers come 18% to 47% faster than from 1.0.0 without a limit,
   and 12% to 25% faster with the smallest one, with 3% to 21% less memory at the peak.
 * `bench/` measures disk reads and the energy of the processor cores, and compares speed, memory and quality with llama.cpp.
+* `run --json` and the report of the server count the guesses of the draft model separately.
+* The library can be found by programs that link to it on macOS: its name was a relative path.
+* The tests run on Linux too, with GCC and Clang, and there also with the checks of the compiler.
 * The tests compare the sampling with a second implementation of its rules.
 
 ## 1.0.0

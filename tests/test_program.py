@@ -63,7 +63,7 @@ class Program(unittest.TestCase):
         self.model = write_model(self.dir / 'm.zdram')
 
     def answer(self, model, question, *options):
-        """What `run` says about an answer: text, state, tokens, passes, guessed, right."""
+        """What `run` says about an answer: text, state, tokens, passes, guessed, right, drafted, .."""
         r = call('run', model, '--threads', '2', '--json', '--max-tokens', '60', '--context', '300', *options, question)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -122,20 +122,21 @@ class Program(unittest.TestCase):
                 self.assertEqual((r['text'], r['tokens']), (m.decode(ids), len(ids)))
 
     def test_draft(self):
-        """Any draft gives the same answer. If it knows as much as the large model, nearly every guess is right."""
+        """Any draft gives the same answer. If it knows as much as the large model, its guesses are right, up to those
+        after the end of the answer."""
         other = write_model(self.dir / 'other', seed=4, dim=128, hidden=192, layers=2)
         large = write_model(self.dir / 'large', idle=15)
-        guessed = right = 0
+        drafted = right = 0
         for q, options in self.questions:
             want = self.answer(self.model, q, *options)
             for limit in ((), ('--memory', '1')):
                 self.same(self.answer(self.model, q, *options, '--draft', other, *limit), want)
                 r = self.answer(large, q, *options, '--draft', self.model, *limit)
                 self.same(r, want)
-                guessed += r['guessed']
-                right += r['right']
-        self.assertGreater(guessed, 100)
-        self.assertGreater(right, guessed * .75)
+                drafted += r['drafted']
+                right += r['drafted_right']
+        self.assertGreater(drafted, 30)
+        self.assertGreater(right, drafted * .9)
         r = call('run', self.model, '--draft', write_model(self.dir / 'wrong', seed=4, tokens=4), 'hello')
         self.assertEqual(r.returncode, 1)
         self.assertIn(b'other tokens', r.stderr)

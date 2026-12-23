@@ -606,7 +606,7 @@ void Scheduler::pass() {
     }
     // The next tokens. If the table of all tokens comes from the disk, one look at it serves all rows. In memory every row
     // takes time, so a look is for the rows that are needed, and for those that probably will be.
-    int64_t guessed = 0, right = 0, written = 0;
+    int64_t guessed[2] = {}, right[2] = {}, written = 0; // [1]: guesses of the draft model
     double looked = 0;
     std::vector<int> ask;
     while (!open.empty()) {
@@ -682,8 +682,9 @@ void Scheduler::pass() {
                 continue;
             }
             const int used = int(p->way.size()) - 1;
-            guessed += tried;
-            right += used;
+            const bool drafted = tried && p->plan->guess[0].kind == 1; // then all of them are
+            guessed[drafted] += tried;
+            right[drafted] += used;
             if (p->tree ? zd_keep(s.session, p->way.data(), used + 1)
                         : tried > used && zd_truncate(s.session, int(s.fed))) {
                 if (s.answer)
@@ -700,8 +701,10 @@ void Scheduler::pass() {
     std::lock_guard<std::mutex> g(lock);
     sum.passes++;
     sum.written += written;
-    sum.guessed += guessed;
-    sum.right += right;
+    sum.guessed += guessed[0] + guessed[1];
+    sum.right += right[0] + right[1];
+    sum.drafted += guessed[1];
+    sum.drafted_right += right[1];
 }
 
 void Scheduler::add(Seat& s, int64_t t) {

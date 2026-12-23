@@ -468,7 +468,8 @@ std::string report(zd_model* m, Scheduler& s) {
            n("scratch_reserved", v[1] + d[1]) + "},\"sessions\":{" + n("open", t.sessions) + "," +
            n("active", t.active) + "," + n("waiting", t.waiting) + "},\"work\":{" + n("answers", t.answers) + "," +
            n("tokens", t.written) + "," + n("passes", t.passes) + "," + n("guessed", t.guessed) + "," +
-           n("right", t.right) + "," + n("reused", t.reused) + "}}";
+           n("right", t.right) + "," + n("drafted", t.drafted) + "," + n("drafted_right", t.drafted_right) + "," +
+           n("reused", t.reused) + "}}";
 }
 
 void serve(zd_model* m, Scheduler& scheduler, const Site& site, const std::atomic<bool>& stop) {

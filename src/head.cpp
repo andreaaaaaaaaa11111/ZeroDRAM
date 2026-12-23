@@ -127,8 +127,8 @@ struct Track {
         float u[R], l[R], mid[R];
         F best = vdupq_n_f32(-std::numeric_limits<float>::infinity());
         const F e = vdupq_n_f32(q.e), b = vdupq_n_f32(q.base);
-        auto whole = [&](const int32_t* p, int g, int k) {
-            int32x4_t t = vaddq_s32(vld1q_s32(p + 4 * g), vdupq_n_s32(shift[k]));
+        auto whole = [&](const int32_t* p, int g, int row) {
+            int32x4_t t = vaddq_s32(vld1q_s32(p + 4 * g), vdupq_n_s32(shift[row]));
             return vcvtq_f32_s32(factor ? vmlaq_n_s32(t, vld1q_s32(sum + 4 * g), factor) : t);
         };
         for (int g = 0; g < 8; g++) {
