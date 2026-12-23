@@ -6,6 +6,7 @@
 #include "model.hpp"
 #include "uses.hpp"
 #include <deque>
+#include <functional>
 
 namespace zd {
 // CRC-32C.

@@ -4,6 +4,7 @@
 #include "session.hpp"
 #include "sha.hpp"
 #include <sys/stat.h>
+#include <utility>
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
