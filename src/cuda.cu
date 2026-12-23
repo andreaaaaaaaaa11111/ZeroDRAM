@@ -4,8 +4,9 @@
 //
 // The memory consists of the dense weights, the working space of a pass, and a pool of chunks of equal size. A chunk
 // holds a part of an expert, or the cache of a conversation for one layer and 256 positions. Experts come when they are
-// needed, and those that were not used for a while make room.
+// needed, and those that are used least make room.
 #include "gpu.hpp"
+#include "uses.hpp"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -839,7 +840,6 @@ private:
     struct Expert {
         int chunks = 0;
         word chunk[PARTS];
-        byte credit = 0;
         bool wanted = false;
     };
 
@@ -953,7 +953,7 @@ private:
     // Experts.
     std::vector<Expert> expert_;
     std::vector<int> here; // those on the GPU
-    size_t hand = 0;       // the next one that may have to go
+    Uses use;
     int words = 0;         // of a record
     size_t largest = 0;
     Stage stage[STAGES];
@@ -1099,6 +1099,7 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
         records = Memory(n);
         used += n;
         expert_.resize(size_t(E * m.layers));
+        use = Uses(expert_.size());
         largest = (largest + size_t(words) * 4 + 4095) / 4096 * 4096;
         stages = Pinned(largest * STAGES);
     }
@@ -1175,25 +1176,20 @@ size_t Device::plan(int n, byte* p) {
     return at;
 }
 
-// A free chunk. Experts that were not used lately make room. What the GPU still has to do with them comes before the copy
-// that overwrites them.
+// A free chunk. The expert that is used least makes room. What the GPU still has to do with it comes before the copy that
+// overwrites it.
 word Device::chunk() {
-    for (size_t tries = 0; free_.empty(); tries++) {
-        if (here.empty() || tries > 4 * here.size() + 4) throw std::runtime_error("the memory of the GPU is full");
-        if (hand >= here.size()) hand = 0;
-        Expert& e = expert_[size_t(here[hand])];
-        if (e.wanted) {
-            hand++;
-        } else if (e.credit) {
-            e.credit--;
-            hand++;
-        } else {
-            free_.insert(free_.end(), e.chunk, e.chunk + e.chunks);
-            e.chunks = 0;
-            here[hand] = here.back();
-            here.pop_back();
-            complete = false;
-        }
+    if (free_.empty()) {
+        int* worst = nullptr;
+        for (int& e : here)
+            if (!expert_[size_t(e)].wanted && (!worst || use[e] < use[*worst])) worst = &e;
+        if (!worst) throw std::runtime_error("the memory of the GPU is full");
+        Expert& e = expert_[size_t(*worst)];
+        free_.insert(free_.end(), e.chunk, e.chunk + e.chunks);
+        e.chunks = 0;
+        *worst = here.back();
+        here.pop_back();
+        complete = false;
     }
     const word c = free_.back();
     free_.pop_back();
@@ -1361,7 +1357,7 @@ void Device::crowd(int l, int n) {
                 }
             }
             y.wanted = true;
-            y.credit = byte(std::min(y.credit + 1, 3));
+            use.add(id, float(count[size_t(e)]));
             wanted.push_back(id);
             for (int i = 0; i < count[size_t(e)]; i += N) {
                 const int s = first[size_t(e)] + i;
@@ -1412,6 +1408,7 @@ void Device::recall(int l, int n, const Cache& c) {
 const char* Device::pass(const GpuRow* row, int n, const float* from, const int32_t* cancel) {
     return guard([&] {
         wait(); // for what an interrupted pass has left
+        use.fade(n);
         line.clear();
         path.clear();
         for (int r = 0; r < n; r++) room(row[r].place + 1, row[r].cache);
