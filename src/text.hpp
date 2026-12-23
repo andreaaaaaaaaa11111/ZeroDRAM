@@ -22,6 +22,7 @@ class Text{
 public:
     void open(const uint8_t* section,int64_t bytes,int64_t vocab); // throws if the section is damaged
     bool ready()const{return file!=nullptr;}
+    bool same(const Text&)const; // both have the same tokens
     // special: strings of special tokens in the text become these tokens. Leave it off for text that is not trusted.
     void encode(std::string_view text,bool special,std::vector<int64_t>& out)const;
     void decode(int64_t token,std::string& out)const; // special tokens are left out

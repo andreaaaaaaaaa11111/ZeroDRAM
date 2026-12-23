@@ -72,6 +72,7 @@ struct zd_model{
     ~zd_model();
 };
 zd_model* open_model(const char* path,int threads,int flags,int64_t memory,int talks); // zd_open is this for one conversation at a time
+int64_t least_memory(const char* path,int threads,int flags,int talks);                // the smallest possible limit, without reading the weights
 namespace zd {
 class Lease{ // scratch memory for one pass over the weights
     zd_model* m;std::unique_lock<std::mutex> turn;std::unique_ptr<Scratch> s;

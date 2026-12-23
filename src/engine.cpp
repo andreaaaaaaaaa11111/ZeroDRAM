@@ -277,7 +277,7 @@ void zd_model::open(const char* path,int64_t memory){
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads and rows of a prompt.
     const int64_t W=(h.heads+2*h.kv)*HD,K=std::max(h.dim,h.hidden),longest=std::min<int64_t>((h.positions+R-1)/R*R,2048),row=4*(h.dim+std::max(W,h.hidden))+K;
     batch=SEGMENT/4;least=threads*(R*(2*K+std::max<int64_t>(4*h.dim,1024))+longest*272+20*PAGE)+batch*row;
-    const bool whole=memory<=0||memory>=2*(h.bytes+least);if(whole)batch=SEGMENT;const Piece rest{h.small,h.bytes};
+    const bool whole=!memory||memory>=2*(h.bytes+least);if(whole)batch=SEGMENT;const Piece rest{h.small,h.bytes};
     if(whole){void* p=mmap(nullptr,size_t(h.bytes),PROT_READ,MAP_SHARED,f.n,0);need(p!=MAP_FAILED,"cannot map the weight file");file.p=static_cast<uint8_t*>(p);file.n=size_t(h.bytes);base=file.p;}
     else{
 #if defined(__APPLE__)
@@ -327,7 +327,7 @@ void zd_model::open(const char* path,int64_t memory){
     std::vector<bool> keep(piece.size());size_t kept=0;int slots=3;
     if(!whole){
         double sum=0,seen=0;for(auto& p:piece)sum+=double(room(p));
-        least+=int64_t(file.n+most*size_t(slots))+(flags&ZD_DISK?talks*2*int64_t(size_t(longest/R)*widest+segment):0);
+        least+=int64_t(file.n+most*size_t(slots))+(flags&ZD_DISK?talks*2*int64_t(size_t(longest/R)*widest+segment):0);if(memory<0)return;
         const int64_t more=batch*row+int64_t(most);if(memory-least>2*more){memory-=more;batch*=2;slots=4;} // more rows per pass and more reading ahead, if at least as much is left for weights
         const double share=std::max(0.,double(memory-least)/sum);
         for(size_t i=0;i<piece.size();i++){const size_t n=room(piece[i]);seen+=double(n);if(double(kept+n)<=share*seen){keep[i]=true;kept+=n;}} // evenly spread, so reading overlaps with computing
@@ -351,6 +351,8 @@ zd_model* open_model(const char* path,int threads,int flags,int64_t memory,int t
         out=m.release();});
     return out;
 }
+int64_t least_memory(const char* path,int threads,int flags,int talks){
+    int64_t out=-1;guard([&]{zd_model m;m.threads=threads;m.flags=flags;m.talks=talks;m.isa=neon_isa();m.open(path,-1);out=m.least;});return out;}
 extern "C" {
 zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){return open_model(path,threads,flags,memory,1);}
 void zd_close(zd_model* m){if(m&&m->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete m;}

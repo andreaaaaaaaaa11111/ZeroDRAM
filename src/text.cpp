@@ -35,6 +35,9 @@ void Text::open(const uint8_t* p,int64_t bytes,int64_t vocab){
         size_t h=slot(a,b);while(entry(h))h=(h+1)&(size-1);
         const uint32_t v=uint32_t(t-first)+1;table[h]=uint16_t(v);if(!high.empty())high[h]=uint8_t(v>>16);}
 }
+bool Text::same(const Text& o)const{
+    return file&&o.file&&file->specials==o.file->specials&&file->singles==o.file->singles&&file->merges==o.file->merges&&file->start==o.file->start&&file->end==o.file->end&&wide==o.wide&&names==o.names&&
+        !std::memcmp(singles,o.singles,size_t(file->singles))&&!std::memcmp(pairs,o.pairs,size_t(file->merges)*(wide?8:4));}
 uint32_t Text::join(uint32_t a,uint32_t b)const{
     for(size_t h=slot(a,b);const uint32_t v=entry(h);h=(h+1)&(table.size()-1)){const uint32_t t=uint32_t(first)+v-1;if(part(t,0)==a&&part(t,1)==b)return t;}
     return 0;}

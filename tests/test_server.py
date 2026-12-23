@@ -20,7 +20,7 @@ class Server(unittest.TestCase):
     @classmethod
     def start(cls,*args,env=None):
         with socket.socket() as s:s.bind(('127.0.0.1',0));cls.port=s.getsockname()[1]
-        p=subprocess.Popen([PROGRAM,'serve',cls.model,'--port',str(cls.port),'--threads','2',*cls.options,*args],stderr=subprocess.PIPE,env=dict(os.environ,**env or {}))
+        p=subprocess.Popen([PROGRAM,'serve',cls.model,'--port',str(cls.port),'--threads','2',*(cls.model if o=='itself' else o for o in cls.options),*args],stderr=subprocess.PIPE,env=dict(os.environ,**env or {}))
         for _ in range(400):
             try:socket.create_connection(('127.0.0.1',cls.port),1).close();return p
             except OSError:
@@ -69,7 +69,7 @@ class Server(unittest.TestCase):
         r=self.call(self.ask(TEXT[0],temperature=0,max_tokens=5));self.assertLessEqual(json.loads(r[1])['usage']['completion_tokens'],5)
         s,d=self.call(dict(prompt='Once upon a time',max_tokens=8,temperature=0),'/v1/completions');self.assertEqual((s,json.loads(d)['object']),(200,'text_completion'))
     def test_other_pages(self):
-        self.assertTrue(json.loads(self.call(None,'/v1/models','GET')[1])['data'][0]['id']);h=json.loads(self.call(None,'/health','GET')[1]);self.assertEqual(h['memory']['weights_held']>0,bool(self.options));self.assertIn(b'<!doctype html>',self.call(None,'/','GET')[1])
+        self.assertTrue(json.loads(self.call(None,'/v1/models','GET')[1])['data'][0]['id']);h=json.loads(self.call(None,'/health','GET')[1]);self.assertEqual(h['memory']['weights_held']>0,'--memory' in self.options);self.assertIn(b'<!doctype html>',self.call(None,'/','GET')[1])
     def test_wrong_requests(self):
         a=self.ask;evil={'Origin':'http://evil.example'}
         for name,want,args in [('not JSON',400,dict(raw='{')),('deep JSON',400,dict(raw='['*100000)),('no messages',400,dict(body={})),('wrong role',400,dict(body=dict(messages=[dict(role='x',content='a')]))),('image',400,dict(body=dict(messages=[dict(role='user',content=[dict(type='image_url')])]))),
@@ -88,6 +88,25 @@ class Server(unittest.TestCase):
             time.sleep(.05)
         else:self.fail('still writing')
         self.assertEqual(self.text(self.call(self.ask(TEXT[7],temperature=0))),self.single[7])
+class Draft(unittest.TestCase):
+    """A draft model changes the number of passes, never an answer: with the model itself (nearly every guess is right), another
+    model (hardly any is), and under a memory limit."""
+    def test_same_answers(self):
+        with tempfile.TemporaryDirectory() as d:
+            tokens=synthetic.tokenizer(np.random.default_rng(3))[0];m,other,wrong=(f'{d}/{k}.zdram' for k in ('m','other','wrong'))
+            synthetic.compact(m,seed=3,kv=1,calm=True,text=tokens);synthetic.compact(other,seed=4,dim=128,hidden=192,layers=2,kv=1,calm=True,text=tokens);synthetic.compact(wrong,seed=4,kv=1,text=synthetic.tokenizer(np.random.default_rng(4))[0])
+            def run(*a):
+                r=subprocess.run([PROGRAM,'run',m,'--threads','2','--json','--max-tokens','60','--context','300',*a],capture_output=True,text=True,timeout=100);self.assertEqual(r.returncode,0,r.stderr);return json.loads(r.stdout)
+            for i,q in enumerate(TEXT):
+                kind=('--temperature','0') if i%2 else ('--temperature','.8','--seed',str(i));base=run(*kind,q)
+                for more in ((),('--memory','1')):
+                    for draft in (m,other):
+                        r=run(*kind,'--draft',draft,*more,q);self.assertEqual((r['text'],r['state'],r['tokens']),(base['text'],base['state'],base['tokens']))
+                        if draft==m and r['tokens']>30:self.assertGreater(r['guessed'],9);self.assertGreater(r['right'],r['guessed']*.6)
+            r=subprocess.run([PROGRAM,'run',m,'--draft',wrong,'hello'],capture_output=True,text=True,timeout=100);self.assertEqual(r.returncode,1);self.assertIn('other tokens',r.stderr)
+class Drafted(Server):
+    """All tests of the server with a draft model."""
+    options=('--draft','itself')
 class Limited(Server):
     """The same with weights and conversations on the disk."""
     options=('--memory','1')

@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 #include <chrono>
+#include <cstdio>
 namespace zd {
 namespace {
 constexpr int ROWS=256,AHEAD=16,LONG=1024; // tokens of a pass, longest guess, prompt tokens of a pass with a single conversation
@@ -10,6 +11,7 @@ int64_t choose(const uint32_t* id,const float* score,const Options& o,uint64_t p
     while(n<o.top_k&&(!n||part<o.top_p*sum))part+=w[n++]; // the fewest tokens with this share of the weight
     double u=uniform(o.seed,position)*part;for(int i=0;i<n-1;i++)if((u-=w[i])<0)return id[i];
     return id[n-1];}
+int size(int rows){return rows<2?0:std::min(7,32-__builtin_clz(unsigned(rows-1)));} // 1, 2, 3 to 4, 5 to 8, .. rows
 }
 double now(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 Answer::State Answer::read(std::string& out,int ms){
@@ -19,14 +21,11 @@ void Scheduler::Seat::push(int64_t t){
     tokens.push_back(t);const size_t n=tokens.size();if(n>3)after[uint64_t(tokens[n-4])<<40|uint64_t(tokens[n-3])<<20|uint64_t(tokens[n-2])]=uint32_t(n-1);} // what came before the newest token
 size_t Scheduler::Seat::guess(int most)const{
     const size_t n=tokens.size();if(n<3||most<1)return 0;const auto i=after.find(uint64_t(tokens[n-3])<<40|uint64_t(tokens[n-2])<<20|uint64_t(tokens[n-1]));return i==after.end()||i->second>=n?0:i->second;}
-Scheduler::Scheduler(zd_model* model,Limits l):m(model),limits(l){
+Scheduler::Scheduler(zd_model* model,Limits l,zd_model* small):m(model),limits(l),draft(small){
     int64_t v[10];zd_info(m,v);unit=v[9];limits.context=l.context>0?int(std::min<int64_t>(l.context,v[6])):int(v[6]);need(limits.sessions>0&&limits.sessions<=ROWS/2&&limits.context>=16&&limits.queue>0,"invalid limits");
-    measure();thread=std::thread([this]{work();});}
+    if(draft){zd_info(draft,v);unit+=v[9];need(draft->h.vocab==m->h.vocab&&m->text.same(draft->text),"the draft model has other tokens");limits.context=int(std::min<int64_t>(limits.context,v[6]));}
+    thread=std::thread([this]{work();});}
 Scheduler::~Scheduler(){{std::lock_guard<std::mutex> g(lock);stop=true;}wake.notify_all();thread.join();}
-void Scheduler::measure(){ // how much longer a pass takes with a guess
-    zd_session* s=zd_session_open(m,64);need(s,zd_error());std::vector<float> h(size_t(m->h.dim));
-    for(int round=0;round<3;round++)for(int n=3;n;n--){zd_lane v[3];for(int i=0;i<n;i++)v[i]={s,m->text.ready()?m->text.end():0,i==n-1?h.data():nullptr};const double t=now();if(zd_run(v,n))break;const double d=now()-t;cost[n-1]=round?std::min(cost[n-1],d):d;}
-    zd_session_close(s);}
 std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt,Options o,std::string owner){
     if(prompt.empty())throw std::invalid_argument("empty prompt");if(prompt.size()>=size_t(limits.context))throw std::invalid_argument("the prompt has "+std::to_string(prompt.size())+" tokens, the context holds "+std::to_string(limits.context));
     for(int64_t t:prompt)if(t<0||t>=m->h.vocab)throw std::invalid_argument("invalid token");
@@ -58,37 +57,74 @@ void Scheduler::admit(){
         if(best&&!best->answer&&(best->fed-same<=64||(!room&&old==best)))s=best;
         else{
             zd_session* copy=best&&same>=R?zd_fork(best->session):nullptr;if(!copy)same=0;
-            if(room){seat.push_back(std::make_unique<Seat>());s=seat.back().get();}else{s=old;zd_session_close(s->session);s->session=nullptr;}
-            s->session=copy?copy:zd_session_open(m,limits.context);}
-        const bool ok=s->session&&!zd_truncate(s->session,int(same));s->owner=a->owner;s->fed=same;s->tokens.clear();s->after.clear();s->trust=.6;for(int64_t t:a->tokens)s->push(t);
+            zd_session* aid=copy&&best->aided?zd_fork(best->aid):nullptr;const size_t aided=aid?best->aided:0;
+            if(room){seat.push_back(std::make_unique<Seat>());s=seat.back().get();}else{s=old;zd_session_close(s->session);zd_session_close(s->aid);}
+            s->aid=aid;s->aided=aided;s->session=copy?copy:zd_session_open(m,limits.context);}
+        const bool ok=s->session&&!zd_truncate(s->session,int(same));s->owner=a->owner;s->fed=same;s->keep(same);s->tokens.clear();s->after.clear();s->trust[0]=s->trust[1]=.7;for(int64_t t:a->tokens)s->push(t);
         a->tokens.clear();a->numbers.reused=int(same);s->answer=a;if(!ok)finish(*s,Answer::FAILED,zd_error());
         // Idle conversations are forgotten, the oldest first, when all together are too large.
         for(;;){int64_t n=0;size_t oldest=seat.size();for(size_t i=0;i<seat.size();i++){n+=bytes(seat[i]->tokens.size());if(!seat[i]->answer&&(oldest==seat.size()||seat[i]->used<seat[oldest]->used))oldest=i;}
             if(n<=limits.cache||oldest==seat.size())break;seat.erase(seat.begin()+int64_t(oldest));}
     }
 }
-int Scheduler::reach(const Seat& s,int writers)const{ // tokens to guess: the best expected number of tokens per unit of time
-    if(!s.answer->o.guess)return 0;const double p=std::min(s.trust,.98);if(writers>2)return p<.3?1:p<.8?4:AHEAD; // the pass is large anyway
-    const double one=1/cost[0],two=(1+p)/cost[1],many=1/(1-p)/cost[2];return many>one&&many>two?(p<.8?6:AHEAD):two>one?1:0;}
+double Scheduler::cost(int rows)const{ // a size without a measurement counts like the next smaller one, so it will be tried
+    const int n=size(rows);double t=0;for(int i=0;i<=n;i++)t=std::max(t,pace[i]);for(int i=n+1;i<8&&t<=0;i++)t=pace[i];return t>0?t:1;}
+void Scheduler::learn(int rows,double t){for(double& c:pace)c*=.997;double& c=pace[size(rows)];c=c>0?c+.2*(t-c):t;} // old measurements fade, so other sizes get another try
+void Scheduler::weigh(std::vector<Plan>& plan,int others)const{ // the numbers of guesses with the most expected tokens per second
+    constexpr int LENGTH[]={0,1,2,3,4,6,8,12,AHEAD};int best[2]={};double most=0;
+    for(int copy:LENGTH)for(int write:LENGTH){
+        double tokens=0;int rows=others;bool wrote=false;
+        for(auto& p:plan){const int n=std::min(p.kind?write:copy,p.most);const double t=std::min(p.s->trust[p.kind],.98);tokens+=(1-std::pow(t,n+1))/(1-t);rows+=1+n;wrote|=p.kind&&n;}
+        const double rate=tokens/(cost(rows)+(wrote?write*step:0));if(rate>most*1.001){most=rate;best[0]=copy;best[1]=write;}}
+    for(auto& p:plan)p.count=std::min(best[p.kind],p.most);}
+void Scheduler::write_ahead(std::vector<Plan>& plan){ // the guesses of the draft model
+    std::vector<Plan*> on;for(auto& p:plan)if(p.kind&&p.count)on.push_back(&p);
+    if(on.empty())return;
+    const size_t D=size_t(draft->h.dim);std::vector<float> h(on.size()*D),score;std::vector<uint32_t> id;std::vector<zd_lane> lane;
+    std::erase_if(on,[&](Plan* p){ // it reads all but the last token first, and a long prompt in several passes
+        Seat& s=*p->s;if(!s.aid)need(s.aid=zd_session_open(draft,limits.context),zd_error());
+        const size_t behind=s.tokens.size()-s.aided;if(behind<=2)return false;
+        const int n=int(std::min<size_t>(behind-1,LONG));if(zd_append(s.aid,s.tokens.data()+s.aided,n,ZD_ROW,h.data(),&s.answer->quit)){need(__atomic_load_n(&s.answer->quit,__ATOMIC_RELAXED),zd_error());return true;}
+        s.aided+=size_t(n);return s.aided+1<s.tokens.size();});
+    const double start=now();int steps=0;
+    for(;!on.empty();steps++){
+        lane.clear();int k=1;
+        for(size_t i=0;i<on.size();i++){
+            const Plan& p=*on[i];const Seat& s=*p.s;if(s.answer->o.temperature>0)k=std::max(k,s.answer->o.top_k);
+            if(steps)lane.push_back({s.aid,p.guess.back(),&h[i*D]});else for(size_t j=s.aided;j<s.tokens.size();j++)lane.push_back({s.aid,s.tokens[j],j+1<s.tokens.size()?nullptr:&h[i*D]});}
+        need(!zd_run(lane.data(),int(lane.size())),zd_error());for(auto& l:lane)for(Plan* p:on)if(p->s->aid==l.session)p->s->aided++;
+        id.resize(on.size()*size_t(k));score.resize(id.size());need(!zd_select(draft,h.data(),int(on.size()),k,0,id.data(),score.data()),zd_error());
+        size_t left=0;for(size_t i=0;i<on.size();i++){
+            Plan& p=*on[i];const int64_t t=choose(&id[i*size_t(k)],&score[i*size_t(k)],p.s->answer->o,p.s->tokens.size()+p.guess.size());
+            if(m->text.special(t))continue;p.guess.push_back(t);if(int(p.guess.size())<p.count)on[left++]=on[i];} // the end needs no guess: the last row shows it
+        on.resize(left);}
+    if(steps){const double t=(now()-start)/steps;step=step>0?step+.2*(t-step):t;}}
 void Scheduler::pass(){
-    struct Share{Seat* s;int first,count,given;}; // lanes of a seat: tokens of the conversation, then guesses
+    struct Share{Seat* s;int first,count,given,kind;}; // lanes of a seat: tokens of the conversation, then guesses
     std::vector<Seat*> writers,readers;for(auto& s:seat)if(s->answer){if(__atomic_load_n(&s->answer->quit,__ATOMIC_RELAXED)){finish(*s,Answer::CANCELLED);continue;}(s->tokens.size()-s->fed==1?writers:readers).push_back(s.get());}
     if(writers.empty()&&readers.empty())return;
     const size_t D=size_t(m->h.dim);std::vector<int64_t> feed;std::vector<Share> piece;std::vector<float> state;feed.reserve(ROWS);
     if(writers.empty()&&readers.size()==1&&readers[0]->tokens.size()-readers[0]->fed>ROWS/4){ // one long prompt
         Seat& s=*readers[0];const int n=int(std::min<size_t>(s.tokens.size()-s.fed,LONG));state.resize(D);s.answer->numbers.passes++;
         if(zd_append(s.session,s.tokens.data()+s.fed,n,ZD_ROW,state.data(),&s.answer->quit)){const bool quit=__atomic_load_n(&s.answer->quit,__ATOMIC_RELAXED);finish(s,quit?Answer::CANCELLED:Answer::FAILED,zd_error());return;}
-        s.fed+=size_t(n);feed.push_back(0);piece.push_back({&s,0,1,1});
+        s.fed+=size_t(n);feed.push_back(0);piece.push_back({&s,0,1,1,0});
     }else{
-        int left=ROWS;
+        std::vector<Plan> plan;size_t others=0;for(Seat* s:readers)others+=s->tokens.size()-s->fed;
         for(Seat* s:writers){
-            const int most=std::min({reach(*s,int(writers.size()+readers.size())),left/int(writers.size())-1,limits.context-int(s->tokens.size()),s->answer->o.limit-s->answer->numbers.written-1});const size_t at=s->guess(most);
-            const int g=at?std::min<int>(most,int(s->tokens.size()-at)):0;piece.push_back({s,int(feed.size()),1+g,1});feed.push_back(s->tokens.back());for(int i=0;i<g;i++)feed.push_back(s->tokens[at+size_t(i)]);left-=1+g;}
-        for(Seat* s:readers){const int n=int(std::min<size_t>(size_t(left),s->tokens.size()-s->fed));if(!n)break;piece.push_back({s,int(feed.size()),n,n});feed.insert(feed.end(),s->tokens.begin()+int64_t(s->fed),s->tokens.begin()+int64_t(s->fed)+n);left-=n;}
+            const int most=s->answer->o.guess?std::max(0,std::min({AHEAD,ROWS/int(writers.size())-1,limits.context-int(s->tokens.size()),s->answer->o.limit-s->answer->numbers.written-1})):0;const size_t at=s->guess(most);
+            const bool copy=at&&(!draft||s->trust[0]>=s->trust[1]-.1);plan.push_back({s,!copy,copy?std::min<int>(most,int(s->tokens.size()-at)):draft?most:0,0,at,{}});}
+        weigh(plan,int(std::min<size_t>(others,ROWS)));
+        if(draft)try{write_ahead(plan);}catch(const std::exception& e){ // go on without it
+            std::fprintf(stderr,"zerodram: the draft model failed: %s\n",e.what());draft=nullptr;for(auto& p:plan)if(p.kind)p.guess.clear();for(auto& s:seat){zd_session_close(s->aid);s->aid=nullptr;s->aided=0;}}
+        for(auto& p:plan){
+            if(!p.kind)p.guess.assign(p.s->tokens.begin()+int64_t(p.from),p.s->tokens.begin()+int64_t(p.from)+p.count);
+            piece.push_back({p.s,int(feed.size()),1+int(p.guess.size()),1,p.kind});feed.push_back(p.s->tokens.back());feed.insert(feed.end(),p.guess.begin(),p.guess.end());}
+        int left=ROWS-int(feed.size());
+        for(Seat* s:readers){const int n=int(std::min<size_t>(size_t(left),s->tokens.size()-s->fed));if(!n)break;piece.push_back({s,int(feed.size()),n,n,0});feed.insert(feed.end(),s->tokens.begin()+int64_t(s->fed),s->tokens.begin()+int64_t(s->fed)+n);left-=n;}
         std::vector<zd_lane> lane(feed.size());state.resize(feed.size()*D);
         for(auto& p:piece){const bool ends=p.s->fed+size_t(p.given)==p.s->tokens.size();p.s->answer->numbers.passes++;for(int i=0;i<p.count;i++){const size_t j=size_t(p.first+i);lane[j]={p.s->session,feed[j],ends&&i>=p.given-1?&state[j*D]:nullptr};}}
-        if(zd_run(lane.data(),int(lane.size()))){const std::string e=zd_error();for(auto& p:piece)finish(*p.s,Answer::FAILED,e.c_str());return;}
-        for(auto& p:piece)p.s->fed+=size_t(p.given);
+        const double start=now();if(zd_run(lane.data(),int(lane.size()))){const std::string e=zd_error();for(auto& p:piece)finish(*p.s,Answer::FAILED,e.c_str());return;}
+        learn(int(lane.size()),now()-start);for(auto& p:piece)p.s->fed+=size_t(p.given);
     }
     // Rows whose next token is wanted: greedy answers need the exact best token, the others the quick scores of the best ones.
     int64_t guessed=0,right=0,written=0;
@@ -104,9 +140,10 @@ void Scheduler::pass(){
                 const int64_t t=choose(&id[i*size_t(k)],&score[i*size_t(k)],s.answer->o,s.tokens.size());const int next=p.given+used;const bool same=next<p.count&&feed[size_t(p.first+next)]==t;
                 add(s,t);written++;if(!same||!s.answer)break;
                 used++;s.fed++;}
-            const int tried=p.count-p.given;for(int j=0;j<std::min(used+1,tried);j++)s.trust=.85*s.trust+(j<used?.15:0);
+            const int tried=p.count-p.given;for(int j=0;j<std::min(used+1,tried);j++)s.trust[p.kind]=.85*s.trust[p.kind]+(j<used?.15:0);
+            for(int j=0;j<2;j++)if((!tried||j!=p.kind)&&s.trust[j]<.6)s.trust[j]+=.02*(.6-s.trust[j]); // another try after a while
             guessed+=tried;right+=used;if(tried>used&&zd_truncate(s.session,length+used)&&s.answer)finish(s,Answer::FAILED,zd_error());
-            i=first+size_t(p.count-p.given+1);}
+            s.keep(size_t(length+used));i=first+size_t(p.count-p.given+1);}
     }
     std::lock_guard<std::mutex> g(lock);sum.passes++;sum.written+=written;sum.guessed+=guessed;sum.right+=right;
 }
@@ -126,8 +163,8 @@ void Scheduler::publish(Answer& a,bool all){
     {std::lock_guard<std::mutex> g(a.lock);if(end>a.sent){a.ready.append(a.text,a.sent,end-a.sent);a.sent=end;}}
     a.more.notify_all();}
 void Scheduler::finish(Seat& s,Answer::State state,const char* error){
-    std::shared_ptr<Answer> a=std::move(s.answer);s.answer=nullptr;s.tokens.resize(std::min(s.fed,s.tokens.size()));s.used=++clock;a->numbers.total=now()-a->start;publish(*a,true);
-    if(state==Answer::FAILED){zd_session_close(s.session);s.session=zd_session_open(m,limits.context);s.tokens.clear();s.fed=0;}
+    std::shared_ptr<Answer> a=std::move(s.answer);s.answer=nullptr;s.tokens.resize(std::min(s.fed,s.tokens.size()));s.keep(s.tokens.size());s.used=++clock;a->numbers.total=now()-a->start;publish(*a,true);
+    if(state==Answer::FAILED){zd_session_close(s.session);s.session=zd_session_open(m,limits.context);s.tokens.clear();s.fed=0;s.keep(0);}
     {std::lock_guard<std::mutex> g(lock);sum.answers++;sum.reused+=a->numbers.reused;}
     {std::lock_guard<std::mutex> g(a->lock);a->error=error;a->state=state;}
     a->more.notify_all();}
