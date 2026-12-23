@@ -182,7 +182,7 @@ struct Scratch {
 
 struct zd_model {
     zd::Map file;                  // the whole file, or with a memory limit its last part
-    zd::Map held;                  // with a memory limit: pieces that stay in memory
+    zd::Map held, hints;           // with a memory limit: pieces and the table of guesses, if they stay in memory
     const uint8_t* base = nullptr; // where offset 0 of the file would be
     zd::Header h{};
     std::vector<zd::Layer> l;
@@ -190,6 +190,7 @@ struct zd_model {
     zd::Index where;
     std::unique_ptr<zd::Codes> codes;
     zd::GuessFile guesses{};
+    const uint8_t* hint = nullptr; // the table of likely next tokens, if it is in memory
     bool compact = false;
     size_t vectors = 0; // bytes of the vectors of a layer
     // With a memory limit: the vectors of the current layer, how many positions have their sines in memory, and how
@@ -229,8 +230,8 @@ struct zd_model {
     float score(const int16_t* row, const float* x, float scale) const;
     // The weights of the token at a place of the table. Returns its scale.
     float column(int spot, int16_t* row) const;
-    // A guess for the token after `count` tokens that end here, or -1.
-    int likely(const int64_t* end, int count, zd::Likely* out, int room) const;
+    // Guesses for the token after `count` tokens that end here. Chances up to `lowest` need not be right.
+    int likely(const int64_t* end, int count, zd::Likely* out, int room, float lowest = 0) const;
     // Makes the vectors of a layer available.
     void enter(int layer);
     // Makes the sines and cosines of these positions available.

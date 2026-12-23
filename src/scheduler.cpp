@@ -9,6 +9,8 @@ constexpr int ROWS = 256;  // most tokens of a pass
 constexpr int AHEAD = 16;  // most tokens of the draft model for one answer
 constexpr int TREE = 23;   // most other guesses for one answer
 constexpr int DEEP = 24;   // and most of them behind each other
+constexpr double LEAST = .004; // chance of a guess that is worth a thought
+constexpr double SURE = .97;   // highest chance that the table gives
 constexpr int LONG = 1024; // tokens of a prompt that is alone in a pass
 
 double uniform(uint64_t seed, uint64_t n) {
@@ -90,6 +92,8 @@ size_t Echo::find(const std::vector<int64_t>& all, const int64_t* end, int count
 }
 
 double Scheduler::Seat::chance(int kind, double p) const { return 1 / (1 + std::exp(-odds(p) - ease[kind])); }
+
+double Scheduler::Seat::expected(int kind, double p) const { return 1 / (1 + std::exp(ease[kind] - odds(p))); }
 
 Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), limits(l), draft(small) {
     int64_t v[10];
@@ -295,6 +299,7 @@ void Scheduler::foresee(Plan& p) const {
         int match, depth;
     };
     std::vector<Next> next;
+    std::vector<double> rank;
     const auto later = [](const Next& a, const Next& b) { return a.g.all < b.g.all; };
     int64_t text[DEEP];
 
@@ -313,7 +318,7 @@ void Scheduler::foresee(Plan& p) const {
         }
         const auto add = [&](int64_t token, int kind, double right, size_t go_on) {
             // The end needs no guess: the row before it shows it.
-            if (chance * right < .004 || m->text.special(token)) return;
+            if (chance * right < LEAST || m->text.special(token)) return;
             next.push_back({{token, kind, after, right, chance * right}, go_on, match + 1, depth + 1});
             std::push_heap(next.begin(), next.end(), later);
         };
@@ -322,11 +327,22 @@ void Scheduler::foresee(Plan& p) const {
             copy = s.chance(0, copied(match));
             add(all[at], 0, copy, at + 1);
         }
+        // The table may be on the disk. It is not asked if enough better guesses are waiting.
+        const size_t open = size_t(p.most) - p.guess.size();
+        double least = LEAST;
+        if (next.size() >= open) {
+            rank.clear();
+            for (const Next& x : next) rank.push_back(x.g.all);
+            std::nth_element(rank.begin(), rank.begin() + int64_t(open) - 1, rank.end(), std::greater<>());
+            least = std::max(least, rank[open - 1]);
+        }
+        const double share = chance * (1 - copy);
+        if (share * s.chance(2, SURE) <= least) return;
         Likely list[8];
-        const int k = m->likely(end, std::min(3, size), list, 8);
+        const int k = m->likely(end, std::min(3, size), list, 8, float(s.expected(2, least / share)));
         for (int i = 0; i < k; i++)
             if (!copy || list[i].token != all[at])
-                add(list[i].token, 2, (1 - copy) * s.chance(2, std::min(double(list[i].chance), .97)), 0);
+                add(list[i].token, 2, (1 - copy) * s.chance(2, std::min(double(list[i].chance), SURE)), 0);
     };
 
     follow(-1, 1, 0, 0, 0);
@@ -342,7 +358,7 @@ void Scheduler::foresee(Plan& p) const {
 
 // Chooses the guesses with the most expected tokens per second. No guess is more likely than the one that it follows, so
 // the best set of any size consists of the most likely ones of all plans.
-void Scheduler::weigh(std::vector<Plan>& plan, int others) const {
+void Scheduler::weigh(std::vector<Plan>& plan, int others) {
     std::vector<std::pair<double, size_t>> list;
     for (size_t i = 0; i < plan.size(); i++)
         for (auto& g : plan[i].guess) list.push_back({g.all, i});
@@ -378,6 +394,7 @@ void Scheduler::weigh(std::vector<Plan>& plan, int others) const {
         plan[i].guess.resize(count[i]);
         plan[i].write = std::min(write, plan[i].write);
     }
+    if (!plan.empty()) wide = 2 * int(*std::max_element(count.begin(), count.end())) + 3;
 }
 
 // The draft model adds its guesses.
@@ -492,7 +509,7 @@ void Scheduler::pass() {
             const int deep = std::min(DEEP, s->answer->o.limit - s->answer->numbers.written - 1),
                       most = !s->answer->o.guess || deep < 1
                                  ? 0
-                                 : std::max(0, std::min({TREE, room / int(writers.size()) - 1,
+                                 : std::max(0, std::min({TREE, wide, room / int(writers.size()) - 1,
                                                          limits.context - int(s->tokens.size())}));
             Plan p{s, most, deep, 0, {}};
             if (most) foresee(p);

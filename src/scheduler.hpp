@@ -123,6 +123,7 @@ private:
         }
 
         double chance(int kind, double expected) const;
+        double expected(int kind, double chance) const; // the other way round
 
         // The draft model forgets all tokens after the first n.
         void keep(size_t n) {
@@ -169,7 +170,7 @@ private:
     void restart(Seat&);
     void publish(Answer&, bool all);
     void foresee(Plan&) const;
-    void weigh(std::vector<Plan>&, int others) const;
+    void weigh(std::vector<Plan>&, int others);
     void write_ahead(std::vector<Plan>&);
     double cost(int rows) const;
     void learn(int rows, double seconds);
@@ -184,6 +185,7 @@ private:
     zd_model* draft;
     // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model.
     double pace[16] = {}, step = 0;
+    int wide = 7; // look for so many guesses for an answer, more than were worth a try lately
     std::mutex lock;
     std::condition_variable wake;
     std::deque<std::shared_ptr<Answer>> queue;

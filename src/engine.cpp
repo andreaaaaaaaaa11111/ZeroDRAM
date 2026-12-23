@@ -1260,7 +1260,7 @@ float zd_model::column(int spot, int16_t* row) const {
 
 // Likely tokens after the last ones, the best one first. The longest context that the table knows comes first, and the
 // shorter ones share what its tokens leave.
-int zd_model::likely(const int64_t* end, int count, Likely* out, int room) const {
+int zd_model::likely(const int64_t* end, int count, Likely* out, int room, float lowest) const {
     if (!guesses.pages || count < 1) return 0;
     const uint64_t a = uint64_t(end[-1]), b = count > 1 ? uint64_t(end[-2]) << 20 | a : 0,
                    c = count > 2 ? uint64_t(end[-3]) << 40 | b : 0;
@@ -1273,9 +1273,10 @@ int zd_model::likely(const int64_t* end, int count, Likely* out, int room) const
         return z ^ z >> 31;
     };
     const auto page = [&](uint64_t code) {
-        const int64_t at = (h.guess + 1 + int64_t((code >> 32) * guesses.pages >> 32)) * GuessFile::PAGE;
-        if (!feed) return base + at;
-        transfer(feed->fd(), false, copy, GuessFile::PAGE, at, "cannot read the weight file");
+        const int64_t at = 1 + int64_t((code >> 32) * guesses.pages >> 32);
+        if (hint) return hint + at * GuessFile::PAGE;
+        transfer(feed->fd(), false, copy, GuessFile::PAGE, (h.guess + at) * GuessFile::PAGE,
+                 "cannot read the weight file");
         return static_cast<const uint8_t*>(copy);
     };
     Likely all[3 * GuessFile::SLOTS];
@@ -1303,7 +1304,7 @@ int zd_model::likely(const int64_t* end, int count, Likely* out, int room) const
         add(p, two);
     }
     const uint64_t one = mix(1, a);
-    add(page(one), one);
+    if (hint || left > lowest) add(page(one), one);
     std::sort(all, all + n, [](const Likely& x, const Likely& y) {
         return x.chance > y.chance || (x.chance == y.chance && x.token < y.token);
     });
@@ -1552,6 +1553,12 @@ void zd_model::open(const char* path, int64_t memory) {
                      (longest / R * int64_t(usual) +
                       (compact ? int64_t(segment) : h.layers * ((int64_t(usual) + PAGE - 1) / PAGE * PAGE)));
         if (memory < 0) return;
+        // A megabyte of the table of guesses saves more time than one of the weights.
+        if (h.guess && memory - least >= h.bytes - last) {
+            memory -= h.bytes - last;
+            hints = Map(size_t(h.bytes - last));
+            hint = hints.p;
+        }
         // More rows per pass and more reading ahead, if at least as much is left for weights.
         const int64_t more = batch * row + int64_t(widest);
         if (memory - least > 2 * more) {
@@ -1622,6 +1629,8 @@ void zd_model::open(const char* path, int64_t memory) {
         sha.add(p, size_t(n));
         if (!compact && o < h.turn + turns)
             numbers(reinterpret_cast<const float*>(p), std::min(n, h.turn + turns - o) / 4);
+        const int64_t from = std::max(o, last);
+        if (hints.n && from < o + n) std::memcpy(hints.p + (from - last), p + (from - o), size_t(o + n - from));
     }
     uint8_t digest[32];
     sha.end(digest);
@@ -1629,12 +1638,9 @@ void zd_model::open(const char* path, int64_t memory) {
          "the weight file is damaged: its checksum does not match");
     if (h.guess) {
         GuessFile g;
-        if (whole)
-            std::memcpy(&g, base + last, sizeof g);
-        else {
-            transfer(f.n, false, one.p, GuessFile::PAGE, last, "cannot read the weight file");
-            std::memcpy(&g, one.p, sizeof g);
-        }
+        if (whole) hint = base + last;
+        if (!hint) transfer(f.n, false, one.p, GuessFile::PAGE, last, "cannot read the weight file");
+        std::memcpy(&g, hint ? hint : one.p, sizeof g);
         need(
             g.pages > 0 && int64_t(g.pages) + 1 <= (h.bytes - last) / GuessFile::PAGE && (g.bits == 16 || g.bits == 20),
             DAMAGED);
@@ -1642,7 +1648,7 @@ void zd_model::open(const char* path, int64_t memory) {
     }
     // The feed closes it.
     if (!whole) {
-        resident = room(rest) + vectors + held.n;
+        resident = room(rest) + vectors + held.n + hints.n;
         feed.reset(new Feed(f.n, piece, slots));
         f.n = -1;
     }

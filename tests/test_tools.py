@@ -198,8 +198,12 @@ class Tools(unittest.TestCase):
             with zd.Model(plain, 2) as m, m.session(60) as s:
                 state = s.append(ids).tobytes()
                 self.assertEqual(m.guess(ids), [])
-            for memory in (0, 1):
+            with zd.Model(table, 2, memory=1) as m:
+                least, held = m.stats()['least'], m.stats()['weights_held']
+            for memory in (0, 1, least + len(section)):  # the last one keeps the table in memory
                 with zd.Model(table, 2, memory=memory) as m, m.session(60) as s:
+                    if memory > 1:
+                        self.assertGreaterEqual(m.stats()['weights_held'], held + len(section))
                     self.assertEqual(s.append(ids).tobytes(), state)
                     self.assertEqual(m.guess([]), [])
                     self.compare(m, rows, want)
