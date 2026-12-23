@@ -9,6 +9,7 @@ import argparse
 import concurrent.futures
 import json
 import math
+import os
 import time
 
 import numpy as np
@@ -316,7 +317,8 @@ def main():
     o = p.parse_args()
     files = Files(o.model)
     c = files.config
-    ids, names, exam = retell(o.texts, o.old, o.model, o.length)
+    words = o.model + '/tokenizer-compat'
+    ids, names, exam = retell(o.texts, o.old, words if os.path.exists(words) else o.model, o.length)
     pick = [i for i, x in enumerate(names) if list(names[:i]).count(x) < (o.exam if x == 'mmlu' else o.rows)]
     ids, names = ids[pick], names[pick]
     log(f'{len(ids)} texts, {dict(zip(*np.unique(names, return_counts=True)))}, exam {exam}')
