@@ -18,7 +18,8 @@ Ties go to the lower token number. In exact arithmetic the score is `S(t) = s c 
    and both numbers are multiples of a unit that is at most 2^40 times smaller than the step.
 2. `d0 = Σ W_i q0_i` and `d1 = Σ W_i q1_i` are exact 32-bit integers. The converter refuses tables that could overflow. Both come
    out of one pass over the packed table.
-3. By Cauchy–Schwarz `|Σ W_i r_i| ≤ ‖W‖ ‖r‖`. The file holds `‖W‖` rounded upwards.
+3. By Cauchy–Schwarz `|Σ W_i r_i| ≤ ‖W‖ ‖r‖`. The file holds `‖W‖` rounded upwards, in large files in a
+   unit that is a power of two.
 4. The FP32 evaluation differs from `S(t)` by at most `κ ‖W‖ s c` with `κ = 2 (n/16 + 12) 2^-24 (‖x‖ + ‖x - a q0‖)`: every entry passes
    through at most `n/16 + 12` rounded operations, and the factor 2 covers the terms of higher order. `TINY = 1e-24` covers
    underflow.

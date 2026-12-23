@@ -105,6 +105,11 @@ the details.
 **Weak experts.** The results of the experts of a token are added with shares that sum to one. The header can name a smallest
 share. An expert with less is not asked, so it is not read either. The shares of the others stay as they are.
 
+**Lengths of the tokens.** The engine picks a token without computing all products: it bounds each of them with the length of
+the column of that token ([selection.md](selection.md)). The lengths are stored as float16. In a table with fine steps the columns of
+frequent tokens can be longer than float16 allows, so the record of a table names a unit for them, a power of two. It is 1 in
+all smaller files.
+
 **Numbers of a layer.** Inputs of every product are shifted and scaled per input (float16), quantised to 8 bits with one range per
 row, and multiplied in integers. Results get a scale and a bias per column. The keys and values of a conversation have 2 to 8 bits per
 group of 4 dimensions, and each row has one scale for its keys and one for its values.
