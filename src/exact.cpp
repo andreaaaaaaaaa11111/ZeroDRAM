@@ -2,6 +2,7 @@
 // kernels.hpp.
 #include "kernels.hpp"
 #include "lanes.hpp"
+#include "unroll.hpp"
 #include <algorithm>
 
 namespace zd {
@@ -16,7 +17,7 @@ template <int B, class Fn> INLINE void usual(const uint8_t* p, Fn&& f) {
     unpack<B>(p + 128, top);
     const uint16x8_t z = vdupq_n_u16(uint16_t(1u << (B + 7)));
     const auto s = [](uint32x4_t v) { return vreinterpretq_s32_u32(v); };
-#pragma clang loop unroll(full)
+    UNROLL
     for (int j = 0; j < 8; j++) {
         const uint8x16_t a = vld1q_u8(p + 16 * j);
         const uint16x8_t x = vreinterpretq_u16_u8(vzip1q_u8(a, top[j])), y = vreinterpretq_u16_u8(vzip2q_u8(a, top[j]));
@@ -158,10 +159,10 @@ void exact_sums(const uint8_t* part, const float* scale, int first, int last, co
             for (int q = 0; q < Q; q++)
                 for (int j = 0; j < 4; j++) a[q][j] = vld1q_f32(w[q].y + 4 * (d + j));
             for (size_t t = 0; t < w->n; t++) {
-#pragma clang loop unroll(full)
+                UNROLL
                 for (int q = 0; q < Q; q++) {
                     const float32x4_t x = vld1q_dup_f32(w[q].p + t);
-#pragma clang loop unroll(full)
+                    UNROLL
                     for (int j = 0; j < 4; j++) a[q][j] = vfmaq_f32(a[q][j], x, v[j][t]);
                 }
             }

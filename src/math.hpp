@@ -2,6 +2,7 @@
 // prompt domain reproduces that runtime bit for bit.
 #pragma once
 #include "kernels.hpp"
+#include "unroll.hpp"
 #include <algorithm>
 #include <arm_neon.h>
 #include <cmath>
@@ -88,9 +89,9 @@ inline void softmax(float* x, int n, int total, float alpha) {
     F s = vdupq_n_f32(0);
     for (i = 0; i + 16 <= body; i += 16) {
         F v[4];
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 4; j++) v[j] = expo(vaddq_f32(vmulq_f32(vld1q_f32(x + i + 4 * j), a), shift));
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 4; j++) {
             vst1q_f32(x + i + 4 * j, v[j]);
             s = vaddq_f32(s, v[j]);
@@ -176,7 +177,7 @@ inline void norm(const float* x, const float16_t* w, const float16_t* z, float* 
             }
         const F q = vdupq_n_f32(1.f / std::sqrt(vaddvq_f32(merged(s, false)) / float(d) + eps));
         for (int j = 0; j < d; j += 16)
-#pragma clang loop unroll(full)
+            UNROLL
             for (int k = 0; k < 4; k++) {
                 const int i = j + 4 * k;
                 const F t = vsubq_f32(vmulq_f32(vmulq_f32(vld1q_f32(x + i), q), load(w + i)), load(z + i));
@@ -284,7 +285,7 @@ inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* 
     const F a = vdupq_n_f32(alpha), shift = vdupq_n_f32(-top * alpha);
     const auto exps = [&](int at) { return power(vfmaq_f32(shift, vld1q_f32(x + at), a)); };
     for (i = 0; i + 16 <= n; i += 16)
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 4; j++) {
             const F p = exps(i + 4 * j), q = vmulq_f32(p, vld1q_f32(v + i + 4 * j));
             s[j] = vaddq_f32(s[j], p);

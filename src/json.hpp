@@ -3,7 +3,6 @@
 #include "text.hpp"
 #include <cstdlib>
 #include <stdexcept>
-#include <utility>
 
 namespace zd {
 // As UTF-8.
@@ -65,13 +64,13 @@ struct Json {
     bool yes = false;
     double number = 0;
     std::string text;
-    std::vector<Json> list;
-    std::vector<std::pair<std::string, Json>> map;
+    std::vector<Json> list;        // also the values of a map
+    std::vector<std::string> keys; // of a map
 
     // Null counts as absent.
     const Json* get(std::string_view key) const {
-        for (size_t i = map.size(); i--;)
-            if (map[i].first == key) return map[i].second.type == NONE ? nullptr : &map[i].second;
+        for (size_t i = keys.size(); i--;)
+            if (keys[i] == key) return list[i].type == NONE ? nullptr : &list[i];
         return nullptr;
     }
 
@@ -168,12 +167,11 @@ private:
             }
             for (;;) {
                 space(s, i);
-                std::string k = string(s, i);
+                v.keys.push_back(string(s, i));
                 space(s, i);
                 need(i < s.size() && s[i] == ':', "expected a colon");
                 i++;
-                Json x = value(s, i, depth + 1);
-                v.map.emplace_back(std::move(k), std::move(x));
+                v.list.push_back(value(s, i, depth + 1));
                 space(s, i);
                 need(i < s.size() && (s[i] == ',' || s[i] == '}'), "expected a comma or }");
                 if (s[i++] == '}') return v;

@@ -1,4 +1,5 @@
 #include "cipher.hpp"
+#include "unroll.hpp"
 #include <arm_neon.h>
 #include <random>
 #if defined(__linux__)
@@ -29,17 +30,17 @@ void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out
     const uint64x2_t one = vcombine_u64(vcreate_u64(1), vcreate_u64(0));
     const auto run = [&]<int N>() {
         uint8x16_t b[N];
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < N; j++) {
             b[j] = vreinterpretq_u8_u64(c);
             c = vaddq_u64(c, one);
         }
         for (int i = 0; i < 9; i++) {
             const uint8x16_t r = k[i];
-#pragma clang loop unroll(full)
+            UNROLL
             for (int j = 0; j < N; j++) b[j] = vaesmcq_u8(vaeseq_u8(b[j], r));
         }
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < N; j++)
             vst1q_u8(out + 16 * j, veorq_u8(vld1q_u8(in + 16 * j), veorq_u8(vaeseq_u8(b[j], k[9]), k[10])));
         in += 16 * N;

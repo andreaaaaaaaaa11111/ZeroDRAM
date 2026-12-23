@@ -2,6 +2,7 @@
 // the reference for the integers.
 #include "kernels.hpp"
 #include "lanes.hpp"
+#include "unroll.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -37,7 +38,7 @@ template <int B, bool C, bool T> inline __attribute__((always_inline)) void lane
                                   vextq_u8(o[1], o[1], 4),
                                   vextq_u8(o[2], o[2], 4)},
                          one = vdupq_n_u8(1);
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 8; j++) {
 #if defined(__ARM_FEATURE_SHA3)
             const uint8x16_t p = veor3q_u8(f[j], f[j + 3], f[j + 4]);
@@ -50,7 +51,7 @@ template <int B, bool C, bool T> inline __attribute__((always_inline)) void lane
     // [sign | low bits] plus 3 above the low bits is 011.. or 100.., the class flips the zeros and ones between.
     if constexpr (C) {
         const uint8x16_t m = vdupq_n_u8(uint8_t(3 << (E - 1)));
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 8; j++) {
             const uint8x16_t c = vshrq_n_u8(vld1q_u8(r.classes + 128 * i + 16 * j), 7 - E);
 #if defined(__ARM_FEATURE_SHA3)
@@ -86,7 +87,7 @@ struct Reader {
         uint64_t w;
         std::memcpy(&w, q, 8);
         v = (w | TOP) >> (used & 7);
-#pragma clang loop unroll(full)
+        UNROLL
         for (int i = 0; i < 4; i++) {
             const uint32_t e = t[v & ((1u << CODE) - 1)];
             v >>= (e & 63);
@@ -274,12 +275,12 @@ template <int N> void dot(const Tree& t, int p, const Row* x, int32_t* acc) {
             const size_t g = q.group[b] & 4095;
             uint8x16_t o[8];
             lanes<B, C, T>(q, b, o);
-#pragma clang loop unroll(full)
+            UNROLL
             for (int r = 0; r < N; r++) {
                 const auto add = [&](const int8_t* y) {
                     const int8x16_t v = vreinterpretq_s8_s32(
                         vld1q_dup_s32(reinterpret_cast<const int32_t*>(y + 4 * g)));
-#pragma clang loop unroll(full)
+                    UNROLL
                     for (int j = 0; j < 8; j++) a[r][j] = vdotq_s32(a[r][j], vreinterpretq_s8_u8(o[j]), v);
                 };
                 add(x[r].x);
@@ -311,11 +312,11 @@ void use(const uint8_t* w, const uint16_t* group, int n, const Row* x, int32_t* 
         const size_t g = group[i] & 4095;
         const int8_t* o = reinterpret_cast<const int8_t*>(w);
         const int8x16x4_t u = vld1q_s8_x4(o), v = vld1q_s8_x4(o + 64);
-#pragma clang loop unroll(full)
+        UNROLL
         for (int r = 0; r < N; r++) {
             const auto add = [&](const int8_t* y) {
                 const int8x16_t c = vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(y + 4 * g)));
-#pragma clang loop unroll(full)
+                UNROLL
                 for (int j = 0; j < 4; j++) {
                     a[r][j] = vdotq_s32(a[r][j], u.val[j], c);
                     a[r][4 + j] = vdotq_s32(a[r][4 + j], v.val[j], c);
@@ -417,7 +418,7 @@ void tiles(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels
                     const uint32x2_t y = vreinterpret_u32_u8(vld1_u8(x));
                     const int8x16_t u = vreinterpretq_s8_u32(veorq_u32(vdupq_lane_u32(y, 0), flip)),
                                     v = vreinterpretq_s8_u32(veorq_u32(vdupq_lane_u32(y, 1), flip));
-#pragma clang loop unroll(full)
+                    UNROLL
                     for (int j = 0; j < 8; j++) {
                         const int8x16_t c = vld1q_s8(q + 16 * j);
                         a[j] = vdotq_s32(a[j], c, u);
@@ -475,7 +476,7 @@ void product(const float* p, const float* v, size_t n, float* y, int sum) {
     for (size_t t = 0; t < n; t++) {
         const float32x4_t x = vdupq_n_f32(p[t]);
         const float* o = v + t * HD;
-#pragma clang loop unroll(full)
+        UNROLL
         for (int j = 0; j < 16; j++) a[j] = vfmaq_f32(a[j], x, vld1q_f32(o + 4 * j));
     }
     for (int j = 0; j < 16; j++) vst1q_f32(y + 4 * j, sum == ADD ? vaddq_f32(vld1q_f32(y + 4 * j), a[j]) : a[j]);
@@ -495,11 +496,11 @@ template <int N> void score(const int8_t* x, size_t k, size_t next, const int8_t
         const int8_t *q = w + 64 * h, *u = x;
         for (size_t g = 0; g < k; g += 4, q += 128, u += 4) {
             const int8x16x4_t v = vld1q_s8_x4(q);
-#pragma clang loop unroll(full)
+            UNROLL
             for (int r = 0; r < N; r++) {
                 const int8x16_t c = vreinterpretq_s8_s32(
                     vld1q_dup_s32(reinterpret_cast<const int32_t*>(u + size_t(r) * next)));
-#pragma clang loop unroll(full)
+                UNROLL
                 for (int j = 0; j < 4; j++) a[r][j] = vdotq_s32(a[r][j], v.val[j], c);
             }
         }
@@ -615,7 +616,7 @@ void neon_floats(const int32_t* acc, int rows, Columns c, const int32_t* shift, 
     for (int r = 0; r < rows; r++, acc += R, out += stride) {
         const int32x4_t z = vdupq_n_s32(shift[r]);
         const float32x4_t s[2] = {vdupq_n_f32(scale[r] * low), vdupq_n_f32(scale[r] * high)};
-#pragma clang loop unroll(full)
+        UNROLL
         for (int g = 0; g < 8; g++) {
             const float32x4_t n = vcvtq_f32_s32(vmlaq_s32(vld1q_s32(acc + 4 * g), t[g], z)),
                               v = c.scale ? vfmaq_f32(b[g], n, vmulq_f32(s[0], w[g])) : vmulq_f32(n, s[g / 4]);
@@ -733,7 +734,7 @@ void neon_qk1(const float* q, const float* keys, size_t panels, float* s) {
         float32x4_t a[16] = {};
         for (int d = 0; d < HD; d++) {
             const float32x4_t x = vdupq_n_f32(q[d]);
-#pragma clang loop unroll(full)
+            UNROLL
             for (int j = 0; j < 16; j++)
                 a[j] = vfmaq_f32(a[j], x, vld1q_f32(keys + (j / 4) * HD * 16 + d * 16 + (j % 4) * 4));
         }
@@ -755,10 +756,10 @@ void neon_qk3(const float* q, const float* keys, size_t panels, float* s, size_t
         for (int d = 0; d < HD; d++) {
             const float32x4_t k[4] = {vld1q_f32(keys + d * 16), vld1q_f32(keys + d * 16 + 4),
                                       vld1q_f32(keys + d * 16 + 8), vld1q_f32(keys + d * 16 + 12)};
-#pragma clang loop unroll(full)
+            UNROLL
             for (int i = 0; i < 3; i++) {
                 const float32x4_t x = vld1q_dup_f32(q + i * HD + d);
-#pragma clang loop unroll(full)
+                UNROLL
                 for (int j = 0; j < 4; j++) a[i * 4 + j] = vfmaq_f32(a[i * 4 + j], x, k[j]);
             }
         }
