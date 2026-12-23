@@ -15,6 +15,8 @@ SPLIT = re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?(?:[^\w{WHITE}]|_)+|
 PIECES = [' ', '  ', '\n', '\t', '\r\n', "'", "'s", "'re", "'ll", "'LL", '’s', 'a', 'Z', 'é', 'ß', '漢', 'ア', '🙂',
           '1', '23', '²', '½', 'Ⅷ', '٣', '\xa0', '\u2003', '\u3000', '.', '...', '__', '==', '$', '<|im_end|>', '<|im',
           '한국', 'हिन्दी', 'n\u0303', *'abcdefghijklmnop']
+MARKS = ['\u0301', '\u0327\u0301', 'a\u0301\u0327', '\u0344', '\u212b', '\u1e9b\u0323', '\u0958', '\ufb1d', '\u2126',
+         '\u1112\u1161\u11ab', '\u1112\u1161', '\u11ab', "'\u017f", "'S", "'LL", '\r', '\n\n', '\x85', '\u200b', '\x1c', '\x0b']
 BROKEN = b'\xff', b'a\xc3', b'\xe2\x82', b'\xed\xa0\x80', b'\xf4\x90\x80\x80', b'\xc0\xaf ok'  # not UTF-8
 START, END, EXTRA = 1, 2, 3
 
@@ -23,13 +25,34 @@ def is_number(c):
     return unicodedata.category(c)[0] == 'N'
 
 
-def reference(text, number, rank, name):
-    """The tokens of a text. number: of every token text, rank: the token of a pair, name: the character of a byte."""
+def words(text):
+    """The rules of SmolLM2. Numbers stand alone."""
     parts = re.split('(' + '|'.join({re.escape(c) for c in text if is_number(c)} or ['(?!)']) + ')', text)
-    # Numbers stand alone.
-    words = [w for p in parts for w in ([p] if len(p) == 1 and is_number(p) else SPLIT.findall(p))]
+    return [w for p in parts for w in ([p] if len(p) == 1 and is_number(p) else SPLIT.findall(p))]
+
+
+def modern(text):
+    """The rules of Qwen 2, on a string with one letter for every kind of character."""
+    text = unicodedata.normalize('NFC', text)
+    white, kinds, out, i = re.compile(f'[{WHITE}]'), '', [], 0
+    for c in text:
+        kinds += ('n' if c in '\r\n' else ' ' if c == ' ' else 's' if white.match(c) else
+                  dict(L='L', N='1').get(unicodedata.category(c)[0], '.'))
+    while i < len(text):
+        end = re.compile("'(s|t|re|ve|m|ll|d)", re.I).match(text, i) or MODERN.match(kinds, i)
+        out.append(text[i:end.end()])
+        i = end.end()
+    return out
+
+
+MODERN = re.compile(r'[ s.]?L+|1| ?\.+n*|[ sn]*n+|[ sn]+(?![^ sn])|[ sn]+')
+
+
+def reference(parts, number, rank, name):
+    """The tokens of the parts of a text. number: of every token text, rank: the token of a pair, name: the character of
+    a byte."""
     out = []
-    for w in words:
+    for w in parts:
         t = [number[name[b]] for b in w.encode() if name[b] in number]
         while pairs := [(rank[pair], i) for i, pair in enumerate(zip(t, t[1:])) if pair in rank]:
             token, i = min(pairs)
@@ -52,12 +75,41 @@ class Tokens(unittest.TestCase):
                     for _ in range(700):
                         s = ''.join(rng.choice(PIECES) for _ in range(int(rng.integers(0, 40))))
                         ids = m.encode(s).tolist()
-                        self.assertEqual(ids, reference(s, number, rank, name), repr(s))
+                        self.assertEqual(ids, reference(words(s), number, rank, name), repr(s))
                         self.assertEqual(m.decode_bytes(ids), bytes(b for b in s.encode() if name[b] in number))
                     for b in BROKEN:
                         self.assertEqual(m.decode_bytes(m.encode(b)), bytes(x for x in b if name[x] in number))
                     self.special_tokens(m)
                     self.chats(m)
+
+    def test_modern(self):
+        """The rules of Qwen 2. All characters that Python knows appear."""
+        name = {b: c for c, b in characters().items()}
+        known = np.array([i for i in range(0x110000) if unicodedata.category(chr(i)) not in ('Cn', 'Cs', 'Co')])
+        for seed in range(3):
+            rng = np.random.default_rng(seed)
+            section, texts, merges = synthetic.tokenizer(rng, missing=2 * seed, modern=True)
+            number = {t: i for i, t in enumerate(texts)}
+            rank = {(number[a], number[b]): number[a + b] for a, b in merges}
+            start, end, extra = (len(texts) + i for i in (1, 2, 3))
+            with tempfile.TemporaryDirectory() as d:
+                synthetic.large(d + '/m.zdram', seed=seed, text=section, layers=1, experts=0)
+                with zd.Model(d + '/m.zdram', 1) as m:
+                    everything = ''.join(map(chr, rng.permutation(known)))
+                    texts = [everything[i:i + 500] for i in range(0, len(everything), 500)][seed::3]
+                    for _ in range(700):
+                        picks = [rng.choice(MARKS if rng.random() < .3 else PIECES) for _ in range(rng.integers(0, 40))]
+                        texts.append(''.join(picks))
+                    for s in texts:
+                        ids = m.encode(s).tolist()
+                        self.assertEqual(ids, reference(modern(s), number, rank, name), repr(s))
+                    for b in BROKEN:
+                        self.assertEqual(m.decode_bytes(m.encode(b)), bytes(x for x in b if name[x] in number))
+                    a, user = m.encode('a').tolist(), m.encode('user\nyes').tolist()
+                    self.assertEqual(m.encode('a<|im_end|><extra>a', special=True).tolist(), [*a, end, extra, *a])
+                    self.assertEqual(m.chat([dict(role='user', content='yes')]).tolist(),
+                                     [start, *user, end, *m.encode('\n'), start, *m.encode('assistant\n')])
+                    self.assertEqual(m.decode([start, *a, extra, end]), 'a<extra>')
 
     def special_tokens(self, m):
         """Their names in a text of the user are plain text."""

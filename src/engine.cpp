@@ -1334,7 +1334,7 @@ struct Decoder {
             Layer& f = m.l[size_t(l)];
             m.enter(l);
             input(l, false);
-            need(!broken, "cannot read the weight file");
+            need(!broken, "the weight file is damaged or cannot be read");
             product(f.m[0], 1, [&](int p, Arena& a, int r, int c) {
                 float* o = head(r, 0) + p * R;
                 const float s = m.compact ? 1.f : f.q;
@@ -1383,7 +1383,7 @@ struct Decoder {
             copied = false;
             if (m.h.experts) {
                 experts(l);
-                need(!broken, "cannot use the experts of the weight file");
+                need(!broken, "an expert in the weight file is damaged or cannot be read");
                 continue;
             }
             std::fill(reach.begin(), reach.end(), Extent{vdupq_n_f32(0), vdupq_n_f32(0)});
@@ -1430,7 +1430,7 @@ struct Decoder {
         z.big = !direct;
         const size_t N = size_t(n), own = N * size_t(D) * 4, wide = N * size_t(std::max(width, M)) * 4,
                      packed = direct ? 0 : (N + R - 1) / R * R * size_t(std::max({D, M, A})),
-                     also = m.h.experts && !direct ? N * size_t(D) : 0, all = own + wide + packed + also + spare(N, direct);
+                     also = m.h.experts && !direct ? N * size_t(D) : 0, all = own + wide + packed + also + spare(N);
         if (z.work.n < all) z.work = Map(all);
         x = reinterpret_cast<float*>(z.work.p);
         w = reinterpret_cast<float*>(z.work.p + own);
@@ -1452,10 +1452,10 @@ struct Decoder {
     }
 
     // Working space for experts: scores, choice and shares, and for a few rows the hidden units with their codes and all
-    // results.
-    size_t spare(size_t N, bool some) const {
+    // results. The last layer of a long pass can have a few rows.
+    size_t spare(size_t N) const {
         const size_t E = size_t(m.h.experts), K = size_t(m.h.top);
-        return E ? N * (E + 2 * K) * 4 + (some ? N * K * size_t(7 * M + 4 * D) : 0) : 0;
+        return E ? N * (E + 2 * K) * 4 + std::min(N, size_t(FEW)) * K * size_t(7 * M + 4 * D) : 0;
     }
 
     // f(spill) while the temporary files are in use.
@@ -1733,8 +1733,8 @@ void zd_model::open(const char* path, int64_t memory) {
     compact = h.kind != 0;
     // The part of the file that opening reads.
     const int64_t stop = large ? h.far : h.bytes;
-    need(h.bytes == s.st_size && h.small >= HEAD && h.small % 64 == 0 && stop <= h.bytes && stop % HEAD == 0 &&
-             h.small <= stop - SPARE,
+    need(h.bytes == s.st_size && h.small >= HEAD && h.small % 64 == 0 && stop >= HEAD && stop <= h.bytes &&
+             stop % HEAD == 0 && h.small <= stop - SPARE,
          "the weight file is not complete");
     hd = large ? int(h.head) : HD;
     need(h.layers > 0 && h.layers <= 128 && h.dim > 0 && h.dim <= 8192 && h.dim % R == 0 && h.hidden > 0 &&
@@ -1765,7 +1765,7 @@ void zd_model::open(const char* path, int64_t memory) {
     // Experts: a thread has the rows of one, and a few rows need the results of all.
     const auto crowd = [&](int64_t t, int64_t rows) {
         return E ? t * std::min<int64_t>(rows, CHUNKS) * (K + 4 * h.hidden + 4 * h.dim) +
-                       std::max(rows * h.dim, FEW * h.top * (7 * h.hidden + 4 * h.dim)) + rows * 4 * (E + 2 * h.top)
+                       rows * h.dim + FEW * h.top * (7 * h.hidden + 4 * h.dim) + rows * 4 * (E + 2 * h.top)
                  : 0;
     };
     const auto space = [&](int64_t t) {
@@ -1850,6 +1850,18 @@ void zd_model::open(const char* path, int64_t memory) {
         inside(h.place, h.vocab * (wide ? 4 : 2), 64);
         where = {base + h.place, wide};
     }
+    const ExpertFile* expert = nullptr;
+    int64_t largest = 0, area = 0;
+    if (E) {
+        inside(h.expert, h.layers * E * int64_t(sizeof(ExpertFile)), 64);
+        expert = at<ExpertFile>(h.expert);
+        for (int64_t i = 0; i < h.layers * E; i++) {
+            const ExpertFile& y = expert[i];
+            need(y.at >= h.far && y.at % PAGE == 0 && y.bytes <= h.bytes - y.at, DAMAGED);
+            largest = std::max<int64_t>(largest, y.bytes);
+            area += (y.bytes + SPARE + PAGE - 1) / PAGE * PAGE;
+        }
+    }
     if (h.first.tree) {
         first = matrix(h.first, h.dim, h.vocab, 0, sizeof(Names), h.far, h.bytes);
         const bool wide = h.vocab > 65536;
@@ -1857,19 +1869,8 @@ void zd_model::open(const char* path, int64_t memory) {
         seat = {base + h.seat, wide};
         for (int64_t i = 0; i < h.vocab; i++) need(seat[i] < uint32_t(h.vocab), DAMAGED);
         for (int i = 1; i < first.t.panels; i++) need(first.start(i) > first.start(i - 1), DAMAGED);
-        first.end = E ? at<ExpertFile>(h.expert)->at : h.bytes;
+        first.end = E ? expert->at : h.bytes;
         need(first.unit > 0 && first.end > first.start(first.t.panels - 1) && first.end <= h.bytes, DAMAGED);
-    }
-    const ExpertFile* expert = at<ExpertFile>(h.expert);
-    int64_t largest = 0, area = 0;
-    if (E) {
-        inside(h.expert, h.layers * E * int64_t(sizeof(ExpertFile)), 64);
-        for (int64_t i = 0; i < h.layers * E; i++) {
-            const ExpertFile& y = expert[i];
-            need(y.at >= h.far && y.at % PAGE == 0 && y.bytes <= h.bytes - y.at, DAMAGED);
-            largest = std::max<int64_t>(largest, y.bytes);
-            area += (y.bytes + SPARE + PAGE - 1) / PAGE * PAGE;
-        }
     }
     if (h.text) {
         inside(h.text, sizeof(NamedFile), 8);

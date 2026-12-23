@@ -1,22 +1,24 @@
-"""Small random models of both kinds, and an independent evaluation of them in NumPy."""
+"""Small random models of all kinds, and an independent evaluation of them in NumPy."""
 import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
-from zerodram.large import expert, rotary, write_large
-from zerodram.text import characters, section
+from zerodram.large import expert, write_large
+from zerodram.text import characters, named, section
 
 
-def tokenizer(rng, vocab=1024, missing=5):
-    """A random byte-level BPE vocabulary with the numbering of SmolLM2, without `missing` of the bytes.
+def tokenizer(rng, vocab=1024, missing=5, modern=False):
+    """A random byte-level BPE vocabulary with the numbering of SmolLM2, without `missing` of the bytes. modern: with
+    the numbering and the rules of Qwen 2.
 
     Returns the section for the file, the token texts and the merges."""
-    special = ['<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>']
+    special = [] if modern else ['<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>']
     value = characters()
     gone = set(rng.permutation(np.arange(128, 256))[:missing].tolist())
     single = [c for c in sorted(value, key=value.get) if value[c] not in gone]
     texts, merges = special + single, []
     first = len(special)
+    vocab -= 30 if modern else 0  # some numbers have no token
     common = [first + i for i, c in enumerate(single) if 32 <= value[c] < 127]
     seen = set(texts)
 
@@ -31,6 +33,9 @@ def tokenizer(rng, vocab=1024, missing=5):
             merges.append((a, b))
             texts.append(a + b)
             seen.add(a + b)
+    if modern:
+        names = [(vocab + i, x, i < 3) for i, x in enumerate(('<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>'))]
+        return named(texts, merges, names, vocab + 1, vocab + 2), texts, merges
     template = "{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"
     return section(texts, merges, set(range(first)), 1, 2, template), texts, merges
 
@@ -153,7 +158,8 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
     w[:dim // 2, 2 * t:3 * t], kind[:dim // 8, t // 16:3 * t // 32] = w[:dim // 2, :t], kind[:dim // 8, :t // 32]
     w[:, 3 * t:], kind[:, 3 * t // 32:] = w[:, t:2 * t], kind[:, t // 32:t // 16]
     scale[2 * t:3 * t] = scale[:t]
-    scale[3 * t:] = half(scale[t:2 * t] * 1.002)
+    scale[3 * t:] = scale[t:2 * t] * 1.002
+    scale[:] = half(scale)
     m['experts'] = [(matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1), small(hidden))
                     for _ in range(layers * experts)]
     write_large(path, m, (expert(*e) for e in m['experts']), positions, text)

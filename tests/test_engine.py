@@ -103,22 +103,31 @@ class Engine(unittest.TestCase):
     def test_same_bits_exact(self):
         self.same_bits('exact', (2, 192, 1), (3, 192, 3))
 
+    def test_same_bits_large(self):
+        for seed, shape in enumerate((dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(), dict(
+                experts=64, top=8, kv=2, heads=4, dim=256, two=False), dict(head=64, heads=6, kv=3, experts=96, top=2))):
+            self.same_bits_of('large', seed, [dict(seed=seed, **shape)])
+
     def same_bits(self, kind, *cases):
         for seed, dim, kv in cases:
-            ids, want = tokens(seed, 75), None
-            for small in (True, False):
-                path = self.model(kind, seed=seed, dim=dim, kv=kv, small=small, layers=5 if dim < 500 else 2)
-                for flags, threads, memory in WAYS:
-                    limit = memory if memory in (0, 1) else self.limit(path, threads, flags, memory)
-                    case = dict(seed=seed, kind=kind, small=small, flags=flags, threads=threads, memory=memory)
-                    with self.subTest(**case), zd.Model(path, threads, flags, limit) as m:
-                        ok, h, got = results(m, ids)
-                        self.assertTrue(ok, 'splits')
-                        want = want or got
-                        self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
-                        self.assertEqual(m.stats()['weights_held'] > 0, memory > 0)
-                        if not memory:
-                            self.selections(m, h)
+            self.same_bits_of(kind, seed, [dict(seed=seed, dim=dim, kv=kv, small=small, layers=5 if dim < 500 else 2)
+                                           for small in (True, False)])
+
+    def same_bits_of(self, kind, seed, shapes):
+        ids, want = tokens(seed, 75), None
+        for shape in shapes:
+            path = self.model(kind, **shape)
+            for flags, threads, memory in WAYS:
+                limit = memory if memory in (0, 1) else self.limit(path, threads, flags, memory)
+                case = dict(kind=kind, flags=flags, threads=threads, memory=memory, **shape)
+                with self.subTest(**case), zd.Model(path, threads, flags, limit) as m:
+                    ok, h, got = results(m, ids)
+                    self.assertTrue(ok, 'splits')
+                    want = want or got
+                    self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
+                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0)
+                    if not memory:
+                        self.selections(m, h)
 
     def limit(self, path, threads, flags, share):
         """A limit that keeps a part of the weights in memory."""
@@ -174,6 +183,33 @@ class Engine(unittest.TestCase):
                 self.assertLess(np.abs(np.take_along_axis(full, ids_.astype('i8'), 1)[:, 0] - full.max(1)).max(), small)
                 self.assertLess(np.abs(scores[:, 0] - full.max(1)).max(), small)
 
+    def test_large_against_numpy(self):
+        """Large models: a single layer agrees closely, with several an input can be rounded to the other side."""
+        for seed, shape in enumerate((dict(experts=0), dict(kv=2, heads=4, two=False), dict(head=64, heads=6, kv=3))):
+            for layers, most in ((1, 1e-3), (3, .04)):
+                path, ids = self.model('large', seed=seed, layers=layers, calm=True, **shape), tokens(seed, 40)
+                reference = synthetic.LargeReference(self.source)
+                want = reference.run(ids)
+                with zd.Model(path, 2) as m, m.session(100) as s:
+                    h = zd.run([(s, ids)])[0]
+                    self.assertLess(np.median(largest_error(h, want)), most)
+                    scores = reference.scores(h[-1].astype('d'))
+                    self.assertLess(np.abs(m.scores(h[-1]) - scores).max(), 1e-4 * np.abs(scores).max())
+                    self.numbers(m)
+
+    def numbers(self, m):
+        """All weights of a large file as the engine reads them."""
+        x = self.source
+        want = [(-1, 0, x['table'][0])] + ([(-1, 1, x['first'][0])] if x['first'] else [])
+        want += [(l, i, w[0]) for l, f in enumerate(x['layers']) for i, w in enumerate(f['m'])]
+        want += [(e // x['count'], 4 + 2 * (e % x['count']) + i, w[0]) for e, parts in enumerate(x['experts'])
+                 for i, w in enumerate(parts[:2])]
+        for layer, i, w in want:
+            k, n = w.shape
+            o = np.empty((n // 32, k // 4, 32, 4), 'i2')
+            self.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
+            self.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
+
     def test_large_vocabulary(self):
         """Numbers of tokens that do not fit into 16 bits, also after a change of the storage."""
         path, other = self.model(seed=9, vocab=65664, layers=1, calm=True), self.dir / 'other.zdram'
@@ -191,7 +227,7 @@ class Engine(unittest.TestCase):
 
     def test_sessions(self):
         """Copies, shorter histories, calls that fail."""
-        for kind in ('compact', 'exact'):
+        for kind in ('compact', 'exact', 'large'):
             path, ids = self.model(kind, seed=5), tokens(5, 120)
             for flags, memory in ((0, 0), (0, 1), (zd.DISK, 0), (zd.DISK, 1)):
                 with zd.Model(path, 3, flags, memory) as m:
@@ -237,8 +273,8 @@ class Engine(unittest.TestCase):
     def test_branches(self):
         """Every token of a tree gets the state that it has alone, any way can be kept, and nothing else changes."""
         rng = np.random.default_rng(12)
-        for kind in ('compact', 'exact'):
-            path = self.model(kind, seed=12, kv=1 + 2 * (kind == 'exact'))
+        for kind, shape in dict(compact={}, exact=dict(kv=3), large=dict(kv=2, heads=4)).items():
+            path = self.model(kind, seed=12, **shape)
             with zd.Model(path, 2) as m:
                 for i, (flags, threads, memory) in enumerate(WAYS):
                     with self.subTest(kind=kind, way=i), opened(path, flags, threads, memory) as other:
@@ -278,9 +314,10 @@ class Engine(unittest.TestCase):
 
     def test_random_histories(self):
         """The same random operations with the cache in memory and in a file."""
-        for seed in range(12):
-            kind = ('compact', 'exact')[seed // 6]
-            path = self.model(kind, seed=seed, kv=(1, 3)[seed % 2], layers=(1, 2, 3)[seed % 3])
+        for seed in range(18):
+            kind, kv = ('compact', 'exact', 'large')[seed // 6], (1, 3)[seed % 2]
+            shape = dict(heads=2 * kv, experts=(0, 32)[seed % 4 > 0]) if kind == 'large' else {}
+            path = self.model(kind, seed=seed, kv=kv, layers=(1, 2, 3)[seed % 3], **shape)
             with zd.Model(path, 1 + seed % 4) as a, zd.Model(path, 1 + seed % 3, zd.DISK, seed % 2) as b:
                 self.history(np.random.default_rng(100 + seed), a, b)
 
@@ -322,7 +359,7 @@ class Engine(unittest.TestCase):
 
     def test_full_disk(self):
         """A write that fails changes nothing: the session keeps its length and can go on."""
-        for kind in ('compact', 'exact'):
+        for kind in ('compact', 'exact', 'large'):
             r = subprocess.run([sys.executable, '-c', FULL_DISK, self.model(kind, seed=7)], capture_output=True,
                                text=True, timeout=60)
             self.assertEqual(r.stdout, 'fine\n', r.stderr)
@@ -330,7 +367,7 @@ class Engine(unittest.TestCase):
     def test_threads(self):
         """Callers that share a model, also one session, and answers that do not depend on the company."""
         ids = tokens(6, 60)
-        for kind, flags, memory in ((k, f, m) for k in ('compact', 'exact') for f in (0, zd.DISK) for m in (0, 1)):
+        for kind, flags, memory in ((k, f, m) for k in ('compact', 'exact', 'large') for f in (0, zd.DISK) for m in (0, 1)):
             with zd.Model(self.model(kind, seed=6), 2, flags, memory) as m:
 
                 def answer(split):
