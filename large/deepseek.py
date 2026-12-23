@@ -353,6 +353,467 @@ def check(files, ids, names, layers=0):
     compress.compare(end, end, net, X, X, ids.flatten(), names)
 
 
+# ------------------------------------------------------------------------------------------------------ statistics
+def statistics(files, ids, out, layers=0, batch=8):
+    """Fisher information of the outputs of all products, moments of the inputs, orders of the dimensions. ids [rows, T]
+    """
+    net = Net(files.config, ids.shape[1])
+    T, D, E, count = net.T, net.D, net.E + 1, layers or net.count
+    ids = torch.as_tensor(ids, device=dev).long().flatten()
+    N, S, start = len(ids), {}, time.time()
+    parts = chunks(N, batch * T)
+    states = [files('embed.weight')[ids][:, None].repeat(1, BRANCHES, 1).bfloat16().cpu()]
+
+    def halves(L, h, seen=lambda k, x: None):
+        """The states after the attention, and what the experts get."""
+        x, after, c = net.mix(h, L.HA)
+        x = net.norm(x) * L.n1
+        seen(1, x)
+
+        def product(q):
+            seen(5, q)
+            return q @ L.B
+        o = net.attention(x @ L.A, L, product)
+        seen(3, o)
+        y = net.back(o, L)
+        seen(4, y)
+        h = net.join(y @ L.OB, h, after, c)
+        x, after, c = net.mix(h, L.HF)
+        z = net.norm(x) * L.n2
+        seen(2, z)
+        return h, z, after, c
+
+    for i, L in Loader(files, net, range(count)):
+        z = {}
+
+        def seen(k, x):
+            z[f'z{k}'] = z.get(f'z{k}', 0) + x.square().sum(0) / N
+            z[f'u{k}'] = z.get(f'u{k}', 0) + x.sum(0) / N
+        h, x, after, c = (torch.cat(v) for v in zip(*[halves(L, states[-1][s].to(dev).float(), seen) for s in parts]))
+        idx, share = net.route(x @ L.R, L, ids)
+        states.append(net.join(net.mixture(x, L, idx, share), h, after, c).bfloat16().cpu())
+        S['routes', i] = idx[:, :net.top].to(torch.uint8).cpu()
+        S.update({(k, i): v for k, v in z.items()})
+        del h, x, after, c
+        if i % 4 == 3:
+            log(f'forward {i + 1}, {time.time() - start:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
+    head, table = Head(files, net), files('head.weight')
+    gen = torch.Generator(dev).manual_seed(0)
+    G, wide, second, nll = torch.empty(N, BRANCHES, D, device=dev), torch.zeros(len(table), device=dev), 0, 0.
+    want, last = torch.roll(ids.view(-1, T), -1, 1).flatten(), states.pop()
+    for s in chunks(N, 2048):
+        h = last[s].to(dev).float().requires_grad_()
+        with torch.enable_grad():
+            x = net.norm(head(h)) * head.last
+        y = x.detach()
+        second = second + y.T @ y
+        lp = (y @ table.T).log_softmax(-1)
+        nll -= lp.gather(1, want[s, None]).sum().item()
+        p = lp.exp()
+        wide += (p * (1 - p)).sum(0)
+        G[s] = torch.autograd.grad(x, h, p @ table - table[torch.multinomial(p, 1, generator=gen)[:, 0]])[0]
+    log(f'mean loss of the text {nll / N:.4f}')
+    S['p'], S['head'], S['N'] = wide / N, second / N, N
+    del table, last
+    ins, outs = 0, 0
+    for i, L in Loader(files, net, range(count - 1, -1, -1)):
+        zero = lambda *n: torch.zeros(*n, device=dev)
+        before = states.pop()
+        z, after = (torch.cat(v) for v in zip(*[halves(L, before[s].to(dev).float())[1:3] for s in parts]))
+        idx, share = net.route(z @ L.R, L, ids)
+        # the experts, forwards and backwards. f: their result, gz, gw: gradients of their inputs and weights
+        g, f, gz, gw = torch.einsum('nb,nbd->nd', after, G), torch.zeros_like(z), torch.zeros_like(z), zero(*share.shape)
+        gm, gd, hid, uses, power = zero(E, 2 * net.hidden), zero(E, D), zero(E, net.hidden), zero(E), zero(E)
+        for e, (row, slot) in enumerate(groups(idx, E)):
+            if not len(row):
+                continue
+            M, W, w = L.m(e), L.d(e), share[row, slot][:, None]
+            a, u = (z[row] @ M).unflatten(-1, (-1, 2, 16)).unbind(-2)
+            b, v = a.clamp(max=net.limit), u.clamp(-net.limit, net.limit)
+            x = (F.silu(b) * v).flatten(-2)
+            hid[e] = x.square().sum(0)
+            x, gr = x @ W, g[row]
+            gw[row, slot] = (gr * x).sum(1)
+            f.index_add_(0, row, x * w)
+            uses[e], power[e], gd[e] = len(row), w.square().sum(), (w.square() * gr.square()).sum(0)
+            back, up = (gr * w @ W.T).unflatten(-1, (-1, 16)), b.sigmoid()
+            x = torch.stack([back * v * up * (1 + b * (1 - up)) * (a < net.limit),
+                             back * F.silu(b) * (u.abs() < net.limit)], -2).flatten(-3)
+            gm[e] = x.square().sum(0)
+            gz.index_add_(0, row, x @ M.T)
+        sums = {}
+        for s in parts:
+            h, keep = before[s].to(dev).float().requires_grad_(), {}
+            with torch.enable_grad():
+                x, after, c = net.mix(h, L.HA)
+                ya = net.norm(x) * L.n1 @ L.A
+
+                def product(q):
+                    keep['b'] = q @ L.B
+                    return keep['b']
+                yo = net.back(net.attention(ya, L, product), L)
+                yb = yo @ L.OB
+                h1 = net.join(yb, h, after, c)
+                x, after, c = net.mix(h1, L.HF)
+                x = net.norm(x) * L.n2
+                logits = x @ L.R
+                w = net.weights(logits, idx[s, :net.top])
+                h2 = net.join(f[s], h1, after, c)
+            got = torch.autograd.grad([h2, x, w], [h, ya, keep['b'], yo, yb, logits], [G[s], gz[s], gw[s, :net.top]])
+            G[s] = got[0]
+            for k, v in zip(('ga', 'gb', 'go', 'gx', 'gr'), got[1:]):
+                sums[k] = sums.get(k, 0) + v.square().sum(0) / N
+            del got, h, h1, h2, x, ya, yo, yb, logits, w, keep, after, c
+        s = sums | dict(gm=gm / N, gd=gd / N, uses=uses, power=power, hid=hid / uses.clamp(min=1)[:, None])
+        S.update({(k, i): v for k, v in s.items()})
+        s |= {k + str(j): S[k + str(j), i] for k in 'zu' for j in range(1, 6)}
+        S['value', i], S['hidden', i], x, y = orders(net, L, s)
+        ins, outs = ins + x, outs + y
+        del z, g, f, gz, gw, before
+        if i % 4 == 0:
+            log(f'backward {i}, {time.time() - start:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
+    G = G.sum(1)
+    S['emb'], S['resid'] = G.T @ G / N, nest(outs, ins, 32)
+    torch.save({k: v.cpu() if torch.is_tensor(v) else v for k, v in S.items()}, out)
+
+
+def orders(net, L, s):
+    """Orders of the dimensions of keys and values and of the hidden units that bring small numbers together, and what the
+    layer says about the order of the residual stream."""
+    n = net.H * net.HD
+    a = L.A * fisher(s['ga']).sqrt() * spread(s['z1'], s['u1'])
+    b = level(L.B[:, :n] * fisher(s['gb'][:n]).sqrt() * spread(s['z5'], s['u5']), 0).view(-1, net.HD).mean(0)
+    o = L.OA * fisher(s['go']).sqrt().view(net.groups, 1, -1) * spread(s['z3'], s['u3']).view(net.groups, -1, 1)
+    o = level(o, 2).view(-1, net.HD).mean(0)
+    kv = level(a[:, net.Q:net.Q + net.HD], 0)
+    value = torch.cat([nest(((net.H * b + kv) / (net.H + 1))[:FREE], o[:FREE], 32), torch.arange(FREE, net.HD, device=dev)])
+    ins, x = a.shape[1] * level(a, 1), L.OB * fisher(s['gx']).sqrt() * spread(s['z4'], s['u4'])
+    outs = x.shape[0] * level(x, 0)
+    ins += L.R.shape[1] * level(L.R * fisher(s['gr']).sqrt() * spread(s['z2'], s['u2']), 1)
+    hidden, size = [], spread(s['z2'], s['u2'])
+    for e in range(net.E + 1):
+        m, d = L.m(e) * fisher(s['gm'][e]).sqrt() * size, L.d(e) * fisher(s['gd'][e]).sqrt() * s['hid'][e].sqrt()[:, None]
+        hidden.append(nest(level(m, 0).unflatten(0, (-1, 2, 16)).sum(1).flatten(), level(d, 1), 16))
+        ins += m.shape[1] * level(m, 1)
+        outs += d.shape[0] * level(d, 0)
+    return value, torch.stack(hidden), ins, outs
+
+
+# -------------------------------------------------------------------------------------------------------- compress
+def ordered(S, net, i):
+    """The statistics of a layer in the order of the compressed file."""
+    s = {k[0]: v.to(dev) for k, v in S.items() if isinstance(k, tuple) and k[1] == i and k[0] != 'routes'}
+    r, v, h, n = S['resid'].to(dev), s['value'], s['hidden'], net.H * net.HD
+    vectors = lambda x: x.unflatten(0, (-1, net.HD))[:, v].flatten()
+    a, end = s['ga'], len(s['ga'])
+    kind = {net.Q + net.HD: 0, net.Q + 3 * net.HD: 128}.get(end, 4)
+    end = net.Q + net.HD * {0: 1, 128: 3, 4: 5}[kind]
+    s['ga'] = torch.cat([a[:net.Q], vectors(a[net.Q:end]), a[end:]])
+    s['gb'] = torch.cat([vectors(s['gb'][:n]), s['gb'][n:]])
+    s['gx'], s['gd'], s['hid'] = s['gx'][r], s['gd'][:, r], s['hid'].gather(1, h)
+    back = pairs(torch.arange(h.shape[1], device=dev)).argsort()  # where a column is now
+    s['gm'] = s['gm'].gather(1, back[pairs(h)])
+    return s
+
+
+def rows8(x):
+    """Rows of 8-bit numbers with a size of their own, as the engine keeps them."""
+    unit = x.abs().amax(-1, keepdim=True) / 127 + 1e-30
+    return (x / unit).round() * unit
+
+
+def small(x):
+    """In main memory, with 8 bits if they are enough."""
+    return x.to(torch.int8).cpu().numpy() if x.abs().max() < 128 else x.cpu().numpy()
+
+
+def parts_of(m, e=0, unit=1.):
+    f = lambda x: x.cpu().numpy()
+    return small(m.q[e]), f(m.kind[e]), f(.25 * m.c[e] * unit), f(m.b[e] * unit)
+
+
+def run(files, S, train, test, names, o):
+    net = Net(files.config, train.shape[1])
+    T, D, E, count = net.T, net.D, net.E + 1, o.layers or net.count
+    ids = torch.as_tensor(np.concatenate([train, test]), device=dev).long().flatten()
+    N, Nt = len(ids), train.size
+    out = Output(o.parts) if o.parts else None
+    f = lambda x: x.float().cpu().numpy()
+    rate, start, step, resid = Report(), time.time(), o.step, S['resid'].to(dev)
+    half = torch.bfloat16
+    store = lambda: torch.empty(N, BRANCHES, D, dtype=half, pin_memory=True)
+    X, Y = store(), store()  # teacher X, student Y
+    log(f'{N} tokens, states ready after {time.time() - start:.0f} s')
+    table, head, ends = files('embed.weight')[:, resid], files('head.weight')[:, resid], Head(files, net)
+    ends.reorder(resid)
+    likely = S['p'].to(dev).clamp(min=0) + o.floor
+    whole = lambda k: S[k].to(dev)[resid][:, resid]
+    first, second = Table(table, whole('emb'), likely, o), Table(head, whole('head'), likely, o)
+    rate.add('t', first.bits, table.numel())
+    rate.add('h', second.bits, table.numel())
+    log(f'token tables: {rate}')
+    near = first.table()
+    for s in chunks(N, 1 << 16):
+        X[s] = table[ids[s]][:, None].expand(-1, BRANCHES, -1).to(half)
+        Y[s] = near[ids[s]][:, None].expand(-1, BRANCHES, -1).to(half)
+    tables = (head.cpu(), ends.last), (second.table().cpu(), ends.last)
+    record = dict(norm=f(ends.last * second.a), input=f(first.a), table=second.parts(), first=first.parts(),
+                  mix=f(ends.fn[0]), base=f(ends.fn[1]), speeds=net.speeds, config=files.config,
+                  note={k: v for k, v in vars(o).items() if k in ('step', 'dense', 'table', 'rows')})
+    if out:
+        pickle.dump(record, open(f'{o.parts}/whole.pickle', 'wb'), 4)
+    del table, head, near, first, second
+    CH, PART = chunks(Nt, 16 * T) + [slice(Nt + t.start, min(N, Nt + t.stop)) for t in chunks(N - Nt, 16 * T)], 1 << 15
+    unit = lambda imp: .5 / imp.sqrt()
+    room = lambda n=D: torch.empty(N, n, dtype=half, device=dev)
+    up_ = lambda x: x.to(dev, non_blocking=True).float()
+
+    for i, L in Loader(files, net, range(count)):
+        tick, laps = time.time(), []
+
+        def lap(name):
+            torch.cuda.synchronize()
+            laps.append(f'{name} {time.time() - tick - sum(x for _, x in times):.0f}')
+            times.append((name, time.time() - tick - sum(x for _, x in times)))
+        times = []
+        torch.cuda.reset_peak_memory_stats()
+        s = ordered(S, net, i)
+        L.reorder(net, resid, s['value'], s['hidden'])
+        lap('load')
+
+        def product(part, m, W0, imp, pull=None):
+            """Fits and rounds matrices [E, inputs, outputs]. imp: importance of the outputs."""
+            m = m if isinstance(m, list) else [m]
+            xx, xy, mx, my = (torch.stack(v) for v in zip(*[x.moments() for x in m]))
+            unused = imp <= 0
+            if unused.any():  # outputs that short texts do not use: the same relative error as the others
+                size = ((xx @ W0) * W0).sum(1)
+                imp = torch.where(unused, (imp * size)[~unused].median() / size, imp)
+            W, U = fit(xx, xy, W0, o.damp, pull or o.damp)
+            p = Matrix(W, U, o.dense * step * U.diagonal(dim1=1, dim2=2), unit(imp), o.lam)
+            rate.add(part, p.bits.sum(), W0.numel())
+            return p.center(mx, my)
+
+        # what the attention receives
+        xs, xt, after, c = room(), room(), room(2 * 4), torch.empty(N, 2, 4, 4, device=dev)
+        for t in CH:
+            for j, (Z, to) in enumerate(((Y, xs), (X, xt))):
+                x, w, c[t, j] = net.mix(up_(Z[t]), L.HA)
+                to[t], after[t, 4 * j:4 * j + 4] = (net.norm(x) * L.n1).to(half), w.to(half)
+        lap('mix')
+        m = Sums(*L.A.shape)
+        for t in CH:
+            if t.start < Nt:
+                m.add(xs[t].float(), xt[t].float() @ L.A)
+        seen = s['ga'] > 0
+        imp = torch.where(seen, s['ga'] + .1 * s['ga'][seen].mean(), 0.)
+        fa = product('a', m, L.A[None], imp[None])
+        # queries
+        m = Sums(*L.B.shape)
+        for t in CH:
+            if t.start < Nt:
+                m.add(net.queries(fa(xs[t].float())[:, :net.Q], L), net.queries(xt[t].float() @ L.A[:, :net.Q], L) @ L.B)
+        seen = s['gb'] > 0
+        imp = torch.where(seen, s['gb'] + .1 * s['gb'][seen].mean(), 0.)
+        fb = product('b', m, L.B[None], imp[None])
+        lap('ab')
+        # the way back
+        m, yt = [Sums(*L.OA.shape[1:]) for _ in range(net.groups)], room(L.OB.shape[0])
+        student = lambda t: net.attention(fa(xs[t].float()), L, fb, rows8)
+        for t in CH:
+            y = net.back(net.attention(xt[t].float() @ L.A, L, lambda q: q @ L.B), L)
+            yt[t] = y.to(half)
+            if t.start < Nt:
+                for g, (x, z) in enumerate(zip(student(t).chunk(net.groups, 1), y.chunk(net.groups, 1))):
+                    m[g].add(x, z)
+        fo = product('o', m, L.OA, fisher(s['go'].view(net.groups, -1)))
+        lap('o')
+        # its last product: towards the states of the teacher
+        m, ys = Sums(*L.OB.shape), room(L.OB.shape[0])
+        zs, zt = room(), room()
+        after2, c2 = room(4), torch.empty(N, 4, 4, device=dev)
+        for t in CH:
+            y = student(t)
+            y = torch.cat([fo(x, g) for g, x in enumerate(y.chunk(net.groups, 1))], 1)
+            ys[t] = y.to(half)
+            want = net.join(yt[t].float() @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
+            X[t] = want.to(half)
+            x, w, k = net.mix(want, L.HF)
+            zt[t] = (net.norm(x) * L.n2).to(half)
+            if t.start < Nt:
+                w, size = after[t, :4].float(), want.square().mean((1, 2))
+                left = want - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
+                p = w.square().sum(1)
+                left = torch.einsum('nb,nbd->nd', w, left) / (p + 1e-3 * p.mean())[:, None]
+                m.add(y, left, p / p.mean() * (size.mean() / size))
+        fx = product('x', m, L.OB[None], fisher(s['gx'])[None], o.pull)
+        for t in CH:
+            h = net.join(fx(ys[t].float()), up_(Y[t]), after[t, :4].float(), c[t, 0])
+            Y[t] = h.to(half)
+            x, w, c2[t] = net.mix(h, L.HF)
+            zs[t], after2[t] = (net.norm(x) * L.n2).to(half), w.to(half)
+        lap('x')
+        del xs, xt, ys, yt, after, c, m
+        # routes
+        m = Sums(D, L.R.shape[1])
+        for t in CH:
+            if t.start < Nt:
+                m.add(zs[t].float(), zt[t].float() @ L.R)
+        base, xy, mean, my = m.moments()
+        W, U = fit(base[None], xy[None], L.R[None], o.damp, o.damp)
+        common = step * U.diagonal(dim1=1, dim2=2)  # the scales of the inputs, the same for all experts
+        fr = Matrix(W, U, common, o.router * unit(fisher(s['gr']))[None], o.lam, True).center(mean[None], my[None])
+        rate.add('r', fr.bits.sum(), L.R.numel())
+        idx, share = net.route(torch.cat([fr(zs[t].float()) for t in CH]), L, ids)
+        ix, sx = net.route(torch.cat([zt[t].float() @ L.R for t in CH]), L, ids)
+        agree = (idx[Nt:, :net.top, None] == ix[Nt:, None, :net.top]).any(2).float().mean().item()
+        rows, trows = groups(idx, E), groups(ix, E)
+        uses = torch.tensor([(r < Nt).sum().item() for r, _ in rows], device=dev).float()
+        h, w = net.hidden, 2 * net.hidden
+        # importance of the columns: given that the expert is used, times how often that is
+        ns, power, gm = s['uses'], s['power'], s['gm'] * S['N']
+        x = gm[:-1].view(E - 1, -1, 2, 16)
+        typical = (x.sum((0, 1, 3)) / ns[:-1].sum() / h)[None, :, None].expand(h // 16, 2, 16).flatten()
+        often = (uses / Nt).clamp(min=1 / Nt)
+        cm = unit(fisher((gm + 64 * typical) / (ns[:, None] + 64)) * often[:, None])
+        gd = s['gd'] * S['N']
+        per = torch.where(ns > 0, power / ns.clamp(min=1), power[:-1].sum() / ns[:-1].sum())
+        cd = unit(fisher(gd[:-1].sum(0) / power[:-1].sum()) * (per * often)[:, None])
+        cd[-1] = unit(fisher(gd[-1] / ns[-1]))
+        cm[-1], cd[-1] = (o.dense * x for x in (cm[-1], cd[-1]))
+        del gm, gd, x
+        force = after2.float().square().sum(1)  # of the results of the experts in the states
+        force = force / force[:Nt].mean()
+        lap('r')
+        # one pass over the experts of the teacher: their results with its routes, and with those of the student
+        ft, fs = torch.zeros_like(zt), torch.zeros_like(zt)
+        order = [slice(E - 1, E)] + chunks(E - 1, o.group)
+        ms, blobs, bits_m, bits_d = {}, [None] * E, torch.zeros(E, device=dev), torch.zeros(E, device=dev)
+
+        def gates(part):
+            sums = []
+            for e in range(part.start, part.stop):
+                M, W = L.m(e), L.d(e)
+                (row, slot), (trow, tslot) = rows[e], trows[e]
+                both, at = torch.cat([row, trow]).unique(return_inverse=True)
+                a, b = (torch.zeros(len(both), device=dev) for _ in 'ab')
+                a[at[:len(row)]], b[at[len(row):]] = share[row, slot], sx[trow, tslot]
+                m = Sums(D, w)
+                for t in chunks(len(both), PART):
+                    r, g = both[t], a[t]
+                    y = zt[r].float() @ M
+                    v = net.gated(y) @ W
+                    fs.index_add_(0, r, (v * g[:, None]).to(half))
+                    ft.index_add_(0, r, (v * b[t, None]).to(half))
+                    k = (r < Nt) & (g > 0)
+                    m.add(zs[r[k]].float(), y[k], g[k].square() * force[r[k]])
+                a, b, mu, my = m.moments()
+                ne = m.w**2 / max(m.w2, 1e-30)
+                n0 = o.prior  # as if n0 more usual tokens agreed with the teacher
+                a, b = (ne * a + n0 * base) / (ne + n0), (ne * b + n0 * base @ M) / (ne + n0)
+                if ne < 1:
+                    mu, my = mean, mean @ M
+                sums.append((a, b, mu, my))
+            return [torch.stack(v) for v in zip(*sums)]
+
+        for part in order:
+            xx, xy, mx, my = gates(part)
+            W, U = fit(xx, xy, torch.stack([L.m(e) for e in range(part.start, part.stop)]), o.damp, o.damp)
+            ms[part.start] = Matrix(W, U, common, cm[part], o.lam, True).center(mx, my, mean[None])
+            bits_m[part] = ms[part.start].bits
+            del W, U, xx, xy
+        lap('m')
+        # the error that is left if the experts of the student work as those of the teacher
+        left = room()
+        for t in CH:
+            x, w4, k = net.mix(up_(X[t]), L.HF)
+            want = net.join(ft[t].float(), up_(X[t]), w4, k)
+            X[t] = want.to(half)
+            a = after2[t].float()
+            p = a.square().sum(1)
+            y = torch.einsum('nb,nbd->nd', a, want - torch.einsum('njk,njd->nkd', c2[t], up_(Y[t])))
+            y = (y - p[:, None] * fs[t].float()) / (p + 1e-3 * p.mean())[:, None]
+            left[t] = (y * o.correct / share[t].square().sum(1, keepdim=True)).to(half)
+        del ft, fs
+        lap('left')
+        got = torch.zeros_like(zt)
+        for part in order:
+            mm, sums, hs = ms.pop(part.start), [], []
+            for e in range(part.start, part.stop):
+                row, slot = rows[e]
+                M, W, m = L.m(e), L.d(e), Sums(h, h + D)
+                hs.append([])
+                for t in chunks(len(row), PART):
+                    r, g = row[t], share[row[t], slot[t]]
+                    v, k = net.gated(mm(zs[r].float(), e - part.start)), r < Nt
+                    hs[-1].append(v if e < E - 1 else None)
+                    y = net.gated(zt[r[k]].float() @ M)
+                    r, g, v = r[k], g[k], v[k]
+                    m.add(v, torch.cat([y, left[r].float() * g[:, None]], 1), g.square() * force[r])
+                a, b, mu, my = m.moments()
+                b, my = b[:, :h] @ W + b[:, h:], my[:h] @ W + my[h:]
+                ne = m.w**2 / max(m.w2, 1e-30)
+                n0, dia = o.prior / 4, torch.diag(s['hid'][e] + 1e-12)
+                sums.append(((ne * a + n0 * dia) / (ne + n0), (ne * b + n0 * dia @ W) / (ne + n0), mu, my))
+            xx, xy, mx, my = [torch.stack(v) for v in zip(*sums)]
+            W, U = fit(xx, xy, torch.stack([L.d(e) for e in range(part.start, part.stop)]), o.damp, o.pull)
+            p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), cd[part], o.lam).center(mx, my)
+            bits_d[part] = p.bits
+            for e in range(part.start, part.stop):
+                (row, slot), j = rows[e], e - part.start
+                for t, v in zip(chunks(len(row), PART), hs[j]):
+                    r, g = row[t], share[row[t], slot[t]]
+                    v = net.gated(mm(zs[r].float(), j)) if v is None else v
+                    got.index_add_(0, r, (p(v, j) * g[:, None]).to(half))
+                if out:
+                    size = 2.**p.a[j].max().log2().floor().item()  # numbers with 16 bits for the scales of the units
+                    blobs[e] = (parts_of(mm, j), parts_of(p, j, size)[:3] + (f(p.b[j]),),
+                                np.concatenate([f(p.zero[j] * p.a[j] / size), f(p.a[j] / size)]))
+            del W, U, xx, xy, p, hs, mm, sums
+        for k, x, n in (('m', bits_m, w * D), ('d', bits_d, h * D)):
+            rate.add(k, x[:-1].sum(), (E - 1) * n)
+            rate.add(k + '*', (x * uses)[:-1].sum() / uses[:-1].sum(), n)
+            rate.add('s', x[-1], n)
+        lap('d')
+        for t in CH:
+            Y[t] = net.join(got[t].float(), up_(Y[t]), after2[t].float(), c2[t]).to(half)
+        if out:
+            g = lambda x: f(x)
+            size = fx.a[0]
+            back = [(q, k, c_ * f(z), (b - f(fx.zero[0]).reshape(net.groups, -1)[j]) * f(z)) for j, ((q, k, c_, b), z) in
+                    enumerate(zip([parts_of(fo, e) for e in range(net.groups)], size.view(net.groups, -1)))]
+            record = dict(kind=L.kind, sizes=L.sizes, a=parts_of(fa), b=parts_of(fb), o=back, x=parts_of(fx),
+                          r=parts_of(fr), n1=g(L.n1 * fa.a[0]), z1=g(fa.zero[0] * fa.a[0]), qn=g(L.qn * fb.a[0]),
+                          zb=g(fb.zero[0] * fb.a[0]), ao=g(fo.a), zo=g(fo.zero * fo.a), n2=g(L.n2 * common[0]),
+                          z2=g(mean * common[0]), kn=g(L.kn), sink=g(L.sink), ha=[g(x) for x in L.HA],
+                          hf=[g(x) for x in L.HF], bias=None if L.bias is None else g(L.bias),
+                          hash=None if L.hash is None else L.hash.to(torch.uint8).cpu().numpy())
+            if L.kind:
+                record.update(cn=g(L.cn), place=g(L.place))
+            if L.kind == 4:
+                record.update(icn=g(L.icn), iplace=g(L.iplace))
+            out.layer(i, record, blobs)
+        del got, left, zs, zt, rows, trows, base, blobs, after2, c2
+        lap('end')
+        if i % o.every == 0 or i + 1 == count:
+            d = torch.cat([(up_(Y[t]) - up_(X[t])).square().sum((1, 2)) / up_(X[t]).square().sum((1, 2)) for t in CH])
+            d = d.view(-1, T).mean(1)
+            d, new = d[:len(train)], d[len(train):]
+            asks = torch.tensor([x == 'mmlu' for x in names], device=dev)
+            log(f'layer {i}: {rate} | error {d.mean():.4f} new text {new[~asks].mean():.4f} exam '
+                f'{new[asks].mean():.4f} same experts {agree:.3f} | {time.time() - tick:.0f} s ({", ".join(laps)}), '
+                f'{torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
+    bits, weights = rate.total()
+    log(f'{bits / 8e9:.3f} GB for {weights / 1e9:.2f} billion weights, {bits / weights:.3f} bits for each, '
+        f'{time.time() - start:.0f} s')
+    if count == net.count:
+        a, b = (torch.cat([ends(up_(Z[t])) for t in CH if t.start >= Nt]) for Z in (X, Y))
+        compress.compare(*[[x.to(dev) for x in y] for y in tables], net, a, b, ids[Nt:], names)
+    if out:
+        out.last.result()
+        log(f'{o.parts} is complete')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0],
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -363,6 +824,22 @@ def main():
     p.add_argument('--tests', type=int, default=2, help='texts of every kind for the test')
     p.add_argument('--exam', type=int, default=24, help='texts with exam questions for the test')
     p.add_argument('--layers', type=int, default=0, help='stop after so many layers')
+    p.add_argument('--statistics', help='file of the statistics')
+    p.add_argument('--rows', type=int, default=1024, help='sample texts, a multiple of 16. 64 are enough for the '
+                                                          'statistics')
+    p.add_argument('--parts', help='folder for finished layers')
+    p.add_argument('--step', type=float, default=3.2e-6, help='harm that a rounding may do. Less makes a larger file')
+    p.add_argument('--dense', type=float, default=1.5, help='times the step for the weights that every token needs')
+    p.add_argument('--table', type=float, default=5e-6, help='step of the token tables')
+    p.add_argument('--floor', type=float, default=4e-6, help='least importance of a token')
+    p.add_argument('--router', type=float, default=.125, help='times the step for the outputs of the router')
+    p.add_argument('--lam', type=float, default=.5, help='price of a bit in steps^2')
+    p.add_argument('--damp', type=float, default=.1, help='pull to the original weights, and noise on the inputs')
+    p.add_argument('--pull', type=float, default=.3, help='the same for what goes into the residual stream')
+    p.add_argument('--prior', type=float, default=1024, help='usual tokens that count for every expert, too')
+    p.add_argument('--correct', type=float, default=1, help='share of the earlier errors that a layer corrects')
+    p.add_argument('--group', type=int, default=16, help='experts at the same time')
+    p.add_argument('--every', type=int, default=1, help='layers between tests')
     o = p.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = True
     files, data = Files(o.model), np.load(o.data)
@@ -372,6 +849,11 @@ def main():
     test, names = data['test'][pick, :o.length], names[pick]
     if o.what == 'check':
         return check(files, test, names, o.layers)
+    train = data['train'][:, :o.length]
+    if o.what == 'statistics':
+        return statistics(files, train[-o.rows:], o.statistics, o.layers)
+    log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
+    run(files, torch.load(o.statistics, mmap=True), train[:o.rows], test, names, o)
 
 
 if __name__ == '__main__':
