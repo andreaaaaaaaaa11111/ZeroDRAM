@@ -647,8 +647,8 @@ def apart(text, make, mean, U, total, weight, most=1 << 15):
 
     With the inputs x and the weights w of a text and the second moments A of all texts, H = w^.5 x inv(A) x' w^.5 says how
     much the results depend on the targets of the text itself. Without it, inv(I-H) times as much would be left between
-    targets and results. The errors of the rounding have the shape of inv(A), so without the text they would be inv(I-H)^.5
-    times as large.
+    targets and results. The errors of the rounding are about step * (x inv(A) x')^.5. Without the text this is larger, for
+    every sample by a factor of its own.
 
     text: numbers of the texts, ascending. make(places) returns inputs, weights, targets, results of the fit and those of the
     rounded weights. U'U = inv(A). total: sum of the weights, with those of the prior. weight: without. Yields places and
@@ -674,14 +674,12 @@ def apart(text, make, mean, U, total, weight, most=1 << 15):
             return o
 
         v = pad(torch.cat([exact(x - mean, U.T) * (root / total**.5), root / weight**.5], 1))
-        K, info = torch.linalg.cholesky_ex(torch.eye(c, device=dev) - .9 * exact(v, v.transpose(1, 2)))
+        H = .9 * exact(v, v.transpose(1, 2))
+        K, info = torch.linalg.cholesky_ex(torch.eye(c, device=dev) - H)
         K[info > 0] = torch.eye(c, device=dev)
         K = torch.cholesky_inverse(K)
-        t = K.diagonal(dim1=1, dim2=2).sum(1) - c
-        size = (t / (K.square().sum((1, 2)) - t - c).clamp(min=1e-9)).clamp(0, 1).sqrt()
-        left = exact(K, pad(root * (y - fitted)) + size[:, None, None] * pad(root * (fitted - got)))
-        if os.environ.get('DEBUG') and K.diagonal(dim1=1, dim2=2).max() > 10.5:
-            log(f'too large: {K.diagonal(dim1=1, dim2=2).max().item():.3f}, {info.sum().item()} failed')
+        more = ((K.diagonal(dim1=1, dim2=2) - 1) / (H.diagonal(dim1=1, dim2=2) + 1e-9)).clamp(1, 4).sqrt()
+        left = exact(K, pad(root * (y - fitted))) + more[:, :, None] * pad(root * (fitted - got))
         yield at, y - left[here] / root
         a = b
 
