@@ -3,8 +3,8 @@
     q4net.py MODEL TEXTS.npz OLD_TOKENIZER [--rows 4] [--exam 48] VARIANT ...
 
 VARIANT: a list of changes separated by commas, such as table=.3 (error of the n-gram table, relative to its energy),
-share=.07 (experts with less are left out), half=1 (states of the recurrent layers with 16 bits). The first pass is
-always the original."""
+share=.07 (experts with less are left out), half=1 (states of the recurrent layers with 16 bits), experts=.05 and
+dense=.01 (error of these matrices, relative to the energy of each of their rows). The first pass is always the original."""
 import argparse
 import concurrent.futures
 import json
@@ -212,6 +212,8 @@ class Net:
         p = score.softmax(-1)
         if share:
             idx = idx.masked_fill(p < share, len(t['mlp.experts.down_proj']))
+            self.used = getattr(self, 'used', 0) + float((p >= share).sum(-1).float().mean())
+            self.times = getattr(self, 'times', 0) + 1
         y = F.silu(x @ t['mlp.shared_expert.gate_proj'].T) * (x @ t['mlp.shared_expert.up_proj'].T)
         y = y @ t['mlp.shared_expert.down_proj'].T * torch.sigmoid(x @ t['mlp.shared_expert_gate'].T)
         flat = idx.flatten()
@@ -261,6 +263,24 @@ def blurred(e, error, seed=0):
     r = torch.Generator().manual_seed(seed)
     size = e.square().mean().sqrt()
     return e * (1 - error) + (error * (1 - error))**.5 * size * torch.randn(e.shape, generator=r)
+
+
+class Spoiled:
+    """A layer with errors in its matrices."""
+
+    def __init__(self, layer, v, seed):
+        self.linear, self.t = layer.linear, dict(layer.t)
+        r = torch.Generator(dev).manual_seed(seed)
+        for k, x in layer.t.items():
+            error = v.get('experts' if 'mlp.experts' in k else 'dense', 0)
+            if error and x.ndim > 1 and x.shape[-1] > 16 and 'conv' not in k:
+                y = x.float()
+                size = y.square().mean(-1, keepdim=True).sqrt()
+                y = y * (1 - error) + (error * (1 - error))**.5 * size * torch.randn(y.shape, generator=r, device=dev)
+                self.t[k] = y.to(x.dtype)
+
+    def __getitem__(self, k):
+        return self.t[k]
 
 
 def compare(head, X, Y, ids, names, exam):
@@ -334,13 +354,15 @@ def main():
             e = None
             if i + 1 in c['ple_layer_ids']:
                 e = blurred(table.float(), v['table'], 1) if 'table' in v else table
-            net.layer(i, t, h, e, v)
+            net.layer(i, Spoiled(t, v, i) if 'experts' in v or 'dense' in v else t, h, e, v)
         far = [float((h - H[0]).square().sum() / H[0].square().sum()) for h in H[1:]]
         if i % 8 == 7 or i < 2:
             log(f'layer {i}: rms {H[0].square().mean().sqrt():.3f} errors ' + ' '.join(f'{x:.4f}' for x in far))
     t = {k[len(P):].removesuffix('.weight'): files(k, dev).float() for k in files.where if k.startswith(P + 'hyper_connection_mixer')}
     ends = [net.end(t, h) for h in H]
     head = files('lm_head.weight', dev).float()
+    if hasattr(net, 'used'):
+        log(f'experts per token and layer with a limit: {net.used / net.times:.2f}')
     for v, y in zip(['the original', *o.variant], ends):
         log(f'{v}: ' + compare(head, ends[0], y, ids, names, exam))
 
