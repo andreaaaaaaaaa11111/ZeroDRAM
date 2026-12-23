@@ -2,9 +2,9 @@
 
 Piccoli modelli linguistici su un Mac, o su un altro computer arm64, con pochissima memoria. *([English](README.md))*
 
-ZeroDRAM esegue SmolLM2-135M, un modello di chat con 135 milioni di parametri, con un picco di **@@peak@@ MB di memoria per l'intero
-processo**: pesi, conversazione, tokenizer e programma. In questo modo scrive circa @@speed_low@@ token al secondo. Senza limite lo stesso file
-arriva a circa @@speed_high@@. Le risposte sono le stesse nei due casi, bit per bit.
+ZeroDRAM esegue SmolLM2-135M, un modello di chat con 135 milioni di parametri, con un picco di **@@peak_it@@ MB di memoria per l'intero
+processo**: pesi, conversazione, tokenizer e programma. In questo modo scrive circa @@speed_low@@ token al secondo. Senza limite, e con la forma
+`-fast` del file, più grande, arriva a circa @@speed_high@@. Le risposte sono le stesse nei due casi, bit per bit.
 
 @@table_main_it@@
 
@@ -22,7 +22,7 @@ riprendersi. Misure su un MacBook Air M4, con risposte intere a otto domande. Tu
 * **Un passaggio, più token.** Rileggere i pesi per un solo token sarebbe uno spreco. Il programma quindi prova a indovinare i token successivi,
   dal testo stesso, da una tabella nel file dei pesi o con un modello più piccolo, e li verifica tutti in un passaggio. Un'ipotesi
   sbagliata costa un po' di tempo e non cambia mai la risposta.
-* **File compatti.** Un compressore scritto per questo motore salva il modello da 135M in 65 MB. Nelle nostre misure è più vicino
+* **File compatti.** Un compressore scritto per questo motore salva il modello da 135M in 67 MB. Nelle nostre misure è più vicino
   all'originale della solita versione INT8 da 135 MB: sui libri, su altre lingue e, per divergenza, anche nelle chat.
 
 [docs/architecture.md](docs/architecture.md) spiega il motore e [docs/compression.md](docs/compression.md) il compressore (in inglese).
@@ -47,7 +47,7 @@ secondi. Senza `EXACT=1` lo script crea anche il file compatto, in circa mezz'or
 |---|---|---|
 | pesi | quelli INT8 della versione pubblica, invariati | interi calcolati dal compressore in `python/zerodram/compress.py` |
 | risultati | gli stessi della versione pubblica, bit per bit¹ | vicini all'originale in virgola mobile |
-| 135M, 360M | 93 MB, 229 MB | 65 MB, @@size360@@ MB |
+| 135M, 360M | 95 MB, 231 MB | 67 MB, @@size360@@ MB |
 | memoria di una conversazione | @@kv_exact@@ KB per token (135M) | 7,9 KB per token |
 
 ¹ Con `domain='prompt'` nell'interfaccia Python, l'aritmetica di ONNX Runtime. Il programma e il server usano invece una scala per ogni token,
