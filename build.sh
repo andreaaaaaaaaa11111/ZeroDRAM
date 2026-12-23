@@ -3,16 +3,17 @@
 #
 #   ./build.sh [OUTPUT DIRECTORY] [EXTRA COMPILER FLAGS]
 #
-# On x86-64 it also needs AVX2 and the headers of SIMDe (https://github.com/simd-everywhere/simde): SIMDE=DIRECTORY.
+# ARCH=x86_64 on a Mac with an Apple chip: for Rosetta, to test the other kernels.
 set -eu
 cd "$(dirname "$0")"
 out=${1:-python/zerodram}
 shift || true
-arch=$(uname -m)
+arch=${ARCH:-$(uname -m)}
 case $arch in
 arm64 | aarch64) base=(-march=armv8.2-a+dotprod) crypto=(-march=armv8.2-a+dotprod+crypto) ;;
 x86_64)
-    base=(-march=x86-64-v3 "-I${SIMDE:-third_party/simde}") crypto=("${base[@]}" -maes)
+    base=(-march=x86-64-v3) crypto=(-march=x86-64-v3 -maes)
+    [[ $(uname) = Darwin ]] && base+=(-arch x86_64) crypto+=(-arch x86_64)
     ;;
 *)
     echo 'ZeroDRAM needs an arm64 CPU with dot product instructions, or an x86-64 CPU with AVX2.' >&2
@@ -24,8 +25,12 @@ cxx=${CXX:-c++}
 flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC "${base[@]}" "$@")
 if [[ $(uname) = Darwin ]]; then
     kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
-    wide=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
-    matrix=(-march=armv8.6-a+sme2)       # used only if the CPU has the matrix unit
+    if [[ $arch = arm64 ]]; then
+        wide=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
+        matrix=(-march=armv8.6-a+sme2)       # used only if the CPU has the matrix unit
+    else
+        wide=("${base[@]}") matrix=("${base[@]}")
+    fi
 else
     kind=(-shared -Wl,-soname,libzerodram.so) ext=so
     wide=("${base[@]}")

@@ -4,7 +4,9 @@
 #include "unroll.hpp"
 #include "port.hpp"
 #include <random>
-#if defined(__linux__) && defined(__aarch64__)
+#if defined(__x86_64__)
+#include <cpuid.h>
+#elif defined(__linux__)
 #include <sys/auxv.h>
 #endif
 namespace zd {
@@ -13,13 +15,25 @@ enum Feature { AES = 3, SHA = 6 };
 
 bool has(Feature f) {
 #if defined(__x86_64__)
-    return f == AES && __builtin_cpu_supports("aes");
+    unsigned a, b, c = 0, d;
+    return f == AES && __get_cpuid(1, &a, &b, &c, &d) && c >> 25 & 1;
 #elif defined(__linux__)
     return getauxval(AT_HWCAP) >> f & 1;
 #else
     return f >= 0;
 #endif
 }
+
+// Rounds of AES: nine turns, then the last one.
+#if defined(__x86_64__)
+inline __m128i turn(__m128i b, __m128i k) { return _mm_aesenc_si128(_mm_xor_si128(b, k), _mm_setzero_si128()); }
+
+inline __m128i last(__m128i b, __m128i k, __m128i end) { return _mm_aesenclast_si128(_mm_xor_si128(b, k), end); }
+#else
+inline uint8x16_t turn(uint8x16_t b, uint8x16_t k) { return vaesmcq_u8(vaeseq_u8(b, k)); }
+
+inline uint8x16_t last(uint8x16_t b, uint8x16_t k, uint8x16_t end) { return veorq_u8(vaeseq_u8(b, k), end); }
+#endif
 } // namespace
 
 Cipher::Cipher() {
@@ -48,11 +62,10 @@ void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out
         for (int i = 0; i < 9; i++) {
             const uint8x16_t r = k[i];
             UNROLL
-            for (int j = 0; j < N; j++) b[j] = vaesmcq_u8(vaeseq_u8(b[j], r));
+            for (int j = 0; j < N; j++) b[j] = turn(b[j], r);
         }
         UNROLL
-        for (int j = 0; j < N; j++)
-            vst1q_u8(out + 16 * j, veorq_u8(vld1q_u8(in + 16 * j), veorq_u8(vaeseq_u8(b[j], k[9]), k[10])));
+        for (int j = 0; j < N; j++) vst1q_u8(out + 16 * j, veorq_u8(vld1q_u8(in + 16 * j), last(b[j], k[9], k[10])));
         in += 16 * N;
         out += 16 * N;
         n -= 16 * N;
@@ -61,6 +74,9 @@ void Cipher::apply(uint64_t number, uint64_t at, const uint8_t* in, uint8_t* out
     while (n) run.template operator()<1>();
 }
 
+#if defined(__x86_64__)
+bool Sha::fast(const uint8_t*, size_t) { return false; }
+#else
 bool Sha::fast(const uint8_t* p, size_t n) {
     static const bool on = has(SHA);
     if (!on) return false;
@@ -86,4 +102,5 @@ bool Sha::fast(const uint8_t* p, size_t n) {
     vst1q_u32(h + 4, e);
     return true;
 }
+#endif
 } // namespace zd

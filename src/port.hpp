@@ -1,4 +1,4 @@
-// The instructions of 64-bit ARM CPUs. On x86-64 the SIMDe library makes them from those of the CPU: the same numbers.
+// What depends on the CPU: vector instructions and a few others.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -6,9 +6,7 @@
 #include <arm_acle.h>
 #include <arm_neon.h>
 #else
-#define SIMDE_ENABLE_NATIVE_ALIASES
-#include <immintrin.h>
-#include <simde/arm/neon.h>
+#include "x86.hpp"
 #endif
 
 namespace zd {
