@@ -86,7 +86,7 @@ private:
 // CPUs have no instructions for SHA-256, and would need seconds for the whole.
 class Seal {
 public:
-    explicit Seal(bool large) : large(large) {}
+    explicit Seal(bool model) : large(model) {}
 
     // The bytes in the order of the file, first the header.
     void add(const uint8_t* p, size_t n) {
