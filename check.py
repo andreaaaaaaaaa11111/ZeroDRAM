@@ -38,6 +38,8 @@ log('engine against simulation:', np.array2string(np.sort(error), precision=6), 
 log('simulation against the original:', np.median(other))
 p = (torch.tensor(x, device=dev) * last @ head.T).log_softmax(-1)
 q = torch.tensor(np.stack(scores), device=dev).log_softmax(-1)
-log(f'KL of the engine {(p.exp() * (p - q)).sum(-1).mean().item():.4f}')
+own = torch.tensor(np.stack([m.scores((a * norm).astype('f4')) for a in y]), device=dev).log_softmax(-1)
+kl = lambda q: (p.exp() * (p - q)).sum(-1).mean().item()
+log(f'KL at these places: engine {kl(q):.4f}, simulation {kl(own):.4f}')
 if len(sys.argv) > 6:
     np.savez(sys.argv[6], states=h, scores=np.stack(scores).astype('f2'))
