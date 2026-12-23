@@ -172,3 +172,16 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
   buffer) and `give` returns it. Grow `held` at the start of a pass while before/R <= held. Then the automatic limit can use it too
   (main.cpp: a.ram = true is not needed any more).
 * Review of the 2.0 code finished except tests/cuda.hpp. main.cpp, cuda.cu, tokenizer fixes are pushed (large e695be4).
+
+## Dec 23, 20:47 UTC: run C (new mix texts4, final settings)
+
+* 10.636 GB of weights, 2.787 bits, 1,801 s. Layer 47: a 5.48 o 4.59 r 8.35 m 2.54 m* 3.00 d 2.90 d* 3.40, 6.61 experts per token,
+  error .0143 / new .0256 / exam .0549.
+* First 24 test texts (simulation): KL chat .0248 world .0543 code .0375 math .0397 web .0476 wiki .0646, all .0447 (B: .0816), loss
+  1.6364 -> 1.6569, same first choice .926; mmlu KL .0844, right answers .760 (original .790). The encyclopedia in other languages is
+  as good as the rest now.
+* GGUF on the unused texts (--after 4): UD-IQ2_M all .0718, loss 1.5139, .901, right .763; UD-Q3_K_XL chat .0363 world .0516 code .0214
+  math .0186 web .0265 wiki .0530 mmlu .0428, all .0346, loss 1.4868, .930, right .785 (original 1.4667, .788).
+* check.py on B0 (320 places): engine against simulation median .0107, simulation against the original .0120, KL engine .0732,
+  simulation .0657. The engine agrees with the numpy reference of the tests, which has the same rounding, so this is probably how
+  strongly routes react to any small change; the simulation has 16-bit states (--fast). To be settled with an exact simulation.
