@@ -638,7 +638,7 @@ def run(files, S, train, test, names, o):
         # its last product: towards the states of the teacher
         m, ys = Sums(*L.OB.shape), room(L.OB.shape[0])
         zs, zt = room(), room()
-        after2, c2 = room(4), torch.empty(N, 4, 4, device=dev)
+        after2, c2, size = room(4), torch.empty(N, 4, 4, device=dev), torch.empty(N, device=dev)
         for t in CH:
             y = student(t)
             y = torch.cat([fo(x, g) for g, x in enumerate(y.chunk(net.groups, 1))], 1)
@@ -646,13 +646,13 @@ def run(files, S, train, test, names, o):
             want = net.join(yt[t].float() @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
             X[t] = want.to(half)
             x, w, k = net.mix(want, L.HF)
-            zt[t] = (net.norm(x) * L.n2).to(half)
+            zt[t], size[t] = (net.norm(x) * L.n2).to(half), want.square().mean((1, 2))
             if t.start < Nt:
-                w, size = after[t, :4].float(), want.square().mean((1, 2))
+                w = after[t, :4].float()
                 left = want - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
                 p = w.square().sum(1)
                 left = torch.einsum('nb,nbd->nd', w, left) / (p + 1e-3 * p.mean())[:, None]
-                m.add(y, left, p / p.mean() * (size.mean() / size))
+                m.add(y, left, p / p.mean() * (size[t].mean() / size[t]))
         fx = product('x', m, L.OB[None], fisher(s['gx'])[None], o.pull)
         for t in CH:
             h = net.join(fx(ys[t].float()), up_(Y[t]), after[t, :4].float(), c[t, 0])
@@ -689,8 +689,10 @@ def run(files, S, train, test, names, o):
         cd[-1] = unit(fisher(gd[-1] / ns[-1]))
         cm[-1], cd[-1] = (o.dense * x for x in (cm[-1], cd[-1]))
         del gm, gd, x
-        force = after2.float().square().sum(1)  # of the results of the experts in the states
-        force = force / force[:Nt].mean()
+        # weights of the tokens: the force of the results of the experts in the states, relative to the size of these
+        force = after2.float().square().sum(1)
+        relative = lambda size: force / size * (Nt / (force / size)[:Nt].sum())
+        near = relative(size)
         lap('r')
         # one pass over the experts of the teacher: their results with its routes, and with those of the student
         ft, fs = torch.zeros_like(zt), torch.zeros_like(zt)
@@ -713,7 +715,7 @@ def run(files, S, train, test, names, o):
                     fs.index_add_(0, r, (v * g[:, None]).to(half))
                     ft.index_add_(0, r, (v * b[t, None]).to(half))
                     k = (r < Nt) & (g > 0)
-                    m.add(zs[r[k]].float(), y[k], g[k].square() * force[r[k]])
+                    m.add(zs[r[k]].float(), y[k], g[k].square() * near[r[k]])
                 a, b, mu, my = m.moments()
                 ne = m.w**2 / max(m.w2, 1e-30)
                 n0 = o.prior  # as if n0 more usual tokens agreed with the teacher
@@ -735,13 +737,14 @@ def run(files, S, train, test, names, o):
         for t in CH:
             x, w4, k = net.mix(up_(X[t]), L.HF)
             want = net.join(ft[t].float(), up_(X[t]), w4, k)
-            X[t] = want.to(half)
+            X[t], size[t] = want.to(half), want.square().mean((1, 2))
             a = after2[t].float()
             p = a.square().sum(1)
             y = torch.einsum('nb,nbd->nd', a, want - torch.einsum('njk,njd->nkd', c2[t], up_(Y[t])))
             y = (y - p[:, None] * fs[t].float()) / (p + 1e-3 * p.mean())[:, None]
             left[t] = (y * o.correct / share[t].square().sum(1, keepdim=True)).to(half)
         del ft, fs
+        near = relative(size)
         lap('left')
         got = torch.zeros_like(zt)
         for part in order:
@@ -756,7 +759,7 @@ def run(files, S, train, test, names, o):
                     hs[-1].append(v if e < E - 1 else None)
                     y = net.gated(zt[r[k]].float() @ M)
                     r, g, v = r[k], g[k], v[k]
-                    m.add(v, torch.cat([y, left[r].float() * g[:, None]], 1), g.square() * force[r])
+                    m.add(v, torch.cat([y, left[r].float() * g[:, None]], 1), g.square() * near[r])
                 a, b, mu, my = m.moments()
                 b, my = b[:, :h] @ W + b[:, h:], my[:h] @ W + my[h:]
                 ne = m.w**2 / max(m.w2, 1e-30)

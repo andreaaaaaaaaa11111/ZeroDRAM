@@ -2776,10 +2776,9 @@ int64_t zd_chat(const zd_model* m, const char* const* roles, const char* const* 
     guard([&] {
         need(m && n > 0, "no messages");
         need(m->text.ready(), "the weight file has no tokenizer");
-        std::vector<int64_t> v;
-        if (std::strcmp(roles[0], "system")) m->text.begin(v);
-        for (int i = 0; i < n; i++) m->text.message(roles[i], texts[i], v);
-        m->text.answer(v);
+        std::vector<Message> talk;
+        for (int i = 0; i < n; i++) talk.push_back({roles[i], texts[i]});
+        const std::vector<int64_t> v = m->text.prompt(talk, false);
         c = int64_t(v.size());
         if (c <= cap) std::copy(v.begin(), v.end(), ids);
     });

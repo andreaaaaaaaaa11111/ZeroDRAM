@@ -59,16 +59,23 @@ struct TextFile {
 // of the single byte tokens and the parts of the merges follow (32 bits, 4-byte aligned), then the names and the
 // default system message. The highest bit of the length of a name: the token is ordinary text. split 1: the text is cut
 // as for Qwen 2, after its characters have been composed.
+// With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
+// the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
+// that choice. Names of tokens in them are these tokens. The default system message comes last.
 struct NamedFile {
-    int32_t mark; // -1. An older section has a positive number here
+    int32_t mark; // -1 or -2. An older section has a positive number here
     int32_t singles, merges, named, names;
-    int32_t start, end;
+    int32_t start, end; // 0 with mark -2
     int32_t split;
     int32_t bytes;
 };
 
 // The characters that belong together become one, where there is one (the normalisation form C of Unicode).
 std::string composed(std::string_view);
+
+struct Message {
+    std::string role, text; // roles: system, user, assistant
+};
 
 class Text {
 public:
@@ -80,9 +87,15 @@ public:
     // special: strings of special tokens in the text become these tokens. Leave it off for text that is not trusted.
     void encode(std::string_view text, bool special, std::vector<int64_t>& out) const;
     void decode(int64_t token, std::string& out) const; // special tokens are left out
-    void message(std::string_view role, std::string_view text, std::vector<int64_t>& out) const;
-    void begin(std::vector<int64_t>& out) const;  // the default system message, if there is one
-    void answer(std::vector<int64_t>& out) const; // the start of the next message of the model
+    // The tokens before the next answer. A chat without a system message gets the default one, if there is one. Thoughts
+    // in earlier answers are left out. think: the model shall write its thoughts first, if it leaves the choice.
+    std::vector<int64_t> prompt(const std::vector<Message>&, bool think) const;
+
+    bool thinks() const { return thoughts; }           // answers can contain thoughts, between THINK and THOUGHT
+    bool choice() const { return !before[1].empty(); } // the caller decides about them
+
+    // An answer begins inside of thoughts, without THINK.
+    bool inside(bool think) const { return choice() ? think : deep; }
 
     // Tokens that are not text. All but the first `names` tokens after the merges are unused.
     bool special(int64_t t) const {
@@ -99,8 +112,8 @@ private:
     void word(std::string_view, std::vector<int64_t>& out) const;
     template <class Cut> void split(std::string_view, Cut&&) const;
     const uint8_t *singles = nullptr, *pairs = nullptr;
-    // Tokens: with names, single bytes from `lowest` on, merges from `first` on, those around a message.
-    int64_t named = 0, lowest = 0, first = 0, merges = 0, start = 0, end = 0;
+    // Tokens: with names, single bytes from `lowest` on, merges from `first` on.
+    int64_t named = 0, lowest = 0, first = 0, merges = 0;
     bool wide = false, modern = false; // modern: as for Qwen 2
 
     // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
@@ -116,6 +129,18 @@ private:
     uint32_t byte[256] = {}; // 1 + token of a byte, 0 if there is none
     std::vector<std::string> names;
     std::vector<bool> spoken; // the token with this name is ordinary text
-    std::string prompt;
+
+    // What stands around the messages of a role: tokens, and text that is encoded together with the message.
+    struct Frame {
+        std::vector<int64_t> before, after;
+        std::string head, tail;
+    };
+
+    Frame frame[3];                          // system, user, assistant
+    std::vector<int64_t> opening, before[2]; // before the first message, and before an answer without and with thoughts
+    std::string usual;                       // default system message
+    bool thoughts = false, deep = false;     // deep: every answer begins inside of thoughts
 };
+
+constexpr std::string_view THINK = "<think>", THOUGHT = "</think>"; // around thoughts
 } // namespace zd
