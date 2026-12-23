@@ -163,17 +163,17 @@ class Net:
 
     def recurrent(self, t, x, v={}):
         """Gated DeltaNet. x [texts, T, D]."""
-        c, B, T, R = self.c, len(x), self.T, v.get('block', 64)
+        c, B, T, R = self.c, len(x), self.T, int(v.get('block', 64))
         KH, VH, KD, VD = (c['linear_' + k] for k in ('num_key_heads', 'num_value_heads', 'key_head_dim', 'value_head_dim'))
-        low = v.get('half', 0)
-        u = half(x @ t['linear_attn.in_proj_qkv'].T, low).transpose(1, 2)
+        bits = int(v.get('half', 0))  # 1 what the convolution gets, 2 keys, 4 new values, 8 states
+        u = half(x @ t['linear_attn.in_proj_qkv'].T, bits & 1).transpose(1, 2)
         w = t['linear_attn.conv1d']
         u = F.silu(F.conv1d(F.pad(u, (w.shape[-1] - 1, 0)), w, groups=len(w))).transpose(1, 2)
         q, k, val = u.split([KH * KD, KH * KD, VH * VD], -1)
         unit = lambda a: a * torch.rsqrt(a.square().sum(-1, keepdim=True) + 1e-6)
         s = VH // KH
         q = (unit(q.view(B, T, KH, KD)) / KD**.5).transpose(1, 2)
-        k = half(unit(k.view(B, T, KH, KD)), low).transpose(1, 2)
+        k = half(unit(k.view(B, T, KH, KD)), bits & 2).transpose(1, 2)
         val = val.view(B, T, VH, VD).transpose(1, 2)
         beta = torch.sigmoid(x @ t['linear_attn.in_proj_b'].T).transpose(1, 2)
         g = (-t['linear_attn.A_log'].exp() * F.softplus(x @ t['linear_attn.in_proj_a'].T + t['linear_attn.dt_bias'])).transpose(1, 2)
@@ -189,10 +189,10 @@ class Net:
             L = b * (many(K @ K.mT) * decay).tril(-1)
             K, qk, Q = many(K), many(Q @ K.mT), many(Q)
             d = torch.linalg.solve_triangular(eye + L, b * (val[:, :, z] - e * (K @ S)), upper=False, unitriangular=True)
-            d = half(d, low)
+            d = half(d, bits & 4)
             out[:, :, z] = e * (Q @ S) + (qk * decay) @ d
             last = cum[..., -1:, None]
-            S = half(last.exp() * S + (K * (last - cum[..., None]).exp()).mT @ d, low)
+            S = half(last.exp() * S + (K * (last - cum[..., None]).exp()).mT @ d, bits & 8)
         y = rms(out.transpose(1, 2)) * t['linear_attn.norm'] * torch.sigmoid((x @ t['linear_attn.in_proj_z'].T).view(B, T, VH, VD))
         return y.flatten(2) @ t['linear_attn.out_proj'].T
 
