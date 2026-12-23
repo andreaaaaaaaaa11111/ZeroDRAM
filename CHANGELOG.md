@@ -38,22 +38,25 @@ format with a message.
 
 ## 0.9.9
 
-* A pass unpacks one panel of 32 columns per thread instead of half a layer. The working space no longer depends on the size of a layer: for the
-  shape of a 1.7B model 58 MB became less than 2 MB.
+* **Compact files**: integers with a step in proportion to the harm of their error, error feedback, and a trellis code. The 135M model
+  takes 65 MB instead of 135 MB and is closer to the original than the INT8 export.
+* **`--memory`**: weights that do not fit are read again in every pass; conversations go to an encrypted temporary file.
+* **One program without dependencies**: chat, single answers, an OpenAI-style server, measurements. A weight file is one file with
+  checksum and tokenizer.
+* A pass unpacks one panel of 32 columns per thread instead of half a layer. The working space no longer depends on the size of a
+  layer: for the shape of a 1.7B model 58 MB became less than 2 MB.
 * `--draft MODEL`: a small model writes ahead and the large one checks many tokens in one pass. Both use the same random numbers, so
   the small one is right more often, also with a temperature.
 * The number of guesses follows from the measured time of passes.
 
 ## 0.9.8
 
-A new engine and a new weight file. Results of exact files are those of 0.9.7, bit for bit.
+A new engine and a new weight file, as a library. Results are those of 0.9.7, bit for bit.
 
-* Weights in blocks of 4 × 32 with the bits they need, multiplied without an unpacked copy.
-* `--memory`: weights that do not fit are read again in every pass; conversations go to an encrypted temporary file.
-* Compact files: integers with a step in proportion to the harm of their error, error feedback, and a trellis code. The 135M model takes
-  65 MB instead of 135 MB and is closer to the original than the INT8 export.
+* Every block of 4 × 32 weights is stored with the bits that it needs and unpacked just before its use.
+* All rows of a prompt share the steps of a layer, up to 512 at a time.
 * Certified selection: the best tokens without computing 49,152 scores, proven equal to the full evaluation.
-* One program without dependencies: chat, single answers, an OpenAI-style server, measurements. The tokenizer is a part of the weight
-  file.
+* Results of a token do not depend on how a prompt is split or on the company in a pass (`ZD_ROW`), or are those of the original export
+  with one scale for the whole prompt (`ZD_PROMPT`).
 
 Versions up to 0.9.7 were research code with a macOS application and are not a part of this repository.
