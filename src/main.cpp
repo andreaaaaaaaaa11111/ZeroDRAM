@@ -19,7 +19,8 @@ zerodram version
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
-                  that exists only in memory. Without it the system keeps the weight file in its cache
+                  that exists only in memory. Without it the system keeps the weight file in its cache, or
+                  half of the memory of the computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
@@ -157,6 +158,17 @@ std::string size(int64_t b) {
     char s[32];
     std::snprintf(s, sizeof s, b < 9950000 ? "%.1f MB" : "%.0f MB", double(b) / 1e6);
     return s;
+}
+
+int64_t file_size(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    return f ? int64_t(f.tellg()) : 0;
+}
+
+// Memory of this computer, 0 if it is not known.
+int64_t installed() {
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    return pages > 0 && page > 0 ? int64_t(pages) * page : 0;
 }
 
 struct Message {
@@ -457,6 +469,15 @@ int main(int n, char** v) {
         sigaction(SIGTERM, &act, nullptr);
         constexpr int64_t OWN = 3000000; // code, stacks, heap
         const int talks = a.command == "serve" ? a.limits.sessions : 1;
+        if (const int64_t half = installed() / 2, all = file_size(a.model);
+            !a.memory && a.gpu < 0 && a.command != "info" && half && all > half) {
+            a.memory = half;
+            a.ram = true;
+            std::fprintf(stderr,
+                         "zerodram: the weights (%s) are large for this computer, so they get %s of its memory. "
+                         "--memory changes this\n",
+                         size(all).c_str(), size(half).c_str());
+        }
         const int flags = a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0;
         int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
         // What is left goes to the draft model first, which reads its weights for every token of a guess.
@@ -465,8 +486,7 @@ int main(int n, char** v) {
             need(x >= 0, zd_error());
             const int64_t y = least_memory(a.draft.c_str(), a.threads, flags, talks);
             need(y >= 0, zd_error());
-            std::ifstream file(a.draft, std::ios::binary | std::ios::ate);
-            small = y + std::max<int64_t>(0, std::min<int64_t>(large - x - y, file.tellg()));
+            small = y + std::max<int64_t>(0, std::min<int64_t>(large - x - y, file_size(a.draft)));
             large = std::max<int64_t>(1, large - small);
         }
         using Handle = std::unique_ptr<zd_model, void (*)(zd_model*)>;
