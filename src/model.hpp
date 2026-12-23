@@ -45,7 +45,7 @@ struct Header {
     float scale, eps;
     int32_t zero;
     int32_t guess;      // table of likely next tokens, the last item, in units of 4096 bytes. 0: there is none
-    uint8_t digest[32]; // SHA-256 of the file with these bytes set to zero. Kind 2: only of its part up to `far`
+    uint8_t digest[32]; // checksum of the file with these bytes set to zero, see Seal. Kind 2: of its part up to `far`
     // Kind 2, version 6.
     int64_t head;         // dimensions of an attention head, 64 or 128
     int64_t experts, top; // of a layer, and how many of them a token uses. 0: ordinary layers

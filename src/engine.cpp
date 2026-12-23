@@ -2174,9 +2174,9 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         // What is left is for the experts.
         if (E) buffer += size_t(std::min(area + int64_t(buffer), std::max<int64_t>(0, memory - least - int64_t(kept - routers))));
     }
-    Sha sha;
+    Seal seal(large);
     std::memset(top + offsetof(Header, digest), 0, sizeof h.digest);
-    sha.add(top, HEAD);
+    seal.add(top, HEAD);
     int64_t at = HEAD;
     Map one(whole ? 0 : std::max(widest, WIDTH));
     kept = 0;
@@ -2195,7 +2195,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                     kept += room(p);
                 }
             }
-            sha.add(w.t.base + p.from, size_t(p.to - p.from));
+            seal.add(w.t.base + p.from, size_t(p.to - p.from));
             if (i % each == 1 && !c.first) {
                 const uint8_t* v = w.t.base + p.from;
                 if (compact)
@@ -2217,20 +2217,20 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                     }
             }
         }
-    sha.add(base + h.small, size_t(rest.to - h.small));
+    seal.add(base + h.small, size_t(rest.to - h.small));
     // The sines of exact files and the table of likely next tokens.
     for (int64_t o = rest.to, n; o < stop; o += n) {
         n = std::min<int64_t>(stop - o, WIDTH);
         const uint8_t* p = whole ? base + o : one.p;
         if (!whole) transfer(f.n, false, one.p, size_t(n), o, "cannot read the weight file");
-        sha.add(p, size_t(n));
+        seal.add(p, size_t(n));
         if (!compact && o < h.turn + turns)
             numbers(reinterpret_cast<const float*>(p), std::min(n, h.turn + turns - o) / 4);
         const int64_t from = std::max(o, last);
         if (hints.n && from < o + n) std::memcpy(hints.p + (from - last), p + (from - o), size_t(o + n - from));
     }
     uint8_t digest[32];
-    sha.end(digest);
+    seal.end(digest);
     need(at == h.small && !std::memcmp(digest, h.digest, 32),
          "the weight file is damaged: its checksum does not match");
     if (h.guess) {

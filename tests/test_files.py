@@ -140,7 +140,7 @@ class Files(unittest.TestCase):
                 bad = bad[:len(good)]
                 self.repair(bad, len(good), first, directory)
                 self.path.write_bytes(bad)
-                cv.seal(self.path, far)
+                cv.seal(self.path, far, large.checksum)
                 opened += self.use(ids, 1 + i % 2, i % 4 == 3)
         self.assertGreater(opened, 200)
 

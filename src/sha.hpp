@@ -1,5 +1,7 @@
-// SHA-256 (FIPS 180-4).
+// The checksum of a file: SHA-256 (FIPS 180-4).
 #pragma once
+#include "port.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -78,5 +80,47 @@ private:
     uint8_t rest[64];
     size_t fill = 0;
     uint64_t total = 0;
+};
+
+// The one of a weight file. For large models it is the SHA-256 of the header and of the CRC-32C of every mebibyte: many
+// CPUs have no instructions for SHA-256, and would need seconds for the whole.
+class Seal {
+public:
+    explicit Seal(bool large) : large(large) {}
+
+    // The bytes in the order of the file, first the header.
+    void add(const uint8_t* p, size_t n) {
+        if (!large || !at) {
+            sha.add(p, n);
+            at += n;
+            return;
+        }
+        while (n) {
+            const size_t k = std::min(n, PART - at % PART);
+            sum = crc32c(p, k, sum);
+            at += k;
+            p += k;
+            n -= k;
+            if (at % PART == 0) close();
+        }
+    }
+
+    void end(uint8_t* out) {
+        if (large && at % PART) close();
+        sha.end(out);
+    }
+
+private:
+    static constexpr size_t PART = 1 << 20;
+
+    void close() {
+        sha.add(reinterpret_cast<const uint8_t*>(&sum), 4);
+        sum = 0;
+    }
+
+    bool large;
+    Sha sha;
+    size_t at = 0;
+    uint32_t sum = 0;
 };
 } // namespace zd

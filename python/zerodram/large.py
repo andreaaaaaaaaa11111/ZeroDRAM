@@ -20,7 +20,7 @@ VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in
 
 def checksum(b):
     """CRC-32C."""
-    b = np.ascontiguousarray(b).view('u1')
+    b = np.frombuffer(b, 'u1') if isinstance(b, bytes) else np.ascontiguousarray(b).view('u1')
     return library().zd_checksum(b.ctypes.data, b.size)
 
 
@@ -170,7 +170,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
                               0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
                                                           directory, m.get('share', 0), 0))
         f.f.flush()
-        seal(temporary, far)
+        seal(temporary, far, checksum)
     verify(temporary, m)
     os.replace(temporary, path)
     return size

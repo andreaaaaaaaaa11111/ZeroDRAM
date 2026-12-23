@@ -19,8 +19,8 @@ panel (scales, biases, token numbers) lie directly before its blocks, so they ar
 from `small` to the end stays in memory: 0.4 MB for SmolLM2-135M in coded storage, without the table of likely tokens and without
 the rotary table of exact files, which are read when they are needed.
 
-`digest` is the SHA-256 of the file with these 32 bytes set to zero. It is checked whenever a file is opened (about 50 ms for
-65 MB). Every offset, count and group number is checked as well, so a damaged file that has a valid digest gives an error or
+`digest` is the SHA-256 of the file with these 32 bytes set to zero; that of large models is described below. It is checked whenever a
+file is opened (about 50 ms for 65 MB). Every offset, count and group number is checked as well, so a damaged file that has a valid digest gives an error or
 wrong numbers, not an access outside the file. `tests/test_files.py` damages files at random to try this.
 
 ## Kinds
@@ -85,8 +85,10 @@ each, of which a token uses 8.
 An expert starts at a multiple of 16,384 bytes, the page size of Apple chips, and holds everything that it needs: units of its scales,
 the means of its hidden units, a directory, and the panels of its two matrices. So one read brings one expert.
 
-**Checks.** The SHA-256 covers the file up to `far`, so a file of many gigabytes opens in a fraction of a second. Every expert, and
-every panel of the first token table, has a CRC-32C of its own, which is checked whenever it is read. All numbers of an expert that
+**Checks.** `digest` covers the file up to `far` only, so a file of many gigabytes opens in a fraction of a second. It is the SHA-256 of
+the header, with the 32 bytes set to zero, and of the CRC-32C (4 bytes each) of every mebibyte that follows; the first of these begins
+after the header. Many CPUs have instructions for CRC-32C but none for SHA-256. Every expert, and every panel of the first token table,
+has a CRC-32C of its own, which is checked whenever it is read. All numbers of an expert that
 say where something lies are checked too. A damaged expert ends the pass with an error, and the conversation stays as it was.
 
 **Blocks.** At one or two bits per weight every bit has to work. A block of 4 inputs × 32 columns therefore has a width *and* a step:

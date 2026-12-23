@@ -1,5 +1,6 @@
 """Every way to compute a result must give the same bits: storages, kernels, thread counts, splits, memory limits."""
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -315,6 +316,25 @@ class Engine(Tools):
         path, ids, *a = a
         with zd.Model(path, *a, **k) as m, m.session(len(ids)) as s:
             return zd.run([(s, ids)])[0]
+
+    @unittest.skipUnless(platform.machine() == 'x86_64', 'for x86-64')
+    def test_newer_cpus(self):
+        """The kernels for AVX-VNNI and AVX-512, if this CPU has the instructions."""
+        paths = [self.model(seed=1), self.model('exact', seed=2),
+                 *(self.model('large', seed=3 + i, **synthetic.SHAPES[i]) for i in (0, 2))]
+        code = ('import hashlib, sys, test_engine as t\n'
+                'for path in sys.argv[1:]:\n'
+                '    with t.zd.Model(path, 3) as m:\n'
+                '        ok, h, all = t.results(m, t.tokens(4, 75))\n'
+                '        print(m.tier, ok, hashlib.sha256(b"".join(all)).hexdigest())\n')
+        lines = {}
+        for name in ('avx2', 'avxvnni', 'avx512'):
+            out = subprocess.run([sys.executable, '-c', code, *map(str, paths)], capture_output=True, text=True, check=True,
+                                 env=dict(os.environ, ZERODRAM_CPU=name)).stdout.splitlines()
+            lines[out[0].split()[0]] = [x.split(' ', 1)[1] for x in out]
+        print('kernels:', *lines, end=' ')
+        self.assertIn('avx2', lines)
+        self.assertTrue(all(x == lines['avx2'] and all(y.startswith('True') for y in x) for x in lines.values()))
 
     def test_large_vocabulary(self):
         """Numbers of tokens that do not fit into 16 bits, also after a change of the storage."""
