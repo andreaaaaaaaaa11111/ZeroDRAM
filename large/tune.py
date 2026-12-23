@@ -25,7 +25,8 @@ class Straight(torch.autograd.Function):
 
 
 def coded(x):
-    return Straight.apply(x, codes(x.detach()))
+    q, unit = codes(x.detach())
+    return Straight.apply(x / unit, q), unit
 
 
 def packs(idx, E, size):
@@ -58,30 +59,52 @@ class Free:
 
 
 class Weights:
-    """A rounded matrix or a stack of them [E, k, n]."""
+    """A rounded matrix or a stack of them [E, k, n]. The products are those of the engine: whole numbers of up to 8 bits
+    are exact in `dtype` too. A stack has bytes, and a list of the few numbers that are larger."""
 
     def __init__(self, parts, dtype):
         parts = parts if isinstance(parts, list) else [parts]
-        for p in parts:
-            if 'q' in p:
-                w = [(q.to(dev).float() * .25 * c.to(dev)).to(dtype) for q, c in zip(p.pop('q'), p['c'])]
-                p['w'] = torch.stack(w)
-        many = len(parts[0]['w']) > 1
+        many = sum(len(p['q']) for p in parts) > 1
         join = lambda k: torch.cat([p[k] for p in parts]) if len(parts[0][k]) > 1 or not many else parts[0][k]
-        self.w = join('w').to(dev).to(dtype)
         self.a, self.zero = join('a').to(dev), join('zero').to(dev)  # a: [1 or E, k]
         self.b, self.c = Free(join('b')), Free(torch.ones_like(join('b')))
         self.b.size = torch.ones_like(self.b.x)
-        self.sum, self.count = torch.zeros_like(self.b.x), torch.zeros(len(self.w), device=dev)
+        self.scale = join('c').to(dev) * .25
+        self.sum, self.count = torch.zeros_like(self.b.x), torch.zeros(len(self.b.x), device=dev)
+        self.dtype = dtype if many else torch.float32
+        if not many:
+            self.q = parts[0].pop('q').to(dev)
+            return
+        small, places, rest, first = [], [], [], 0
+        for p in parts:
+            q = p.pop('q').to(dev)
+            small.append(q.clamp(-128, 127).to(torch.int8))
+            at = (q != small[-1]).nonzero()
+            rest.append((q[at.unbind(1)] - small[-1][at.unbind(1)]).to(dtype))
+            at[:, 0] += first
+            places.append(at)
+            first += len(q)
+        self.q, self.rest, self.places = torch.cat(small), torch.cat(rest), torch.cat(places).unbind(1)
+
+    def w(self, e):
+        """The whole numbers of a matrix, or of some [g]."""
+        w = self.q[e].to(self.dtype)
+        if torch.is_tensor(e):
+            at = torch.full((len(self.q),), -1, device=dev)
+            at[e] = torch.arange(len(e), device=dev)
+            i, k, n = self.places
+            w.index_put_((at[i].clamp(min=0), k, n), self.rest * (at[i] >= 0), accumulate=True)
+        return w
 
     # e: number of a matrix, or numbers of some [g] whose inputs are [g, n, k]. there [g, n]: the rows that count.
     def codes(self, x, e=0):
         at = lambda v: v[e][:, None] if torch.is_tensor(e) else v[e]
-        return coded((x - at(self.zero)) * (at(self.a) if len(self.a) > 1 else self.a[0])).to(self.w.dtype)
+        x, unit = coded((x - at(self.zero)) * (at(self.a) if len(self.a) > 1 else self.a[0]))
+        return x.to(self.dtype), unit
 
-    def product(self, x, e=0, there=None):
-        """x: codes of the inputs."""
-        y = (x @ self.w[e]).float()
+    def product(self, x, unit, e=0, there=None):
+        """x, unit: codes of the inputs."""
+        y = (x @ self.w(e)).float() * unit * (self.scale[e] if there is None else self.scale[e][:, None])
         if there is None:
             if self.sum is not None:
                 self.sum[e] += (y + self.b.x[e]).square().sum(0)
@@ -93,7 +116,7 @@ class Weights:
         return y * self.c(e)[:, None] + self.b(e)[:, None]
 
     def __call__(self, x, e=0, there=None):
-        return self.product(self.codes(x, e), e, there)
+        return self.product(*self.codes(x, e), e, there)
 
     def measured(self):
         """The biases move in units of the usual size of the outputs."""
@@ -145,14 +168,14 @@ class Student:
         x = net.attend(*(x.to(self.dtype) for x in (q, k, v))).float()
         y = y + l['O'](x * l['ao']())
         z, M, D = y / net.rms(y) * l['n2'](), l['M'], l['D']
-        x = M.codes(z)
         if 'R' not in l:
-            return y + D(gated(M.product(x)))
-        idx, share = net.student(l['R'].product(x))
+            return y + D(gated(M(z)))
+        x, unit = M.codes(z)  # the router has the same inputs
+        idx, share = net.student(l['R'].product(x.float(), unit))
         rows, out = [], []
         for e, row, slot, there in packs(idx, net.E, self.pack):
             rows.append(row.flatten())
-            z = D(gated(M.product(x[row], e, there)), e, there)
+            z = D(gated(M.product(x[row], unit[row], e, there)), e, there)
             out.append((z * (share[row, slot] * there)[..., None]).flatten(0, 1))
         return y.index_add(0, torch.cat(rows), torch.cat(out))
 
@@ -193,6 +216,7 @@ def main():
     p.add_argument('--out', default='')
     p.add_argument('--keep', default='', help='file for the last states of the test texts, see check.py')
     o = p.parse_args()
+    torch.backends.cuda.matmul.allow_tf32 = True
     log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
     state = torch.load(f'{o.state}/rest.pt', weights_only=False, mmap=True)
     ids, count = state['ids'].to(dev), state['Nt'] // state['ids'].shape[1]

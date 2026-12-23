@@ -634,11 +634,11 @@ def fit(xx, xy, W0, damp, pull):
 
 
 def codes(x):
-    """8-bit numbers with one range per row."""
+    """8-bit numbers with one range per row: whole numbers from -255 to 255, and the unit of every row."""
     low, high = x.amin(-1, keepdim=True).clamp(max=0), x.amax(-1, keepdim=True).clamp(min=0)
     unit = (high - low) / 255 + 1e-30
     zero = (-low / unit).round()
-    return (((x / unit).round() + zero).clamp(0, 255) - zero) * unit
+    return ((x / unit).round() + zero).clamp(0, 255) - zero, unit
 
 
 class Matrix:
@@ -671,7 +671,8 @@ class Matrix:
         return self
 
     def __call__(self, x, e=0):
-        return codes((x - self.zero[e]) * self.scale(e)) @ (self.q[e].float() * .25 * self.c[e]) + self.b[e]
+        x, unit = codes((x - self.zero[e]) * self.scale(e))
+        return x @ self.q[e].float() * (unit * .25 * self.c[e]) + self.b[e]
 
     def parts(self, e=0, unit=1.):
         """For the file: numbers, kinds, scales and biases of the columns, in units of the outputs."""
