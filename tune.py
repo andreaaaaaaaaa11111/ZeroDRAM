@@ -61,6 +61,9 @@ class Weights:
 
     def __init__(self, parts, dtype):
         parts = parts if isinstance(parts, list) else [parts]
+        for p in parts:
+            if 'q' in p:
+                p['w'] = torch.stack([(q.to(dev).float() * .25 * c.to(dev)).to(dtype) for q, c in zip(p.pop('q'), p['c'])])
         many = len(parts[0]['w']) > 1
         join = lambda k: torch.cat([p[k] for p in parts]) if len(parts[0][k]) > 1 or not many else parts[0][k]
         self.w = join('w').to(dev).to(dtype)

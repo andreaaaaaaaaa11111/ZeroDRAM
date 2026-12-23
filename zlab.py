@@ -680,9 +680,10 @@ class Matrix:
         return f(self.q[e]), f(self.kind[e]), f(.25 * self.c[e] * unit), f(self.b[e] * unit)
 
     def saved(self):
-        """For the tuning: products of the numbers and the scales of the columns, and the rest."""
-        w = torch.stack([(q.float() * .25 * c).bfloat16().cpu() for q, c in zip(self.q, self.c)])
-        return dict(w=w, a=self.a.cpu(), zero=self.zero.cpu(), b=self.b.cpu())
+        """For the tuning: the numbers, the scales of the columns, and the rest."""
+        kind = torch.int8 if max(q.abs().max().item() for q in self.q) < 128 else torch.int16
+        q = torch.stack([q.to(kind).cpu() for q in self.q])
+        return dict(q=q, c=self.c.cpu(), a=self.a.cpu(), zero=self.zero.cpu(), b=self.b.cpu())
 
 
 class Report:
