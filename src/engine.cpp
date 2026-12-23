@@ -17,6 +17,7 @@ thread_local std::string message;
 constexpr float ALPHA = 0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
 // Most rows of a prompt in one pass, fewer with a memory limit. This bounds the workspace and cannot change a result.
 constexpr int SEGMENT = 512;
+constexpr int ROWS = 256; // most rows of zd_run
 
 template <class Fn> int guard(Fn&& f) noexcept {
     try {
@@ -47,7 +48,7 @@ Arena::Arena(const Header& h) {
         return at;
     };
     const size_t o[] = {take(R * std::max(K, P)), take(R * (std::max(D, P) + 64)), take(CHUNKS * K), take(R * K),
-                        take(R * K), take(h.kind ? 2 * P * (HD + 4) : size_t(CHUNK * HD * 4)), take(FEW * K),
+                        take(R * K), take(h.kind ? 2 * P * (HD + 4) : size_t((CHUNK + R) * HD * 4)), take(FEW * K),
                         take(std::max(2 * CHUNKS * R, 8 * R * R) * 4), take(FEW * K),
                         take(R * std::max(size_t(CHUNKS), D) * 4), take(Q * HD * R * 4), take(Q * R * P * 4),
                         take(Q * R * HD * 4), take(16 * (P + 32) * 4), take(K / 2),
@@ -144,9 +145,10 @@ namespace {
 struct Busy {
     std::vector<zd_session*> held;
 
-    void take(zd_session* s) {
+    void take(zd_session* s, bool forget = true) {
         need(!s->busy.exchange(true, std::memory_order_acquire), "session in use");
         held.push_back(s);
+        if (forget) s->forget();
     }
 
     ~Busy() {
@@ -182,6 +184,16 @@ struct Decoder {
         int pos;
         int64_t token;
         float* hidden;
+        int place;                // in the cache, the same as pos if there are no branches
+        const int* way = nullptr; // with branches: the places of the rows that it follows, and its own
+    };
+
+    // A session whose rows do not simply follow each other. Its cache stays as it is. In every layer the records from
+    // the open one on are built in other memory, with one place for every row, and a row sees the history and its way.
+    struct Branch {
+        zd_session* s;
+        int first, count;  // rows
+        uint32_t size = 0; // exact files: of the open record
     };
 
     struct Extent {
@@ -193,6 +205,8 @@ struct Decoder {
     Scratch& z;
     const int D, M, H, G, group, width;
     std::vector<Line> line; // the rows of the pass
+    std::vector<Branch> branch;
+    std::vector<int> ways;
     std::vector<int> run;   // where rows of another session or of another cache panel begin
     std::unique_ptr<Look[]> look;
     std::vector<uint8_t> bits;  // exact files: widths of the records of every run
@@ -382,7 +396,7 @@ struct Decoder {
     // positions.
     void turn(int l, int r, int e) {
         const Layer& f = m.l[size_t(l)];
-        const int first = line[size_t(r)].pos % R;
+        const int first = line[size_t(r)].place % R;
         float t[R][2][32];
         for (int i = r; i < e; i++) {
             const size_t pos = size_t(line[size_t(i)].pos);
@@ -408,30 +422,77 @@ struct Decoder {
             for (int j = 0; j < H; j++) rope(head(i, j), head(i, j), c, s, m.compact ? 16 : 32);
         }
         if (!m.compact) return;
-        zd_session& s = *line[size_t(r)].s;
-        uint8_t* o = s.record(l, line[size_t(r)].pos / R);
-        for (const Slot& c : f.slot) {
-            const int j = int(&c - f.slot.data());
-            float key[HD];
-            float16_t* sc = reinterpret_cast<float16_t*>(o + c.at);
-            uint8_t* to = o + c.at + Slot::scales;
-            alignas(16) int8_t kb[R * HD], vb[R * HD];
+        const zd_session& s = *line[size_t(r)].s;
+        for (int j = 0; j < G; j++) {
+            const Slot& c = f.slot[size_t(j)];
+            alignas(16) uint8_t room[R * Rows::SIZE];
+            // Rows that may be kept later stay in memory.
+            Rows to(room, R);
+            if (line[size_t(r)].way) to = tried(s, l, j).from(line[size_t(r)].place - s.n);
             for (int i = 0; i < e - r; i++) {
+                float key[HD];
                 rope(head(r + i, H + j), key, t[i][0], t[i][1], 16);
-                sc[first + i] = bytes(key, c.k, kb + i * HD);
-                sc[R + first + i] = bytes(head(r + i, H + G + j), c.v, vb + i * HD);
+                to.ks[i] = bytes(key, c.k, to.k + i * HD);
+                to.vs[i] = bytes(head(r + i, H + G + j), c.v, to.v + i * HD);
             }
-            cache_write(c.k, to, first, e - r, kb, false);
-            cache_write(c.v, to + c.k.bytes, first, e - r, vb, true);
+            put(c, s.record(l, line[size_t(r)].place / R), first, e - r, to);
         }
+    }
+
+    // Compact files: keys and values of one head as integers, before they are packed, and their scales.
+    struct Rows {
+        static constexpr size_t SIZE = 2 * HD + 4;
+        int8_t *k, *v;
+        float16_t *ks, *vs;
+
+        Rows(uint8_t* p, int count) {
+            const size_t bytes = size_t(count) * HD;
+            k = reinterpret_cast<int8_t*>(p);
+            v = k + bytes;
+            ks = reinterpret_cast<float16_t*>(v + bytes);
+            vs = ks + count;
+        }
+
+        Rows from(int row) const {
+            Rows o = *this;
+            o.k += row * HD;
+            o.v += row * HD;
+            o.ks += row;
+            o.vs += row;
+            return o;
+        }
+    };
+
+    static void put(const Slot& c, uint8_t* record, int first, int count, const Rows& x) {
+        float16_t* scale = reinterpret_cast<float16_t*>(record + c.at);
+        uint8_t* to = record + c.at + Slot::scales;
+        std::copy_n(x.ks, count, scale + first);
+        std::copy_n(x.vs, count, scale + R + first);
+        cache_write(c.k, to, first, count, x.k, false);
+        cache_write(c.v, to + c.k.bytes, first, count, x.v, true);
+    }
+
+    // The keys and values of a pass with branches, until some are kept. Exact files: for every layer the scales of the
+    // rows, then their integers.
+    Rows tried(const zd_session& s, int l, int j) const {
+        const size_t count = s.parent.size();
+        return {s.tried.p + size_t(l * G + j) * count * Rows::SIZE, int(count)};
+    }
+
+    float* tried(const zd_session& s, int l) const {
+        return reinterpret_cast<float*>(s.tried.p) + size_t(l) * s.parent.size() * size_t(1 + 2 * G * HD);
+    }
+
+    size_t room(int count) const { // for all of them
+        return size_t(m.h.layers * count) * (m.compact ? size_t(G) * Rows::SIZE : size_t(1 + 2 * G * HD) * 4);
     }
 
     // Exact files. A new record needs three steps, because its size depends on the content and the next one follows it.
     // First: the widths of the blocks.
     void measure(int l, int i) {
-        const int r = run[size_t(i)], pos = line[size_t(r)].pos;
+        const int r = run[size_t(i)], at = line[size_t(r)].place;
         uint8_t* o = &bits[size_t(i) * size_t(32 * G)];
-        const uint8_t* old = pos % R ? line[size_t(r)].s->record(l, pos / R) : nullptr;
+        const uint8_t* old = at % R ? line[size_t(r)].s->record(l, at / R) : nullptr;
         for (int k = 0; k < 2 * G; k++, o += 16) {
             if (old)
                 std::memcpy(o, section(old, k), 16);
@@ -446,14 +507,14 @@ struct Decoder {
             size_t all = Exact::head(G) + size_t(2 * G) * 16;
             for (int k = 0; k < 32 * G; k++) all += 16 * size_t(bits[i * size_t(32 * G) + size_t(k)]);
             const Line& a = line[size_t(run[i])];
-            a.s->at(l, a.pos / R + 1) = a.s->at(l, a.pos / R) + uint32_t(all / 16);
+            a.s->at(l, a.place / R + 1) = a.s->at(l, a.place / R) + uint32_t(all / 16);
         }
     }
 
     void write(int l, int i, Arena& a) {
-        const int r = run[size_t(i)], c = run[size_t(i + 1)] - r, pos = line[size_t(r)].pos, first = pos % R;
+        const int r = run[size_t(i)], c = run[size_t(i + 1)] - r, at = line[size_t(r)].place, first = at % R;
         const zd_session& s = *line[size_t(r)].s;
-        uint8_t* o = s.record(l, pos / R);
+        uint8_t* o = s.record(l, at / R);
         if (first) std::memcpy(a.old, o, s.size(l, o));
         float* sc = reinterpret_cast<float*>(o);
         std::copy_n(&scale[size_t(r)], c, sc + first);
@@ -519,7 +580,10 @@ struct Decoder {
         if (k & 1)
             exact_values(p, sc, out);
         else
-            exact_keys(p, sc, m.at<float>(m.h.turn) + size_t(panel) * 2048, out);
+            exact_keys(p, sc,
+                       panel >= s.split ? s.turn + size_t(panel - s.split) * 2048
+                                        : m.at<float>(m.h.turn) + size_t(panel) * 2048,
+                       out);
     }
 
     // Reads scales of the compact cache.
@@ -665,7 +729,8 @@ struct Decoder {
     // More rows use the matrix unit. Exact files: keys and values are unpacked for 256 positions at a time.
     void attention(int l, int r, int e, int j, Arena& a) {
         const int c = e - r;
-        if (light(c) && !total && !(m.compact && m.flags & ZD_SCALAR)) {
+        const bool tree = line[size_t(r)].way;
+        if (light(c) && !total && !tree && !(m.compact && m.flags & ZD_SCALAR)) {
             Look o;
             prepare(o, l, r, e, j, 1, a.share);
             scores(o, 0, a);
@@ -679,9 +744,10 @@ struct Decoder {
             return;
         }
         const zd_session& s = *line[size_t(r)].s;
-        const int end = line[size_t(e - 1)].pos + 1, panels = (end + R - 1) / R;
+        const int end = line[size_t(e - 1)].place + 1, panels = (end + R - 1) / R;
         const size_t stride = size_t(panels) * R, one = stride * R;
         const auto last = [&](int i) { return line[size_t(r + i)].pos + 1; };
+        const int common = tree ? s.n : end; // what all rows see
         float* open = reinterpret_cast<float*>(a.open);
         const Isa& u = c == 1 ? *neon_isa() : *m.isa;
         constexpr int B = CHUNK / R;
@@ -700,15 +766,16 @@ struct Decoder {
             for (int i = 0; i < c; i++) {
                 float* p = a.score + size_t(h) * one + size_t(i) * stride;
                 const int t = last(i), longest = last(std::min(c, i / 16 * 16 + 16) - 1);
+                if (tree) gather(line[size_t(r + i)], p + s.n, p + s.n);
                 softmax(p, t, total ? total : t, ALPHA);
-                std::fill(p + t, p + longest, 0.f);
+                if (!tree) std::fill(p + t, p + longest, 0.f);
             }
-        for (int p = 0; p < panels; p += B) {
+        for (int p = 0; p * R < common; p += B) {
             const int v = std::min(B, panels - p);
             for (int i = 0; i < v; i++) floats(s, l, p + i, 2 * j + 1, open + i * R * HD);
             for (int h = 0; h < group; h++)
                 for (int i = 0; i < c; i += 16) {
-                    const int k = std::min(16, c - i), t = std::min(CHUNK, last(i + k - 1) - p * R);
+                    const int k = std::min(16, c - i), t = std::min({CHUNK, last(i + k - 1) - p * R, common - p * R});
                     if (t > 0)
                         u.pv(a.score + size_t(h) * one + size_t(i) * stride + p * R, stride, k, open, size_t(t),
                              a.y + (h * R + i) * HD, a.tmp,
@@ -717,8 +784,34 @@ struct Decoder {
                                      : GO_ON);
                 }
         }
+        if (tree) alone(l, r, e, j, a, one, stride);
         for (int h = 0; h < group; h++)
             for (int i = 0; i < c; i++) std::memcpy(head(r + i, j * group + h), a.y + (h * R + i) * HD, HD * 4);
+    }
+
+    // Numbers of the places after the history: moves those of the own way together.
+    static void gather(const Line& q, const float* from, float* to) {
+        const int first = q.s->n;
+        for (int i = 0; i <= q.pos - first; i++) to[i] = from[q.way[i] - first];
+    }
+
+    // Exact files: every row adds the values on its own way, in the order of the text.
+    void alone(int l, int r, int e, int j, Arena& a, size_t one, size_t stride) const {
+        const zd_session& s = *line[size_t(r)].s;
+        float* open = reinterpret_cast<float*>(a.open);
+        const int from = s.split * R, panels = (line[size_t(e - 1)].place + R) / R - s.split;
+        for (int i = 0; i < panels; i++) floats(s, l, s.split + i, 2 * j + 1, open + i * R * HD);
+        for (int i = 0; i < e - r; i++) {
+            const Line& q = line[size_t(r + i)];
+            alignas(16) float v[R * HD];
+            for (int p = s.n, k; p <= q.pos; p += k) {
+                k = std::min(R, q.pos + 1 - p);
+                for (int d = 0; d < k; d++) std::memcpy(v + d * HD, open + (q.way[p - s.n + d] - from) * HD, HD * 4);
+                for (int h = 0; h < group; h++)
+                    neon_isa()->pv(a.score + size_t(h) * one + size_t(i) * stride + p, stride, 1, v, size_t(k),
+                                   a.y + (h * R + i) * HD, a.tmp, p ? GO_ON : FIRST);
+            }
+        }
     }
 
     // Compact files. Scores and weighted sums are exact integers, so the core and the tiles of the matrix unit cannot
@@ -728,7 +821,7 @@ struct Decoder {
         const zd_session& s = *line[size_t(r)].s;
         const Slot& c = m.l[size_t(l)].slot[size_t(j)];
         int8_t* digit = reinterpret_cast<int8_t*>(a.codes);
-        const int k = e - r, end = line[size_t(e - 1)].pos + 1, panels = (end + R - 1) / R, len = (end + 3) & ~3;
+        const int k = e - r, end = line[size_t(e - 1)].place + 1, panels = (end + R - 1) / R, len = (end + 3) & ~3;
         const size_t stride = size_t(panels) * R, half = stride * R, L = size_t(len);
         const auto last = [&](int i) { return line[size_t(r + i)].pos + 1; };
         int8_t *key = a.open, *val = key + 2 * half;
@@ -758,9 +851,28 @@ struct Decoder {
                 }
                 for (int b = 0; b < u; b++) {
                     float* p = a.score + size_t(b) * stride;
+                    const Line& q = line[size_t(r + i + b)];
                     const int t = last(i + b);
+                    int8_t *hi = digit + size_t(2 * b) * L, *lo = hi + L;
+                    if (!q.way) {
+                        softmax(p, t, t, qs[b] * .125f);
+                        qs[b] = digits(p, vs, t, len, hi, lo);
+                        continue;
+                    }
+                    // As if the other rows were not there. Then the weights go to the places of the values.
+                    float own[ROWS];
+                    std::copy(vs + s.n, vs + end, own);
+                    gather(q, p + s.n, p + s.n);
+                    gather(q, own, vs + s.n);
                     softmax(p, t, t, qs[b] * .125f);
-                    qs[b] = digits(p, vs, t, len, digit + size_t(2 * b) * L, digit + size_t(2 * b + 1) * L);
+                    qs[b] = digits(p, vs, t, len, hi, lo);
+                    std::copy_n(own, end - s.n, vs + s.n);
+                    for (int8_t* to : {hi, lo}) {
+                        int8_t moved[ROWS];
+                        std::copy(to + s.n, to + t, moved);
+                        std::fill(to + s.n, to + len, int8_t(0));
+                        for (int d = 0; d < t - s.n; d++) to[q.way[d]] = moved[d];
+                    }
                 }
                 m.isa->pack(a.codes, 2 * u, L, a.packed);
                 for (int d = 0; d < 2; d++) {
@@ -774,7 +886,7 @@ struct Decoder {
     void attend(int l, bool disk) {
         const int looks = (int(run.size()) - 1) * G, T = z.pool.size();
         // The longest ones first.
-        if (!direct || !light(n) || total || disk || looks % T == 0 || line[0].pos < 256) {
+        if (!direct || !light(n) || total || disk || !branch.empty() || looks % T == 0 || line[0].pos < 256) {
             z.pool.run(looks, [&](int i, int id) {
                 i = looks - 1 - i;
                 attention(l, run[size_t(i / G)], run[size_t(i / G + 1)], i % G, z.arena[size_t(id)]);
@@ -811,7 +923,7 @@ struct Decoder {
         run.clear();
         for (int r = 0; r < n; r++)
             if (!r || line[size_t(r)].s != line[size_t(r - 1)].s ||
-                line[size_t(r)].pos / R != line[size_t(r - 1)].pos / R)
+                line[size_t(r)].place / R != line[size_t(r - 1)].place / R)
                 run.push_back(r);
         run.push_back(n);
         if (!m.compact) bits.resize(run.size() * size_t(32 * G));
@@ -831,6 +943,20 @@ struct Decoder {
             }
         line.resize(k);
         count();
+    }
+
+    // Exact files: keeps the new keys and values. All: copies the record that is not full.
+    void enter(int l, Branch& b) {
+        zd_session& s = *b.s;
+        for (int i = 0; i < b.count && !m.compact; i++) {
+            float* to = tried(s, l);
+            to[i] = scale[size_t(b.first + i)];
+            std::memcpy(to + b.count + size_t(i) * size_t(2 * G * HD), head(b.first + i, H), size_t(2 * G * HD) * 4);
+        }
+        if (!(s.n % R)) return;
+        const uint8_t* o = s.own(l, s.split);
+        std::memcpy(s.side, o, s.size(l, o));
+        if (!m.compact) b.size = s.at(l, s.split + 1);
     }
 
     void pass(Spill* spill, const int32_t* cancel) {
@@ -855,6 +981,7 @@ struct Decoder {
                            size_t(width));
             });
             if (spill) spill->acquire(l);
+            for (Branch& b : branch) enter(l, b);
             const int runs = int(run.size()) - 1;
             each(runs, [&](int i, Arena&) {
                 turn(l, run[size_t(i)], run[size_t(i + 1)]);
@@ -866,6 +993,10 @@ struct Decoder {
             }
             if (l + 1 == L && !total) results();
             attend(l, spill);
+            // The size that the session knows is that of its own record.
+            if (!m.compact)
+                for (Branch& b : branch)
+                    if (b.s->n % R) b.s->at(l, b.s->split + 1) = b.size;
             if (spill) spill->release(l);
             if (!n) return;
             encode(D, width, [&](int r, int c, Arena&, Range* v) {
@@ -943,19 +1074,34 @@ struct Decoder {
         x = reinterpret_cast<float*>(z.work.p);
         w = reinterpret_cast<float*>(z.work.p + own);
         codes = z.work.p + own + wide;
+
+        struct Undo {
+            std::vector<Branch>& branch;
+
+            ~Undo() {
+                for (Branch& b : branch) b.s->split = zd_session::NONE;
+            }
+        } undo{branch};
+
+        Map side = aside();
+        store(true, [&](Spill* spill) { pass(spill, cancel); });
+    }
+
+    // f(spill) while the temporary files are in use.
+    template <class Fn> void store(bool read, Fn&& f) {
         Spill* spill = m.spill.get();
         if (!spill) {
-            pass(nullptr, cancel);
+            f(spill);
             return;
         }
         std::exception_ptr error;
         try {
             for (size_t r = 0, e; r < line.size(); r = e) {
                 for (e = r + 1; e < line.size() && line[e].s == line[r].s;) e++;
-                spill->begin(line[r].s, line[r].pos, int(e - r));
+                spill->begin(line[r].s, line[r].pos, line[r].way ? 0 : int(e - r), read);
             }
             spill->run();
-            pass(spill, cancel);
+            f(spill);
         } catch (...) {
             error = std::current_exception();
         }
@@ -963,28 +1109,128 @@ struct Decoder {
         if (error) std::rethrow_exception(error);
     }
 
+    // The memory for the records of all branches and, in exact files, for what their keys are turned by.
+    Map aside() {
+        const auto panels = [](const Branch& b) { return size_t((b.s->n + b.count + R - 1) / R - b.s->n / R); };
+        constexpr size_t TURN = 2048;
+        size_t bytes = 0;
+        for (Branch& b : branch) bytes += panels(b) * (m.most + (m.compact ? 0 : TURN * 4) + 64);
+        Map all(bytes);
+        uint8_t* p = all.p;
+        for (Branch& b : branch) {
+            zd_session& s = *b.s;
+            const size_t c = panels(b);
+            s.tried = Map(room(b.count));
+            if (!m.compact) {
+                float* to = reinterpret_cast<float*>(p);
+                const float* from = m.at<float>(m.h.turn);
+                const auto spot = [](int i) { return size_t(i / 16 * 1024 + i % 16); };
+                const int start = s.n / R * R;
+                for (int i = start; i < s.n + b.count; i++) {
+                    const int pos = i < s.n ? i : line[size_t(b.first + i - s.n)].pos;
+                    for (size_t d = 0; d < 64; d++) to[spot(i - start) + d * 16] = from[spot(pos) + d * 16];
+                }
+                s.turn = to;
+                p += c * TURN * 4;
+            }
+            s.side = p;
+            s.split = s.n / R;
+            p += (c * m.most + 63) / 64 * 64;
+        }
+        return all;
+    }
+
     void append(zd_session& s, const int64_t* ids, int count, float* hidden, const int32_t* cancel) {
         // Ends with a panel of cache rows, except for the last one.
         for (int at = 0, c; at < count; at += c) {
             c = std::min(m.batch - (s.n + at) % R, count - at);
             line.clear();
-            for (int i = at; i < at + c; i++) line.push_back({&s, s.n + i, ids[i], i == count - 1 ? hidden : nullptr});
+            for (int i = at; i < at + c; i++)
+                line.push_back({&s, s.n + i, ids[i], i == count - 1 ? hidden : nullptr, s.n + i});
             go(cancel);
         }
     }
 
-    void lanes(const zd_lane* v, int count) {
+    // parent: see zd_run_tree, or null.
+    void lanes(const zd_lane* v, const int32_t* parent, int count) {
         for (int i = 0, k = 0; i < count; i++) {
             k = i && v[i - 1].session == v[i].session ? k + 1 : 0;
-            line.push_back({v[i].session, v[i].session->n + k, v[i].token, v[i].hidden});
+            line.push_back({v[i].session, v[i].session->n + k, v[i].token, v[i].hidden, v[i].session->n + k});
         }
+        if (parent)
+            for (int i = 0, e; i < count; i = e) {
+                for (e = i + 1; e < count && v[e].session == v[i].session;) e++;
+                if (parent[i] == -1) grow(parent, i, e - i);
+            }
         go(nullptr);
+    }
+
+    void grow(const int32_t* parent, int first, int count) {
+        zd_session& s = *line[size_t(first)].s;
+        branch.push_back({&s, first, count});
+        ways.reserve(ROWS * (ROWS + 1) / 2);
+        for (int i = first; i < first + count; i++) {
+            Line& q = line[size_t(i)];
+            const int* way = ways.data() + ways.size();
+            if (i > first) {
+                const Line& before = line[size_t(parent[i])];
+                q.pos = before.pos + 1;
+                ways.insert(ways.end(), before.way, before.way + (q.pos - s.n));
+            }
+            ways.push_back(q.place);
+            q.way = way;
+            s.parent.push_back(i > first ? parent[i] - first : -1);
+        }
+    }
+
+    // Appends rows of the last pass with branches, whose keys and values are known.
+    void keep(zd_session& s, const int32_t* row, int rows) {
+        for (int i = 0; i < rows; i++) line.push_back({&s, s.n + i, 0, nullptr, s.n + i});
+        count();
+        const size_t all = size_t(n) * size_t(width) * 4, step = size_t(2 * G * HD);
+        if (!m.compact && z.work.n < all) z.work = Map(all);
+        w = reinterpret_cast<float*>(z.work.p);
+        store(false, [&](Spill* spill) {
+            for (int l = 0; l < int(m.h.layers); l++) {
+                if (spill) spill->acquire(l);
+                const int runs = int(run.size()) - 1;
+                if (m.compact) {
+                    for (int i = 0; i < runs; i++) collect(s, l, row, run[size_t(i)], run[size_t(i + 1)]);
+                } else {
+                    const float* from = tried(s, l);
+                    for (int i = 0; i < n; i++) {
+                        scale[size_t(i)] = from[row[i]];
+                        std::memcpy(head(i, H), from + s.parent.size() + size_t(row[i]) * step, step * 4);
+                    }
+                    for (int i = 0; i < runs; i++) measure(l, i);
+                    places(l);
+                    each(runs, [&](int i, Arena& a) { write(l, i, a); });
+                }
+                if (spill) spill->release(l);
+            }
+        });
+    }
+
+    void collect(const zd_session& s, int l, const int32_t* row, int r, int e) {
+        const int at = line[size_t(r)].place;
+        for (int j = 0; j < G; j++) {
+            alignas(16) uint8_t room[R * Rows::SIZE];
+            const Rows to(room, R), all = tried(s, l, j);
+            for (int i = r; i < e; i++) {
+                const Rows one = all.from(row[i]);
+                std::memcpy(to.k + (i - r) * HD, one.k, HD);
+                std::memcpy(to.v + (i - r) * HD, one.v, HD);
+                to.ks[i - r] = *one.ks;
+                to.vs[i - r] = *one.vs;
+            }
+            put(m.l[size_t(l)].slot[size_t(j)], s.record(l, at / R), at % R, e - r, to);
+        }
     }
 
     // Every activation tensor has one scale for the whole prompt.
     void prompt(zd_session& s, const int64_t* ids, int count, float* hidden, const int32_t* cancel) {
         total = count;
-        for (int i = 0; i < count; i++) line.push_back({&s, i, ids[i], i == count - 1 ? hidden : nullptr});
+        for (int i = 0; i < count; i++) line.push_back({&s, i, ids[i], i == count - 1 ? hidden : nullptr, i});
         go(cancel);
     }
 };
@@ -1012,12 +1258,14 @@ float zd_model::column(int spot, int16_t* row) const {
     return compact ? float(reinterpret_cast<const Names*>(t.base + table.start(p))->scale[spot % R]) * table.unit : 1.f;
 }
 
-int64_t zd_model::likely(const int64_t* end, int count, float& chance) const {
-    if (!guesses.pages || count < 1) return -1;
+// Likely tokens after the last ones, the best one first. The longest context that the table knows comes first, and the
+// shorter ones share what its tokens leave.
+int zd_model::likely(const int64_t* end, int count, Likely* out, int room) const {
+    if (!guesses.pages || count < 1) return 0;
     const uint64_t a = uint64_t(end[-1]), b = count > 1 ? uint64_t(end[-2]) << 20 | a : 0,
                    c = count > 2 ? uint64_t(end[-3]) << 40 | b : 0;
     const int bits = int(guesses.bits);
-    alignas(GuessFile::PAGE) uint8_t room[GuessFile::PAGE];
+    alignas(GuessFile::PAGE) uint8_t copy[GuessFile::PAGE];
     const auto mix = [](uint64_t order, uint64_t z) {
         z |= order << 60;
         z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9ull;
@@ -1027,30 +1275,41 @@ int64_t zd_model::likely(const int64_t* end, int count, float& chance) const {
     const auto page = [&](uint64_t code) {
         const int64_t at = (h.guess + 1 + int64_t((code >> 32) * guesses.pages >> 32)) * GuessFile::PAGE;
         if (!feed) return base + at;
-        transfer(feed->fd(), false, room, GuessFile::PAGE, at, "cannot read the weight file");
-        return static_cast<const uint8_t*>(room);
+        transfer(feed->fd(), false, copy, GuessFile::PAGE, at, "cannot read the weight file");
+        return static_cast<const uint8_t*>(copy);
     };
-    const auto find = [&](const uint8_t* p, uint64_t code) {
+    Likely all[3 * GuessFile::SLOTS];
+    int n = 0;
+    float left = 1;
+    const auto add = [&](const uint8_t* p, uint64_t code) {
         const uint32_t *e = reinterpret_cast<const uint32_t*>(p) + code % GuessFile::SETS * GuessFile::SLOTS,
                        check = uint32_t(code >> 6) & ((1u << (29 - bits)) - 1);
-        for (int i = 0; i < GuessFile::SLOTS && e[i]; i++)
-            if (e[i] >> (bits + 3) == check) return e[i];
-        return 0u;
+        float sum = 0;
+        for (int i = 0; i < GuessFile::SLOTS && e[i]; i++) {
+            const int64_t token = e[i] & ((1u << bits) - 1);
+            if (e[i] >> (bits + 3) != check || token >= h.vocab) continue;
+            const float x = (float(e[i] >> bits & 7) + .5f) * .125f;
+            sum += x;
+            Likely* old = std::find_if(all, all + n, [&](const Likely& v) { return v.token == token; });
+            if (old == all + n) all[n++] = {token, 0};
+            old->chance += left * x;
+        }
+        left *= std::max(0.f, 1 - sum);
     };
-    uint32_t hit = 0;
     if (count > 1) {
         const uint64_t two = mix(2, b);
         const uint8_t* p = page(two);
-        if (count > 2) hit = find(p, mix(3, c));
-        if (!hit) hit = find(p, two);
+        if (count > 2) add(p, mix(3, c));
+        add(p, two);
     }
-    if (!hit) {
-        const uint64_t one = mix(1, a);
-        hit = find(page(one), one);
-    }
-    const int64_t token = hit & ((1u << bits) - 1);
-    chance = (float(hit >> bits & 7) + .5f) * .125f;
-    return hit && token < h.vocab ? token : -1;
+    const uint64_t one = mix(1, a);
+    add(page(one), one);
+    std::sort(all, all + n, [](const Likely& x, const Likely& y) {
+        return x.chance > y.chance || (x.chance == y.chance && x.token < y.token);
+    });
+    n = std::min(n, room);
+    std::copy_n(all, n, out);
+    return n;
 }
 
 void zd_model::enter(int i) {
@@ -1436,14 +1695,21 @@ void zd_close(zd_model* m) {
     if (m && m->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete m;
 }
 
-int64_t zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, float* chance) {
-    int64_t t = -1;
+int zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, int most, int64_t* token, float* chance) {
+    int count = -1;
     guard([&] {
+        need(m && n >= 0 && most >= 0, "invalid arguments");
         for (int64_t i = std::max<int64_t>(0, n - 3); i < n; i++)
             need(tokens[i] >= 0 && tokens[i] < m->h.vocab, "invalid token");
-        t = m->likely(tokens + n, int(std::min<int64_t>(n, 3)), *chance);
+        std::vector<Likely> all(size_t(std::min(most, 3 * GuessFile::SLOTS)));
+        const int k = m->likely(tokens + n, int(std::min<int64_t>(n, 3)), all.data(), int(all.size()));
+        for (int i = 0; i < k; i++) {
+            token[i] = all[size_t(i)].token;
+            chance[i] = all[size_t(i)].chance;
+        }
+        count = k;
     });
-    return t;
+    return count;
 }
 
 int64_t zd_size(const zd_session* s) { return int64_t(s->bytes()); }
@@ -1523,9 +1789,11 @@ int zd_append(zd_session* s, const int64_t* ids, int n, int domain, float* hidde
     });
 }
 
-int zd_run(const zd_lane* v, int n) {
+int zd_run(const zd_lane* v, int n) { return zd_run_tree(v, nullptr, n); }
+
+int zd_run_tree(const zd_lane* v, const int32_t* parent, int n) {
     return guard([&] {
-        need(v && n > 0 && n <= 256, "invalid lanes");
+        need(v && n > 0 && n <= ROWS, "invalid lanes");
         Busy b;
         for (int i = 0; i < n; i++) {
             need(v[i].session && v[i].session->m == v[0].session->m, "invalid lane");
@@ -1535,17 +1803,45 @@ int zd_run(const zd_lane* v, int n) {
                 int e = i;
                 while (e < n && v[e].session == v[i].session) e++;
                 need(e - i <= v[i].session->limit - v[i].session->n, "the session is full");
+                for (int k = i; k < e && parent; k++)
+                    need(k == i               ? parent[k] == -1 || parent[k] == -2
+                         : parent[i] == -2 ? parent[k] == k - 1
+                                              : parent[k] >= i && parent[k] < k,
+                         "invalid branches");
             }
         }
         zd_model* m = v[0].session->m;
-        {
+        try {
             Lease z(m);
             Decoder d(*m, *z);
-            d.lanes(v, n);
+            d.lanes(v, parent, n);
+            for (int i = 0; i < n; i++)
+                if (v[i].hidden) finite(v[i].hidden, m->h.dim);
+        } catch (...) {
+            for (int i = 0; i < n; i++) v[i].session->forget();
+            throw;
         }
         for (int i = 0; i < n; i++)
-            if (v[i].hidden) finite(v[i].hidden, m->h.dim);
-        for (int i = 0; i < n; i++) v[i].session->n++;
+            if (v[i].session->parent.empty()) v[i].session->n++;
+    });
+}
+
+int zd_keep(zd_session* s, const int32_t* lane, int count) {
+    return guard([&] {
+        need(s && lane && count > 0, "invalid arguments");
+        Busy b;
+        b.take(s, false);
+        for (int i = 0; i < count; i++)
+            need(lane[i] >= 0 && lane[i] < int(s->parent.size()) &&
+                     s->parent[size_t(lane[i])] == (i ? lane[i - 1] : -1),
+                 "the session has no such branch");
+        {
+            Lease z(s->m);
+            Decoder d(*s->m, *z);
+            d.keep(*s, lane, count);
+        }
+        s->n += count;
+        s->forget();
     });
 }
 

@@ -20,7 +20,7 @@ riprendersi. Misure su un MacBook Air M4, con risposte intere a otto domande. Tu
   sui calcoli, senza riempire la cache del sistema.
 * **Anche le conversazioni escono dalla memoria**, in un file temporaneo senza nome, cifrato con una chiave che esiste solo in memoria.
 * **Un passaggio, più token.** Rileggere i pesi per un solo token sarebbe uno spreco. Il programma quindi prova a indovinare i token successivi,
-  dal testo stesso, da una tabella nel file dei pesi o con un modello più piccolo, e li verifica tutti in un passaggio. Un'ipotesi
+  dal testo stesso, da una tabella nel file dei pesi o con un modello più piccolo, e li verifica tutti in un passaggio, anche alternative per lo stesso punto. Un'ipotesi
   sbagliata costa un po' di tempo e non cambia mai la risposta.
 * **File compatti.** Un compressore scritto per questo motore salva il modello da 135M in 65 MB. Nelle nostre misure è più vicino
   all'originale della solita versione INT8 da 135 MB: sui libri, su altre lingue e, per divergenza, anche nelle chat.

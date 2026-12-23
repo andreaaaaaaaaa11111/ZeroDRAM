@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -177,9 +178,15 @@ class Tools(unittest.TestCase):
         rows = np.where(rng.random((40, 200)) < .7, steps, rng.integers(0, 1024, (40, 200)))
         rows[3, 50:] = -1  # a shorter text
         want = {}
-        for order, key, token, chance in zip(*guesses.entries(rows)[:4]):
-            want[int(order), int(key)] = int(token), min(int(chance * 8), 7) / 8 + .0625
-        section, ids = guesses.pack(rows, 1024), rng.integers(0, 1024, 50)
+        for order, key, token, chance in zip(*(x.tolist() for x in guesses.entries(rows)[:4])):
+            want.setdefault((order, key), []).append((token, min(int(chance * 8), 7) / 8 + .0625))
+        self.assertEqual(max(map(len, want.values())), guesses.TOP)
+        count, ids = sum(map(len, want.values())), rng.integers(0, 1024, 50)
+        kept = struct.unpack('<4I', guesses.pack(rows, 1024)[:16])[2]
+        self.assertTrue(.85 * count < kept <= count, kept / count)  # some of little value find no room
+        with mock.patch.object(guesses, 'FULL', .1):
+            section = guesses.pack(rows, 1024)
+        self.assertEqual(struct.unpack('<4I', section[:16])[2], count)
         plain, table, copy = (self.dir / name for name in ('plain', 'table', 'copy'))
         for make in (synthetic.compact, synthetic.exact):
             make(plain, seed=6)
@@ -190,22 +197,31 @@ class Tools(unittest.TestCase):
             self.assertEqual(plain.read_bytes(), copy.read_bytes())
             with zd.Model(plain, 2) as m, m.session(60) as s:
                 state = s.append(ids).tobytes()
-                self.assertEqual(m.guess(ids), (-1, 0))
+                self.assertEqual(m.guess(ids), [])
             for memory in (0, 1):
                 with zd.Model(table, 2, memory=memory) as m, m.session(60) as s:
                     self.assertEqual(s.append(ids).tobytes(), state)
-                    self.assertEqual(m.guess([]), (-1, 0))
+                    self.assertEqual(m.guess([]), [])
                     self.compare(m, rows, want)
 
     def compare(self, m, rows, want):
+        """Longer contexts come first, and shorter ones share the rest of the chance."""
         other = seen = 0
         for r in rows:
             r = r[r >= 0].tolist()
             for i in range(1, len(r)):
-                keys = [(n, sum(t << 20 * j for j, t in enumerate(r[i - 1::-1][:n]))) for n in range(min(i, 3), 0, -1)]
-                other += m.guess(r[:i]) != next(want[k] for k in keys if k in want)
+                chances, left = {}, 1
+                for n in range(min(i, 3), 0, -1):
+                    found = want.get((n, sum(t << 20 * j for j, t in enumerate(r[i - 1::-1][:n]))), [])
+                    for token, chance in found:
+                        chances[token] = chances.get(token, 0) + left * chance
+                    left *= max(0, 1 - sum(chance for _, chance in found))
+                got = m.guess(r[:i], 48)
+                self.assertEqual([x for _, x in got], sorted((x for _, x in got), reverse=True))
+                self.assertEqual(m.guess(r[:i]), got[:1])
+                other += dict((t, round(x, 4)) for t, x in got) != {t: round(x, 4) for t, x in chances.items()}
                 seen += 1
-        self.assertLess(other, .05 * seen)  # some entries find no room, and a few contexts have the same check
+        self.assertLess(other, .02 * seen)  # a few contexts have the same check
 
 
 if __name__ == '__main__':

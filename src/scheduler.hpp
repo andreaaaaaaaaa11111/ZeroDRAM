@@ -141,15 +141,24 @@ private:
     struct Guess {
         int64_t token;
         int kind;
-        double right, all; // chance that it is right, and that all up to it are
+        int after;         // the guess that it follows, -1: the last token of the conversation
+        double right, all; // chance that it is right there, and that all on the way to it are, too
     };
 
-    // The guesses for one answer in a pass.
+    // The guesses for one answer in a pass. They form a tree: only one of those with the same `after` can be right.
     struct Plan {
         Seat* s;
         int most;  // so many are allowed
+        int deep;  // so many behind each other
         int write; // so many come from the draft model
         std::vector<Guess> guess;
+
+        // Each follows the one before, so the session can take them as they are.
+        bool chain() const {
+            for (size_t i = 0; i < guess.size(); i++)
+                if (guess[i].after != int(i) - 1) return false;
+            return true;
+        }
     };
 
     void work();
@@ -157,6 +166,7 @@ private:
     void pass();
     void add(Seat&, int64_t token);
     void finish(Seat&, Answer::State, const char* error = "");
+    void restart(Seat&);
     void publish(Answer&, bool all);
     void foresee(Plan&) const;
     void weigh(std::vector<Plan>&, int others) const;

@@ -76,6 +76,11 @@ struct GuessFile {
     static constexpr int PAGE = 4096, SETS = 64, SLOTS = 16;
 };
 
+struct Likely {
+    int64_t token;
+    float chance;
+};
+
 constexpr int64_t HEAD = 4096; // the weights start here
 static_assert(sizeof(Header) == 248 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256);
 class Spill;
@@ -225,7 +230,7 @@ struct zd_model {
     // The weights of the token at a place of the table. Returns its scale.
     float column(int spot, int16_t* row) const;
     // A guess for the token after `count` tokens that end here, or -1.
-    int64_t likely(const int64_t* end, int count, float& chance) const;
+    int likely(const int64_t* end, int count, zd::Likely* out, int room) const;
     // Makes the vectors of a layer available.
     void enter(int layer);
     // Makes the sines and cosines of these positions available.

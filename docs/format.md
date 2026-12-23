@@ -54,9 +54,10 @@ guess is checked by the model, so the table changes the speed and never an answe
 
 It consists of pages of 4,096 bytes. The first one holds the number of pages, the bits of a token number and the number of entries.
 The others hold 64 sets of 16 entries. An entry belongs to the last one, two or three tokens and has 32 bits: the token (16 or 20
-bits), 3 bits for the chance that it is right, and a check of the context. The hash of the last two tokens selects the page for
-contexts of two and of three tokens, so one read of 4 KB answers both, and a second one is needed only if it has no answer.
-`python/zerodram/guesses.py` writes the table and `zd_model::likely` reads it.
+bits), 3 bits for the chance that it is right, and a check of the context. Up to four tokens can follow the same context, each with
+an entry of its own. The hash of the last two tokens selects the page for contexts of two and of three tokens, so one read of 4 KB
+answers both, and a second one is for the last token alone. Tokens after the longest context count most: those after shorter ones
+share what is left of the chance. `python/zerodram/guesses.py` writes the table and `zd_model::likely` reads it.
 
 ## Tokenizer
 

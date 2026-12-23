@@ -28,7 +28,7 @@ class Lane(C.Structure):
 FUNCTIONS = dict(
     error='s', open='psiil', close='-p', info='ipp', tier='sp', names='ippp', note='sp', stats='ipp',
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', truncate='ipi',
-    append='ippiipp', run='ipi', select='ippiiipp', scores='ippp', guess='lpplp', export_kv='ipiip',
+    append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippp', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
     unfold='ipiip', pack='lpiiiipppilppp', round='-piipppip')
 KINDS = {'p': C.c_void_p, 'i': C.c_int, 'l': C.c_int64, 's': C.c_char_p, '-': None}
@@ -146,12 +146,14 @@ class Model:
         room = 256 + sum(len(t) for t in texts)
         return self._fill(lambda p, n: self.dll.zd_chat(self.h, roles, texts, k, p, n), 'i8', room)
 
-    def guess(self, tokens):
-        """A likely next token from the table in the file and the chance that it is right, or (-1, 0). The model is not
+    def guess(self, tokens, most=1):
+        """Likely next tokens from the table in the file, each with the chance that it is right. The model is not
         asked."""
-        ids, chance = np.ascontiguousarray(tokens, 'i8'), C.c_float()
-        token = self.dll.zd_guess(self.h, ids.ctypes.data, ids.size, C.byref(chance))
-        return token, chance.value if token >= 0 else 0.
+        ids, token, chance = np.ascontiguousarray(tokens, 'i8'), np.empty(most, 'i8'), np.empty(most, 'f')
+        n = self.dll.zd_guess(self.h, ids.ctypes.data, ids.size, most, token.ctypes.data, chance.ctypes.data)
+        if n < 0:
+            raise Error(last_error())
+        return list(zip(token[:n].tolist(), chance[:n].tolist()))
 
     def note(self):
         """What the maker of the file wrote about it."""
@@ -215,6 +217,21 @@ class Session:
             check(self.dll.zd_append(self.h, a.ctypes.data, len(a), self.domain == 'prompt', x.ctypes.data, flag))
         return x
 
+    def tree(self, ids, parents):
+        """The states after tokens with alternatives, [tokens, dim], from one pass.
+
+        Token i follows token parents[i] < i. The first one follows the history, with parent -1. A state is the same as
+        if the tokens on the way to it had been appended one at a time. The session does not change, see `keep`."""
+        return run([(self, ids, parents)])[0]
+
+    def keep(self, way):
+        """Append tokens of the last `tree` without another pass. way: their numbers, 0 first, each one the parent of
+        the next."""
+        a = np.ascontiguousarray(way, 'i4')
+        with self.lock:
+            self._live()
+            check(self.dll.zd_keep(self.h, a.ctypes.data, len(a)))
+
     def size(self):
         """Bytes of its cache."""
         with self.lock:
@@ -270,23 +287,30 @@ class Session:
 def run(jobs):
     """One pass over the weights for the tokens of several sessions, at most 256 in total. jobs: [(session, tokens)].
 
-    Returns one [tokens, dim] array per job, equal to appending the tokens one at a time. A session may appear once."""
-    n = sum(len(ids) for _, ids in jobs)
-    if not 0 < n <= 256 or any(not len(ids) for _, ids in jobs) or len({id(s) for s, _ in jobs}) != len(jobs):
+    Returns one [tokens, dim] array per job, equal to appending the tokens one at a time. A session may appear once. A
+    job (session, tokens, parents) does not append, see Session.tree."""
+    n = sum(len(job[1]) for job in jobs)
+    if not 0 < n <= 256 or any(not len(job[1]) for job in jobs) or len({id(job[0]) for job in jobs}) != len(jobs):
         raise Error('expected 1 to 256 tokens and distinct sessions')
-    lanes, out, held, i = (Lane * n)(), [], [], 0
+    lanes, before, out, held, i = (Lane * n)(), np.arange(-1, n - 1, dtype='i4'), [], [], 0
     try:
-        for session in sorted((s for s, _ in jobs), key=id):  # one global order: no deadlock
+        for session in sorted((job[0] for job in jobs), key=id):  # one global order: no deadlock
             session.lock.acquire()
             held.append(session)
-        for session, ids in jobs:
+        for session, ids, *parents in jobs:
             session._live()
             x = np.empty((len(ids), session.model.dim), 'f')
             out.append(x)
+            if parents:
+                p = np.asarray(parents[0])
+                if p.shape != (len(ids),) or p[0] != -1 or (p[1:] < 0).any():
+                    raise Error('expected the number of an earlier token for every token but the first')
+                before[i:i + len(ids)] = p + i
+            before[i] = -1 if parents else -2
             for j, token in enumerate(ids):
                 lanes[i] = Lane(session.h, int(token), x[j:].ctypes.data)
                 i += 1
-        check(held[0].dll.zd_run(lanes, n))
+        check(held[0].dll.zd_run_tree(lanes, before.ctypes.data, n))
         return out
     finally:
         for session in held:

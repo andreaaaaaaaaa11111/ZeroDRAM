@@ -81,6 +81,17 @@ typedef struct {
    states are those of calls with one token at a time, bit for bit. */
 int zd_run(const zd_lane*, int n);
 
+/* The same for alternatives. Lane i follows lane parent[i], an earlier one of the same session, and the first lane of a
+   session, with parent -1, follows its history. The state of a lane is that of the tokens on the way to it, appended one
+   at a time, bit for bit. The session does not change, but zd_keep can append one way through the lanes. A session whose
+   first lane has the parent -2 gets its lanes appended as by zd_run. */
+int zd_run_tree(const zd_lane*, const int32_t* parent, int n);
+
+/* Appends what the last call of zd_run_tree computed for count lanes of a session, without another pass. lane: their
+   numbers, counted from the first lane of the session. The first one is 0, and each must be the parent of the next. Any
+   other call for the session forgets the branches. */
+int zd_keep(zd_session*, const int32_t* lane, int count);
+
 /* The next token */
 
 /* The k best tokens of every state, equal to a full evaluation of all scores followed by a sort, lower numbers first if
@@ -91,9 +102,9 @@ int zd_select(zd_model*, const float* hidden, int rows, int k, int exact, uint32
 /* The full evaluation, for tests. Not with a memory limit. */
 int zd_scores(zd_model*, const float* hidden, float* scores);
 
-/* A likely next token from the table in the file, and the chance that it is right. -1: the table has none. The model is
-   not asked. */
-int64_t zd_guess(const zd_model*, const int64_t* tokens, int64_t n, float* chance);
+/* Up to `most` likely next tokens from the table in the file and the chance of each that it is right, the best one
+   first. The model is not asked. Returns their number, or -1. */
+int zd_guess(const zd_model*, const int64_t* tokens, int64_t n, int most, int64_t* token, float* chance);
 
 /* Text. The tokenizer is a part of the weight file. These functions return the length of the result, or -1. If it
    exceeds the capacity, nothing is written. */

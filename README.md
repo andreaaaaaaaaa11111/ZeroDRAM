@@ -20,8 +20,8 @@ them: [docs/results.md](docs/results.md).
   ahead of the computation, without filling the cache of the system.
 * **Conversations leave memory too**, into an unnamed temporary file, encrypted with a key that exists only in memory.
 * **One pass, several tokens.** Reading the weights once for one token would be a waste. So the program guesses the next tokens, from the
-  text itself, from a table in the weight file or with a smaller model, and checks all of them in one pass. A wrong guess costs
-  a little time and never changes an answer.
+  text itself, from a table in the weight file or with a smaller model, and checks all of them in one pass, also alternatives for
+  the same place. A wrong guess costs a little time and never changes an answer.
 * **Compact files.** A compressor made for this engine stores the 135M model in 65 MB. In our measurements it is closer to the
   original than the usual INT8 export of 135 MB, on books, on other languages, and in the divergence on chats.
 

@@ -3,6 +3,7 @@
 #include "cipher.hpp"
 #include "model.hpp"
 #include <cstdlib>
+#include <limits>
 
 // The cache is a sequence of records for 32 positions of one layer. In compact files they have a fixed size, and
 // records of the same positions are neighbours. In exact files the size depends on the content (struct Exact), so every
@@ -19,6 +20,21 @@ struct zd_session {
     // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
     uint8_t* view[2] = {};
     int sealed = 0;
+    // During a pass with branches: the records from `split` on are at `side`, and what they are turned by.
+    static constexpr int NONE = std::numeric_limits<int>::max();
+    int split = NONE;
+    uint8_t* side = nullptr;
+    const float* turn = nullptr;
+    // After it, until one way is kept: the row before every row, -1 for none. For every layer the scales of the rows,
+    // then their keys and values.
+    std::vector<int32_t> parent;
+    zd::Map tried;
+
+    void forget() {
+        parent.clear();
+        tried = zd::Map();
+    }
+
     zd_session(zd_model* model, int c);
 
     ~zd_session() {
@@ -42,6 +58,10 @@ struct zd_session {
     }
 
     uint8_t* record(int l, int panel) const {
+        return panel >= split ? side + (spot(l, panel) - spot(l, split)) : own(l, panel);
+    }
+
+    uint8_t* own(int l, int panel) const {
         return file >= 0    ? view[l & 1] + spot(l, panel)
                : m->compact ? kv.p + size_t(panel) * m->segment + m->place[size_t(l)]
                             : kv.p + region(l) + spot(l, panel);
@@ -89,15 +109,15 @@ public:
     Spill(const Spill&) = delete;
     Spill& operator=(const Spill&) = delete;
 
-    // This pass appends positions to the session.
-    void begin(zd_session* s, int first, int count) {
+    // This pass appends positions to the session. read: it needs the older ones.
+    void begin(zd_session* s, int first, int count, bool read = true) {
         const int full = (first + count) / R;
         need(first == s->stored, "unexpected position");
         if (s->stamp.size() < size_t(full)) s->stamp.resize(size_t(full));
         for (int p = first / R; p < full; p++) s->stamp[size_t(p)] = ++number;
         s->sealed = first / R;
         guests.push_back(
-            {s, first, first + count, 0, first / R != full && (first + count) % R ? Map(s->open_size()) : Map()});
+            {s, first, first + count, 0, first / R != full && (first + count) % R ? Map(s->open_size()) : Map(), read});
     }
 
     // The pass starts.
@@ -178,6 +198,7 @@ private:
         int before, after; // positions
         size_t at;         // in the window
         Map tail; // the unfinished records after this pass, if they are others. So nothing is lost before the end
+        bool read;
     };
 
     uint8_t* records(const Guest& g, int l) const { return window.p + size_t(l & 1) * half + g.at; }
@@ -187,7 +208,7 @@ private:
             const zd_session& s = *g.s;
             uint8_t* p = records(g, l);
             const size_t sealed = s.spot(l, g.before / R);
-            if (sealed)
+            if (sealed && g.read)
                 transfer(s.file, false, p, (sealed + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), s.region(l),
                          NO_FILE);
             if (g.before % R) {
