@@ -9,8 +9,31 @@
 
 namespace zd {
 namespace {
-// y+2^(b-1) of a block. 8 bits: minus 128. More bits: o has the lowest 7, h the others.
+inline uint8x16_t parity(uint8x16_t a, uint8x16_t b, uint8x16_t c) {
+#if defined(__ARM_FEATURE_SHA3)
+    return veor3q_u8(a, b, c);
+#else
+    return veorq_u8(veorq_u8(a, b), c);
+#endif
+}
+
+// y+2^(b-1) of a block, so with 2 bits the parity is the sign. 8 bits: minus 128. More bits: o has the lowest 7, h the
+// others.
 template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t* p, uint8x16_t* o, uint8x16_t* h) {
+    if constexpr (B == 2) { // the most frequent ones in experts: all parities at once, from the packed bits
+        const uint8x16_t a = vld1q_u8(p), before = vextq_u8(a, a, 12), after = vextq_u8(a, a, 4),
+                         q = parity(vsriq_n_u8(vshlq_n_u8(a, 1), before, 7), vsliq_n_u8(vshrq_n_u8(a, 2), after, 6),
+                                    vsliq_n_u8(vshrq_n_u8(a, 3), after, 5)),
+                         s = vmvnq_u8(q), even = vdupq_n_u8(0x55), three = vdupq_n_u8(3),
+                         f[2] = {vbslq_u8(even, a, vshlq_n_u8(s, 1)), vbslq_u8(even, vshrq_n_u8(a, 1), s)};
+        for (int j = 0; j < 2; j++) {
+            o[j] = vandq_u8(f[j], three);
+            o[2 + j] = vandq_u8(vshrq_n_u8(f[j], 2), three);
+            o[4 + j] = vandq_u8(vshrq_n_u8(f[j], 4), three);
+            o[6 + j] = vshrq_n_u8(f[j], 6);
+        }
+        return;
+    }
     constexpr int L = B > 8 ? 6 : B - 1;
     unpack<L>(p, o);
     const uint8x16_t f[12] = {vextq_u8(o[7], o[7], 12),
@@ -28,13 +51,7 @@ template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t*
                      one = vdupq_n_u8(1);
     UNROLL
     for (int j = 0; j < 8; j++) {
-#if defined(__ARM_FEATURE_SHA3)
-        const uint8x16_t q = veor3q_u8(f[j], f[j + 3], f[j + 4]);
-#else
-        const uint8x16_t q = veorq_u8(veorq_u8(f[j], f[j + 3]), f[j + 4]);
-#endif
-        // With 2 bits the parity is the sign.
-        o[j] = vsliq_n_u8(f[j + 1], B == 2 ? veorq_u8(q, one) : vbslq_u8(one, q, f[j + 1]), 1);
+        o[j] = vsliq_n_u8(f[j + 1], vbslq_u8(one, parity(f[j], f[j + 3], f[j + 4]), f[j + 1]), 1);
     }
     if constexpr (B == 8)
         for (int j = 0; j < 8; j++) o[j] = veorq_u8(o[j], vdupq_n_u8(128));
