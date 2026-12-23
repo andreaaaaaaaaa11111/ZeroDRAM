@@ -13,7 +13,7 @@ The big part comes first and in the order of use, so it can be read as one strea
 SmolLM2-135M and always stays in memory.
 
 `digest` is the SHA-256 of the file with these 32 bytes set to zero. It is checked whenever a file is opened (about 50 ms for
-62 MB). Every offset, count and group number is checked as well, so a damaged file that has a valid digest gives an error or
+65 MB). Every offset, count and group number is checked as well, so a damaged file that has a valid digest gives an error or
 wrong numbers, not an access outside the file. `tests/test_files.py` damages files at random to try this.
 
 ## Kinds

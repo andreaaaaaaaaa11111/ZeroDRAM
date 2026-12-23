@@ -1,0 +1,6 @@
+{"engine": "v0.9.7", "model": "q135", "file_mb": 138.3, "peak_mb": 66.1, "after_mb": 66.1, "prompt_ms": 133.2, "token_ms": 3.62, "prompt_range": [129.8, 142.0], "token_range": [3.61, 3.77], "same_token": true, "last": 291}
+{"engine": "new", "model": "q135.zdram", "file_mb": 110.6, "peak_mb": 56.3, "after_mb": 52.4, "prompt_ms": 122.8, "token_ms": 2.47, "prompt_range": [121.7, 124.2], "token_range": [2.42, 3.21], "same_token": true, "last": 291}
+{"engine": "new", "model": "q135-small.zdram", "file_mb": 93.5, "peak_mb": 56.3, "after_mb": 52.4, "prompt_ms": 128.1, "token_ms": 5.13, "prompt_range": [127.7, 129.3], "token_range": [5.12, 5.23], "same_token": true, "last": 291}
+{"engine": "new", "model": "v3.zdram", "file_mb": 65.1, "peak_mb": 16.9, "after_mb": 9.5, "prompt_ms": 142.1, "token_ms": 5.46, "prompt_range": [141.7, 142.9], "token_range": [5.33, 5.56], "same_token": true, "last": 95}
+{"engine": "v0.9.7", "model": "q360", "file_mb": 366.2, "peak_mb": 114.3, "after_mb": 114.3, "prompt_ms": 314.4, "token_ms": 7.68, "prompt_range": [313.6, 316.2], "token_range": [7.6, 8.03], "same_token": true, "last": 3604}
+{"engine": "new", "model": "q360.zdram", "file_mb": 274.1, "peak_mb": 98.1, "after_mb": 92.6, "prompt_ms": 318.9, "token_ms": 5.09, "prompt_range": [308.0, 323.6], "token_range": [4.98, 5.82], "same_token": true, "last": 4402}

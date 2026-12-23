@@ -45,6 +45,7 @@ Results that are worth knowing before somebody tries again.
 | A block class with one plain bit | 0.0095 bits per weight |
 | All calibration rows instead of about 300 | 3% to 4% lower divergence. Used, as it costs nothing at run time |
 | Correcting the finished model by training | 1.4% lower divergence after 40 steps. Not continued: it would need hours of computing |
+| Scaling the scores of the finished model | the best factor is 0.99 to 1.00, so nothing is too flat or too sharp |
 | Removing duplicate groups of weights | 0.04% of the groups of 8 bytes occur twice, the index would be larger than the savings |
 
 Not tried: shaping the noise of the conversation cache. In theory it saves 0.12 to 0.18 bits per number, but the theory rests on the

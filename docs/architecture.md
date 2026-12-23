@@ -21,9 +21,10 @@ is short, because they can be read again from the file.
 ## 2. Weights that do not fit: read again in every pass
 
 With `--memory`, as many pieces of the file as the limit allows are held in memory. The rest is read again for every token. A pass
-uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into four
-slots, and the slot is free again as soon as the last block was multiplied. The reads bypass the cache of the system, so
-the memory does not reappear somewhere else.
+uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into
+three slots (four if the limit leaves room), and a slot is free again as soon as its last block was multiplied. The reads bypass the
+cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured,
+pieces of 256 KB made the disk five times slower.
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several conversations should share
 a pass (see 5): one read of the weights then gives one token to each of them. A prompt is processed with 128 to 512 tokens per pass,
@@ -59,9 +60,22 @@ The server has one thread that owns all sessions. Every pass carries the next to
 after it, and pieces of new prompts, so long prompts do not stop the other answers. Because results do not depend on the company in
 a pass, the text of an answer does not depend on who else is served, and the same seed gives the same answer at any load.
 
-**Guesses.** If the last three tokens already occurred in the conversation, the tokens that followed them there are put into the
-same pass. The model checks them: a guess is used only if it is the token that would have been chosen anyway. This changes the
-speed, never the text. It helps where text repeats, such as quotes, code or tables.
+**Guesses.** A pass with ten tokens reads the weights once, like a pass with one. So it pays to guess the next tokens and to put them
+into the same pass. The model checks them: a guess is used only if it is the token that would have been chosen anyway. This changes
+the speed, never the text. There are two sources:
+
+* *The text itself.* If the last three tokens already occurred in the conversation, the tokens that followed them there are tried
+  again. This costs nothing and helps where text repeats, such as quotes, code or tables.
+* *A draft model* (`--draft`), a smaller model with the same tokens, which writes ahead. With sampling, two models usually disagree
+  even if their probabilities are almost equal, because each one rolls its own dice. Here the random number of a token depends only
+  on the seed and on its position, so the draft model chooses with the same number as the large one and agrees more often.
+
+How many tokens are tried follows from two running estimates: how often guesses of each kind were right, and how long passes with 1,
+2, 4, 8, .. tokens take on this machine at this moment. A pass whose weights come from the disk takes almost the same time with 1
+and with 17 tokens, so there the guesses are long. With weights in the cache of the system they are shorter, or none.
+
+If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
+because it reads its weights once per guessed token and the large model only once per pass.
 
 **Reuse.** A new prompt that starts like an earlier one continues from its cache. Only requests with the same `user` field use each
 other's cache, so a client cannot find out from the speed whether another `user` asked the same. Requests without that field
