@@ -1,4 +1,7 @@
-# Weight file, format 5
+# Weight file
+
+Files of small models have format 5, files of large ones format 6. The first part is about both, and the section
+[large models](#large-models) says what is different there.
 
 One file holds everything: weights, tokenizer, chat format, origin and licence, and optionally a table of likely next tokens. It
 is written by `python -m zerodram` and read by `src/engine.cpp`. All numbers are little endian. Offsets count from the start of the
@@ -6,7 +9,7 @@ file.
 
 | position | content |
 |---|---|
-| 0 | header, `Header` in `src/model.hpp`, 248 bytes, then zeros up to 4,096 |
+| 0 | header, `Header` in `src/model.hpp`, 248 bytes (format 6: 312), then zeros up to 4,096 |
 | 4,096 | the token table, then the layers. A layer has its vectors first, then its four matrices in the order of their use |
 | `small` | everything else: directories, last norm, rotary tables, prefix codes, tokenizer, JSON note |
 | `guess` | the table of likely next tokens, if there is one. Always the last item |
@@ -25,6 +28,8 @@ wrong numbers, not an access outside the file. `tests/test_files.py` damages fil
 **exact** (`kind` 0): the INT8 weights and scales of the ONNX file, not one integer changed.
 
 **compact** (`kind` 1): integers made by the compressor, with scale and bias per column in half precision.
+
+**large** (`kind` 2): the same idea for models with billions of parameters, see [below](#large-models).
 
 ## Panels and blocks
 
@@ -62,4 +67,44 @@ share what is left of the chance. `python/zerodram/guesses.py` writes the table 
 ## Tokenizer
 
 `src/text.hpp` describes the section: special tokens, single bytes, then the merges by rank as pairs of token numbers, and the
-default system message. Only the byte-level BPE type and the chat format of SmolLM2 are known.
+default system message. The byte-level BPE type with the text rules of GPT-2 (SmolLM2) or of Qwen is known, and the chat format
+that both share.
+
+## Large models
+
+Format 6 is for models of the Qwen3 type, with and without experts. The numbers are for Qwen3-30B-A3B: 48 layers with 128 experts
+each, of which a token uses 8.
+
+| position | content |
+|---|---|
+| 0 | header |
+| 4,096 | the table for the output, then the layers: vectors, queries/keys/values, attention output, and either the two matrices of the hidden units or the router of the experts |
+| `small` | directories, norms, rotary tables, tokenizer, JSON note, and the place of every expert |
+| `far` | what never has to be in memory: the token table of the input, if it is another one, then the experts |
+
+An expert starts at a multiple of 16,384 bytes, the page size of Apple chips, and holds everything that it needs: units of its scales,
+the means of its hidden units, a directory, and the panels of its two matrices. So one read brings one expert.
+
+**Checks.** The SHA-256 covers the file up to `far`, so a file of many gigabytes opens in a fraction of a second. Every expert, and
+every panel of the first token table, has a CRC-32C of its own, which is checked whenever it is read. All numbers of an expert that
+say where something lies are checked too. A damaged expert ends the pass with an error, and the conversation stays as it was.
+
+**Blocks.** At one or two bits per weight every bit has to work. A block of 4 inputs × 32 columns therefore has a width *and* a step:
+
+* A weight is `t·(2y + 1)` in units of a quarter of the step of the matrix. `y` has 2 to 8 bits, rarely 9, 11 or 13, and `t` is 2 or 3.
+  The values lie symmetrically around zero, but zero is not among them: with so few values it would waste one.
+* Bit 1 of `y` is the parity of bit 0 of three neighbours, as in compact files, and is not stored. So the smallest block takes one bit per
+  weight.
+* A block can also be zero as a whole. Then nothing is stored, not even its number. In a file with one bit per weight this is a
+  third of the blocks and more.
+
+The inputs of a panel come in sections of 1,024. A section starts with the number of its blocks of each of the 16 kinds, then come the
+numbers of the groups, one byte each, then the blocks, sorted by kind. This directory costs 0.06 bits per weight. `src/grid.hpp` has
+the details.
+
+**Numbers of a layer.** Inputs of every product are shifted and scaled per input (float16), quantised to 8 bits with one range per
+row, and multiplied in integers. Results get a scale and a bias per column. The keys and values of a conversation have 2 to 8 bits per
+group of 4 dimensions, and each row has one scale for its keys and one for its values.
+
+`python/zerodram/large.py` writes these files from numpy arrays. It needs the finished integers: choosing them is the work of the
+compressor, see [large.md](large.md).
