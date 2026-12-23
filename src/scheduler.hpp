@@ -186,6 +186,9 @@ private:
     // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model.
     double pace[16] = {}, step = 0;
     int wide = 7; // look for so many guesses for an answer, more than were worth a try lately
+    // Results of a pass, and the best tokens after its rows. Kept, so the heap stays small.
+    std::vector<float> states, scores;
+    std::vector<uint32_t> found;
     std::mutex lock;
     std::condition_variable wake;
     std::deque<std::shared_ptr<Answer>> queue;

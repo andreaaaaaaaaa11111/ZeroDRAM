@@ -467,6 +467,9 @@ void Scheduler::pass() {
         int first, count, given;
         const Plan* plan;
         bool tree = false; // its guesses do not simply follow each other, so the session waits for zd_keep
+        // If the next token is wanted: the rows from the last token on have their results in `states`, from `at` on.
+        int rows = 0, at = 0;
+        bool greedy = false;
     };
 
     std::vector<Seat*> writers, readers;
@@ -482,23 +485,33 @@ void Scheduler::pass() {
     const size_t D = size_t(m->h.dim);
     std::vector<int64_t> feed;
     std::vector<Share> piece;
-    std::vector<float> state;
     std::vector<Plan> plan;
-    feed.reserve(ROWS);
+    // Greedy answers need the exact best token, the others the quick scores of the best ones, and come first.
+    int wanted[2] = {};
+    const auto arrange = [&] {
+        for (int greedy = 0; greedy < 2; greedy++)
+            for (auto& p : piece) {
+                p.greedy = p.s->answer->o.temperature <= 0;
+                if (p.greedy != (greedy == 1) || p.s->fed + size_t(p.given) < p.s->tokens.size()) continue;
+                p.rows = p.count - p.given + 1;
+                p.at = wanted[0] + wanted[1];
+                wanted[greedy] += p.rows;
+            }
+        states.resize(size_t(std::max(1, wanted[0] + wanted[1])) * D);
+    };
     // A long prompt that is alone.
     if (writers.empty() && readers.size() == 1 && readers[0]->tokens.size() - readers[0]->fed > ROWS / 4) {
         Seat& s = *readers[0];
         const int n = int(std::min<size_t>(s.tokens.size() - s.fed, LONG));
-        state.resize(D);
+        piece.push_back({&s, 0, n, n, nullptr});
+        arrange();
         s.answer->numbers.passes++;
-        if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, state.data(), &s.answer->quit)) {
+        if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit)) {
             const bool quit = __atomic_load_n(&s.answer->quit, __ATOMIC_RELAXED);
             finish(s, quit ? Answer::CANCELLED : Answer::FAILED, zd_error());
             return;
         }
         s.fed += size_t(n);
-        feed.push_back(0);
-        piece.push_back({&s, 0, 1, 1, nullptr});
     } else {
         size_t others = 0;
         for (Seat* s : readers) others += s->tokens.size() - s->fed;
@@ -549,14 +562,14 @@ void Scheduler::pass() {
         }
         std::vector<zd_lane> lane(feed.size());
         std::vector<int32_t> parent(feed.size());
-        state.resize(feed.size() * D);
+        arrange();
         for (auto& p : piece) {
-            const bool ends = p.s->fed + size_t(p.given) == p.s->tokens.size();
             p.tree = p.plan && !p.plan->chain();
             p.s->answer->numbers.passes++;
             for (int i = 0; i < p.count; i++) {
                 const size_t j = size_t(p.first + i);
-                lane[j] = {p.s->session, feed[j], ends && i >= p.given - 1 ? &state[j * D] : nullptr};
+                const int row = i - (p.count - p.rows);
+                lane[j] = {p.s->session, feed[j], row < 0 ? nullptr : &states[size_t(p.at + row) * D]};
                 parent[j] = !i                       ? (p.tree ? -1 : -2)
                             : p.tree && i >= p.given ? p.first + p.given + p.plan->guess[size_t(i - p.given)].after
                                                      : int32_t(j) - 1;
@@ -571,42 +584,32 @@ void Scheduler::pass() {
         learn(int(lane.size()), now() - start);
         for (auto& p : piece) p.s->fed += size_t(p.given);
     }
-    // Rows whose next token is wanted: greedy answers need the exact best token, the others the quick scores of the
-    // best ones.
     int64_t guessed = 0, right = 0, written = 0;
-    for (int greedy = 0; greedy < 2; greedy++) {
-        std::vector<int> row;
-        std::vector<Share*> of;
+    for (int greedy = 0, from = 0; greedy < 2; from += wanted[greedy++]) {
+        const int rows = wanted[greedy];
+        if (!rows) continue;
         int k = 1;
         for (auto& p : piece)
-            if (p.s->answer && p.s->fed == p.s->tokens.size() && (p.s->answer->o.temperature <= 0) == (greedy == 1)) {
-                if (!greedy) k = std::max(k, p.s->answer->o.top_k);
-                for (int i = p.given - 1; i < p.count; i++) {
-                    row.push_back(p.first + i);
-                    of.push_back(&p);
-                }
-            }
-        if (row.empty()) continue;
-        std::vector<float> h(row.size() * D), score(row.size() * size_t(k));
-        std::vector<uint32_t> id(score.size());
-        for (size_t i = 0; i < row.size(); i++) std::memcpy(&h[i * D], &state[size_t(row[i]) * D], D * 4);
-        if (zd_select(m, h.data(), int(row.size()), k, greedy, id.data(), score.data())) {
+            if (!greedy && p.rows && !p.greedy) k = std::max(k, p.s->answer->o.top_k);
+        found.resize(size_t(rows) * size_t(k));
+        scores.resize(found.size());
+        if (zd_select(m, &states[size_t(from) * D], rows, k, greedy, found.data(), scores.data())) {
             const std::string e = zd_error();
             for (auto& p : piece)
                 if (p.s->answer) finish(*p.s, Answer::FAILED, e.c_str());
             return;
         }
-        for (size_t i = 0; i < row.size();) {
+        for (const Share& p : piece) {
+            if (!p.rows || p.greedy != (greedy == 1)) continue;
             // Guesses that were right.
-            const Share& p = *of[i];
             Seat& s = *p.s;
             const int length = int(s.fed), tried = p.count - p.given;
             std::vector<int32_t> way{0}; // the last token, then the numbers of the guesses from 1 on
             // So every kind gets another try after a while.
             for (double& e : s.ease) e *= .99;
             for (;;) {
-                const size_t j = (i + size_t(way.back())) * size_t(k);
-                const int64_t t = choose(&id[j], &score[j], s.answer->o, s.tokens.size());
+                const size_t j = size_t(p.at - from + way.back()) * size_t(k);
+                const int64_t t = choose(&found[j], &scores[j], s.answer->o, s.tokens.size());
                 int next = 0;
                 for (int g = way.back(); g < tried; g++) {
                     const Guess& x = p.plan->guess[size_t(g)];
@@ -632,7 +635,6 @@ void Scheduler::pass() {
                     restart(s);
             }
             s.keep(size_t(length + used));
-            i += size_t(tried + 1);
         }
     }
     std::lock_guard<std::mutex> g(lock);

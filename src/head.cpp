@@ -194,17 +194,17 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                     vst1q_u8(a0.codes + i, veorq_u8(vld1q_u8(a0.codes + i), vdupq_n_u8(128)));
                 m->isa->pack(a0.codes, n, size_t(D), a0.packed);
             }
-            // Kept, so the heap stays small.
+            // One for every thread and row, then one for the result. Kept, so the heap stays small.
             thread_local std::vector<Track> t;
-            if (t.size() < size_t(parts * c) + 1) t.resize(size_t(parts * c) + 1);
-            for (int i = 0; i <= parts * c; i++) t[size_t(i)].reset(size_t(k));
+            if (t.size() < size_t(T * c) + 1) t.resize(size_t(T * c) + 1);
+            for (int i = 0; i <= T * c; i++) t[size_t(i)].reset(size_t(k));
             Track* const track = t.data();
             if (m->feed) m->feed->start(w.part[0].piece);
             for (const Part& area : w.part) {
                 if (m->feed) m->table.t.base = m->feed->take(area.piece);
                 z->pool.run(parts, [&](int part, int id) {
                     Arena& a = z->arena[size_t(id)];
-                    Track* mine = track + part * c;
+                    Track* mine = track + id * c;
                     Row few[FEW];
                     if (tree)
                         for (int r = 0; r < n; r++) few[r] = {s + size_t(r) * D, a0.rest, a0.xs + r * (D / 4)};
@@ -239,12 +239,12 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             alignas(16) int16_t row[8192];
             int64_t exact = 0;
             for (int r = 0; r < c; r++) {
-                Track& all = t[size_t(parts * c)];
+                Track& all = t[size_t(T * c)];
                 all.reset(size_t(k));
-                for (int p = 0; p < parts; p++)
-                    for (float l : t[size_t(p * c + r)].low) all.lower(l);
-                for (int p = 0; p < parts; p++)
-                    for (const Candidate& o : t[size_t(p * c + r)].v)
+                for (int i = 0; i < T; i++)
+                    for (float l : t[size_t(i * c + r)].low) all.lower(l);
+                for (int i = 0; i < T; i++)
+                    for (const Candidate& o : t[size_t(i * c + r)].v)
                         if (!(o.upper < all.bar)) all.v.push_back(o);
                 if (!strict) {
                     std::partial_sort(all.v.begin(), all.v.begin() + k, all.v.end(), [](auto& a, auto& b) {

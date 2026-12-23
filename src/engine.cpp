@@ -1168,7 +1168,7 @@ struct Decoder {
     void grow(const int32_t* parent, int first, int count) {
         zd_session& s = *line[size_t(first)].s;
         branch.push_back({&s, first, count});
-        ways.reserve(ROWS * (ROWS + 1) / 2);
+        ways.reserve(line.size() * (line.size() + 1) / 2); // so nothing moves
         for (int i = first; i < first + count; i++) {
             Line& q = line[size_t(i)];
             const int* way = ways.data() + ways.size();
