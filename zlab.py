@@ -550,9 +550,8 @@ def compress(files, S, train, test, names, o):
         bits = torch.cat([m.bits for m in ms])
         rate.add('m', bits.sum(), L.M.numel())
         rate.add('m*', (bits * uses).sum() / uses.sum(), net.D * w)
-        X += want
-        del want
         left += X
+        left += want
         left *= o.correct / share.square().sum(1, keepdim=True)
         # the outputs of the experts: towards the teacher's expert and a share of the error that is left
         out, scale, db = torch.zeros_like(Y), rx.square().mean(), []
@@ -588,8 +587,9 @@ def compress(files, S, train, test, names, o):
         bits = torch.cat(db)
         rate.add('d', bits.sum(), L.D.numel())
         rate.add('d*', (bits * uses).sum() / uses.sum(), h * net.D)
+        X += want
         Y += out
-        del out, left, ms, rows, trows, base
+        del want, out, left, ms, rows, trows, base
         d = [((Y[t] - X[t]).square().sum(1) / X[t].square().sum(1)).mean().item() for t in (slice(0, Nt), slice(Nt, N))]
         if i % o.every == 0 or i + 1 == count:
             log(f'layer {i}: {rate} | error {d[0]:.4f} new text {d[1]:.4f} same experts {agree:.3f} | '
