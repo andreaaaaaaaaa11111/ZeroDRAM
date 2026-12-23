@@ -1122,7 +1122,9 @@ def evaluate(files, other, test, names):
     net, n, start = Net(c, T), c['num_hidden_layers'], time.time()
     ids = torch.as_tensor(test, device=dev).long()
     X, Y = (f('model.embed_tokens.weight', 'cpu')[ids.flatten().cpu()].to(dev).float() for f in (files, other))
-    for (_, L), (_, K) in zip(Loader(files, net, range(n)), Loader(other, net, range(n))):
+    for (i, L), (_, K) in zip(Loader(files, net, range(n)), Loader(other, net, range(n))):
+        if i % 12 == 0:
+            log(f'layer {i}')
         for Z, W in ((X, L), (Y, K)):
             for s in chunks(len(Z), 8 * T):
                 Z[s] = layer(net, W, Z[s])
