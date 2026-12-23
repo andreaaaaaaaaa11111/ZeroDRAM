@@ -183,6 +183,7 @@ def main():
     p.add_argument('--every', type=int, default=50, help='steps between tests')
     p.add_argument('--train', type=int, default=0, help='rows that are used, all by default')
     p.add_argument('--pack', type=int, default=16, help='experts at the same time')
+    p.add_argument('--share', type=float, help='experts with a smaller share are left out. Default: as in the compression')
     p.add_argument('--out', default='')
     p.add_argument('--keep', default='', help='save the last states of the test texts')
     o = p.parse_args()
@@ -191,7 +192,7 @@ def main():
     ids, count = state['ids'].to(dev), state['Nt'] // state['ids'].shape[1]
     rows, T = ids.shape
     net = Net(zlab.Files(o.model).config, T)
-    net.share = state.get('share', 0.)
+    net.share = state.get('share', 0.) if o.share is None else o.share
     head, last = (x.to(dev) for x in state['ends'][0])
     want, names = state['want'], state['names']
     student = Student(net, o.state, state, getattr(torch, o.type), o.pack)
@@ -251,7 +252,8 @@ def main():
             test()
     test(o.keep)
     if o.out:  # factors, and what is added to the biases
-        torch.save({k: (1 + v.t if v.size is None else v.t * v.size).detach().cpu() for k, v in free.items()}, o.out)
+        torch.save({k: (1 + v.t if v.size is None else v.t * v.size).detach().cpu() for k, v in free.items()} |
+                   {'share': torch.tensor(net.share)}, o.out)
 
 
 if __name__ == '__main__':

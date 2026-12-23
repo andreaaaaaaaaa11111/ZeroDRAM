@@ -787,7 +787,7 @@ class Output:
         new = {k: v.numpy() for k, v in torch.load(o.tuned).items()} if o.tuned else None
         if new:
             m['norm'], m['input'] = m['norm'] * new['last'], m['input'] * new['input']
-            m['note']['tuned'] = True
+            m['note']['tuned'], m['share'] = True, float(new.get('share', m.get('share', 0)))
             for i, l in enumerate(layers):
                 g = lambda k: new[f'{i}.{k}']
                 for a, b in dict(n1='n1', n2='n2', ao='ao', nq='qn', nk='kn').items():
