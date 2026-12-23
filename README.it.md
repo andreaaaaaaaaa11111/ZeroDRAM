@@ -20,16 +20,17 @@ Lo stesso testo di partenza e i token che lo seguono, sullo stesso MacBook Air M
 | ZeroDRAM, `exact-135m-fast` | nessuno | 42 MB | 100 ms | 1,6 ms |
 | ZeroDRAM, `compact-135m` | il minimo | 9 MB | 289 ms | 30 ms |
 | ZeroDRAM, `exact-135m` | il minimo | 12 MB | 443 ms | 41 ms |
-| llama.cpp, Q8_0 | nessuno | 284 MB | 1.334 ms | 2,5 ms |
+| llama.cpp, Q8_0 | nessuno | 284 MB | 981 ms | 2,4 ms |
 | llama.cpp, Q4_K_M | nessuno | 197 MB | 1.229 ms | 2,2 ms |
-| llama.cpp, Q4_0 | nessuno | 231 MB | 1.113 ms | 1,8 ms |
+| llama.cpp, Q4_0 | nessuno | 231 MB | 871 ms | 1,8 ms |
 | llama.cpp, Q8_0, sulla GPU | nessuno | 135 MB | 151 ms | 4,9 ms |
 
-Il picco è la memoria massima del processo. I pesi soltanto mappati dal loro file non sono compresi, per tutti e due i programmi: senza
-limite occupano anche la cache del sistema, che gli altri programmi possono riprendersi. Con un limite lì non resta niente, e la velocità
-la decide il disco. Le righe di llama.cpp vengono dalla versione compresa in Ollama 0.32.14; una che usa la libreria Accelerate di Apple ha
-letto il testo in 469 ms. llama.cpp esegue molti più modelli su molti più computer: qui si parla solo di modelli piccoli in poca
-memoria. Tutti i numeri, le impostazioni e come ripeterli: [docs/results.md](docs/results.md) (in inglese).
+Il picco è la memoria massima del processo. I pesi soltanto mappati dal loro file non sono compresi, per tutti e due i programmi:
+senza limite occupano anche la cache del sistema, che gli altri programmi possono riprendersi. Con un limite lì non resta niente,
+e la velocità la decide il disco. Per llama.cpp vale il migliore fra quattro e otto thread, con la versione compresa in Ollama
+0.32.14; una che usa la libreria Accelerate di Apple ha letto il testo in 469 ms. llama.cpp esegue molti più modelli su molti più
+computer: qui si parla solo di modelli piccoli in poca memoria. Tutti i numeri, le impostazioni e come ripeterli:
+[docs/results.md](docs/results.md) (in inglese).
 
 ## Perché basta così poco
 

@@ -20,16 +20,16 @@ The same prompt and the tokens after it, on the same MacBook Air M4:
 | ZeroDRAM, `exact-135m-fast` | none | 42 MB | 100 ms | 1.6 ms |
 | ZeroDRAM, `compact-135m` | smallest | 9 MB | 289 ms | 30 ms |
 | ZeroDRAM, `exact-135m` | smallest | 12 MB | 443 ms | 41 ms |
-| llama.cpp, Q8_0 | none | 284 MB | 1,334 ms | 2.5 ms |
+| llama.cpp, Q8_0 | none | 284 MB | 981 ms | 2.4 ms |
 | llama.cpp, Q4_K_M | none | 197 MB | 1,229 ms | 2.2 ms |
-| llama.cpp, Q4_0 | none | 231 MB | 1,113 ms | 1.8 ms |
+| llama.cpp, Q4_0 | none | 231 MB | 871 ms | 1.8 ms |
 | llama.cpp, Q8_0, on the GPU | none | 135 MB | 151 ms | 4.9 ms |
 
-Peak is the largest memory of the process. Weights that are only mapped from their file are not in it, for both programs: without a
-limit they also occupy the cache of the system, which other programs can take back. With a limit nothing stays there, and the disk
-decides the speed. The rows of llama.cpp come from the build in Ollama 0.32.14; one that uses Apple's Accelerate library read the prompt
-in 469 ms. llama.cpp runs far more models on far more computers, this is only about small models in little memory. All numbers,
-the settings and how to repeat them: [docs/results.md](docs/results.md).
+Peak is the largest memory of the process. Weights that are only mapped from their file are not in it, for both programs: without
+a limit they also occupy the cache of the system, which other programs can take back. With a limit nothing stays there, and the
+disk decides the speed. The rows of llama.cpp show the better of four and eight threads and come from the build in Ollama 0.32.14;
+one that uses Apple's Accelerate library read the prompt in 469 ms. llama.cpp runs far more models on far more computers, this is
+only about small models in little memory. All numbers, the settings and how to repeat them: [docs/results.md](docs/results.md).
 
 ## Why it needs so little
 
