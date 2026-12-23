@@ -9,16 +9,17 @@
 static void ok(int s) { if (s) { printf("error: %s\n", zd_error()); exit(1); } }
 int main(int c, char** v) {
     const int steps = atoi(v[2]), seed = atoi(v[3]), room = 400;
-    zd_model* a = zd_open(v[1], 3, 0, 0);
+    const int more = getenv("FLAGS") ? atoi(getenv("FLAGS")) : 0;
+    zd_model* a = zd_open(v[1], 3, more, 0);
     int64_t info[13];
     zd_info(a, info);
     const size_t dim = size_t(info[1]);
     for (int q = 4; q < c; q++) {
-        zd_model* m = zd_open(v[1], 2, ZD_DISK, 1);
+        zd_model* m = zd_open(v[1], 2, ZD_DISK | more, 1);
         int64_t st[12];
         zd_stats(m, st);
         zd_close(m);
-        m = zd_open(v[1], 2 + q % 3, ZD_DISK, st[7] + atoll(v[q]) * 1024);
+        m = zd_open(v[1], 2 + q % 3, ZD_DISK | more, st[7] + atoll(v[q]) * 1024);
         std::mt19937 rng(unsigned(seed * 100 + q));
         const auto draw = [&](int n) { return int(rng() % unsigned(n)); };
         struct Pair { zd_session *x, *y; };
