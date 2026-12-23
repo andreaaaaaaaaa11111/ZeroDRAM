@@ -4,6 +4,7 @@
 #   ./build.sh [OUTPUT DIRECTORY] [EXTRA COMPILER FLAGS]
 #
 # ARCH=x86_64 on a Mac with an Apple chip: for Rosetta, to test the other kernels.
+# NVCC=none: without the library for NVIDIA GPUs, which is made if there is a compiler for it.
 set -eu
 cd "$(dirname "$0")"
 out=${1:-python/zerodram}
