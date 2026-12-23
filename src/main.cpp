@@ -21,6 +21,9 @@ zerodram version
                   the file again and again, conversations stay in a temporary file, encrypted with a key
                   that exists only in memory. Without it the system keeps the weight file in its cache
 --ram-only        with --memory: conversations stay in memory, on top of the limit
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
+--gpu-memory MB   limit for what is on the GPU (most of what is free). Weights that do not fit are copied
+                  to it when they are needed
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
@@ -46,8 +49,8 @@ struct Arguments {
     Options o;
     Scheduler::Limits limits;
     Site site;
-    int threads = 0;
-    int64_t memory = 0;
+    int threads = 0, gpu = -1;
+    int64_t memory = 0, gpu_memory = 0;
     bool raw = false, json = false, seeded = false, ram = false;
 
     Arguments(int n, char** v) {
@@ -87,6 +90,10 @@ struct Arguments {
                 ram = true;
                 continue;
             }
+            if (k == "--gpu") {
+                gpu = 0;
+                continue;
+            }
             std::string x;
             if (const size_t e = k.find('='); e != std::string::npos) {
                 x = k.substr(e + 1);
@@ -97,6 +104,10 @@ struct Arguments {
                 throw Usage{k + " needs a value"};
             if (k == "--memory")
                 memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+            else if (k == "--gpu") // with a number
+                gpu = int(number(k, x, 0, 63));
+            else if (k == "--gpu-memory")
+                gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
             else if (k == "--threads")
                 threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -401,21 +412,26 @@ int bench(zd_model* m, const Arguments& a, double opening) {
         std::printf(
             "{\"file\":%s,\"tier\":\"%s\",\"threads\":%d,\"open_ms\":%.1f,\"prompt_tokens\":%d,\"prompt_ms\":%.2f,"
             "\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_"
-            "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s}\n",
-            quote(a.model).c_str(), m->isa->name, m->threads, opening * 1e3, n, prompt, early, n, late,
+            "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s,\"experts\":%lld,\"experts_read\":"
+            "%lld,\"gpu_bytes\":%lld,\"experts_copied\":%lld}\n",
+            quote(a.model).c_str(), zd_tier(m), m->threads, opening * 1e3, n, prompt, early, n, late,
             (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
-            m->spill ? "true" : "false");
+            m->spill ? "true" : "false", (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
     else
         std::printf(
             "%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per "
             "second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, "
             "at most %s\nweights in memory %s, conversation %s%s\n",
-            a.site.name.c_str(), m->threads, m->isa->name, opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
+            a.site.name.c_str(), m->threads, zd_tier(m), opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
             1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
             footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                  : ("none (the file of " + size(v[0]) + " is in the cache of the system)").c_str(),
             size(cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
+    if (!a.json && v[8])
+        std::printf("experts: %lld used, %lld read from the file, %lld copied to the GPU\n", (long long)v[8],
+                    (long long)v[9], (long long)v[11]);
+    if (!a.json && v[10]) std::printf("memory of the GPU %s\n", size(v[10]).c_str());
     return 0;
 }
 } // namespace
@@ -442,7 +458,7 @@ int main(int n, char** v) {
         sigaction(SIGTERM, &act, nullptr);
         constexpr int64_t OWN = 3000000; // code, stacks, heap
         const int talks = a.command == "serve" ? a.limits.sessions : 1;
-        const int flags = a.memory && !a.ram ? ZD_DISK : 0;
+        const int flags = a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0;
         int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
         // What is left goes to the draft model first, which reads its weights for every token of a guess.
         if (large && !a.draft.empty()) {
@@ -456,7 +472,9 @@ int main(int n, char** v) {
         }
         using Handle = std::unique_ptr<zd_model, void (*)(zd_model*)>;
         const auto load = [&](const std::string& path, int64_t limit) {
-            Handle h(open_model(path.c_str(), a.threads, flags, limit, talks), zd_close);
+            // A small draft model computes on the CPU.
+            const int gpu = path == a.model ? a.gpu : -1;
+            Handle h(open_model(path.c_str(), a.threads, flags, limit, talks, gpu, a.gpu_memory), zd_close);
             need(h != nullptr, zd_error());
             return h;
         };

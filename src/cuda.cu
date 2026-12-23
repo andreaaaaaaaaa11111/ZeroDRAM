@@ -809,6 +809,7 @@ public:
         Session& s = session[size_t(cache)];
         for (int i = 0; i < s.have; i++)
             for (int l = 0; l < m.layers; l++) free_.push_back(s.table[size_t(l) * size_t(s.length) + size_t(i)]);
+        spare += size_t(s.have) * size_t(m.layers);
         guard([&] { s = Session(); });
     }
 
@@ -947,6 +948,7 @@ private:
     Pinned outbox, inbox, stages;
     size_t sent = 0; // bytes in the outbox
     std::vector<word> free_;
+    size_t spare = 0; // chunks that conversations can still have. The others are for the experts of a row
     std::vector<Session> session;
     // Experts.
     std::vector<Expert> expert_;
@@ -1001,8 +1003,8 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
     K = m.top;
     size_t left, all;
     check(cudaMemGetInfo(&left, &all));
-    size_t limit = left - std::min(left / 16, size_t(512) << 20); // the system and other programs need some, too
-    if (m.memory) limit = std::min(limit, size_t(m.memory));
+    const size_t space = left - std::min(left / 16, size_t(512) << 20); // other programs need some, too
+    size_t limit = m.memory ? std::min(space, size_t(m.memory)) : space;
 
     // The dense weights, as they are in the file.
     const size_t weights = size_t(m.to - m.from);
@@ -1083,7 +1085,7 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
         experts += (m.bytes[e] + int64_t(size_) - 1) / int64_t(size_) + 1;
     }
     // A pass of many rows is faster for each of them, but needs more room. At least the experts of a row have to fit.
-    const size_t least = size_t(m.layers) * 2 + (E ? size_t(K + 1) * (largest / size_ + 2) : 0);
+    const size_t set = E ? size_t(K + 1) * (largest / size_ + 2) : 0, least = size_t(m.layers) * 2 + set;
     most = 1024;
     while (most > 64 && used + plan(most, nullptr) * 4 + least * size_ > limit) most /= 2;
     const size_t bytes = plan(most, nullptr);
@@ -1100,10 +1102,14 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
         largest = (largest + size_t(words) * 4 + 4095) / 4096 * 4096;
         stages = Pinned(largest * STAGES);
     }
-    if (used + least * size_ > limit)
-        throw std::runtime_error("the GPU does not have enough free memory for this model, or its limit is too small");
+    const size_t floor = used + least * size_;
+    if (floor > (m.memory ? space : limit))
+        throw std::runtime_error("the GPU does not have enough free memory for this model");
+    limit = std::max(limit, floor); // a limit that is too small is raised
+    // Room for eight of the longest conversations is enough.
     const size_t talk = size_t(m.layers) * size_t((m.positions + SEG - 1) / SEG),
-                 chunks = std::min((limit - used) / size_, size_t(experts) + talk);
+                 chunks = std::min((limit - used) / size_, size_t(experts) + 8 * talk);
+    spare = chunks - set;
     pool = Memory(chunks * size_);
     used += chunks * size_;
     for (size_t i = chunks; i--;) free_.push_back(word(i));
@@ -1247,16 +1253,12 @@ void Device::room(int positions, int cache) {
     Session& s = session[size_t(cache)];
     const int need = (positions + SEG - 1) / SEG;
     if (need <= s.have) return;
+    const size_t more = size_t(need - s.have) * size_t(m.layers);
     if (need > s.length) throw std::runtime_error("the session is full");
-    for (; s.have < need; s.have++) {
-        int l = 0;
-        try {
-            for (; l < m.layers; l++) s.table[size_t(l) * size_t(s.length) + size_t(s.have)] = chunk();
-        } catch (...) {
-            while (l--) free_.push_back(s.table[size_t(l) * size_t(s.length) + size_t(s.have)]);
-            throw;
-        }
-    }
+    if (more > spare) throw std::runtime_error("the memory of the GPU is full");
+    spare -= more;
+    for (; s.have < need; s.have++)
+        for (int l = 0; l < m.layers; l++) s.table[size_t(l) * size_t(s.length) + size_t(s.have)] = chunk();
     for (size_t i = 0; i < s.table.size(); i += SEND / 8)
         send(s.table.data() + i, std::min(SEND / 8, s.table.size() - i), s.there.p + i * 4);
 }

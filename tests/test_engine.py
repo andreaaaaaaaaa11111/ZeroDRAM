@@ -85,7 +85,7 @@ def results(m, ids):
     return ok, h, [np.asarray(x).tobytes() for x in out + [y for pair in chosen for y in pair]]
 
 
-class Engine(unittest.TestCase):
+class Tools(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -97,6 +97,93 @@ class Engine(unittest.TestCase):
         self.source = getattr(synthetic, kind)(path, **k)
         return path
 
+    def failures(self, m, s, ids):
+        s.rewind(0)
+        s.append(ids[:7])
+        before, stop = s.kv(), zd.Cancel()
+        stop.set()
+        with self.assertRaises(zd.Cancelled):
+            s.append(ids, stop)
+        for wrong in ([VOCAB], [-1], np.zeros(124, int), [], [1.5], [[1]]):
+            with self.assertRaises(zd.Error):
+                s.append(wrong)
+        with self.assertRaises(zd.Error):
+            s.rewind(8)
+        with self.assertRaises(zd.Error):
+            m.session(100000)
+        self.assertEqual(len(s), 7)
+        self.assertTrue(same(s.kv(), before))
+
+    def tree(self, rng, m, other, old, n):
+        ids, history = rng.integers(0, VOCAB, n), rng.integers(0, VOCAB, old)
+        back = rng.integers(1, 1 + rng.choice([1, 3, 300]), n)
+        parents = np.maximum(np.arange(n) - back, 0) - (np.arange(n) == 0)
+        a, b, company = m.session(400), other.session(400), other.session(400)
+        if old:
+            a.append(history)
+            b.append(history)
+        nodes, want = [], []
+        for t, p in zip(ids, parents):  # the tree as a family of sessions
+            s = (nodes[p] if nodes else a).fork()
+            want.append(s.append([t]))
+            nodes.append(s)
+        text = rng.integers(0, VOCAB, 7)
+        got, x = zd.run([(b, ids, parents), (company, text)])
+        self.assertTrue(same(got, np.stack(want)))
+        self.assertTrue(same(x[-1], other.session(9).append(text)))
+        self.assertEqual((len(b), len(company)), (old, 7))
+        if old:
+            self.assertTrue(same(a.kv(), b.kv()))
+        way = [int(rng.integers(n))]
+        while way[0]:
+            way.insert(0, int(parents[way[0]]))
+        b.keep(way)
+        kept = nodes[way[-1]]
+        self.assertEqual(len(b), len(kept))
+        self.assertTrue(same(b.kv(), kept.kv()))
+        self.assertTrue(same(b.append(text), kept.append(text)))
+        with self.assertRaises(zd.Error):  # they are forgotten
+            b.keep(way)
+
+    def history(self, rng, a, b, room=400, steps=120):
+        """The same random operations with two models."""
+        pairs = [(a.session(room), b.session(room))]
+        draw = lambda n: rng.integers(0, VOCAB, int(n))
+        for _ in range(steps):
+            at = int(rng.integers(len(pairs)))
+            x, y = pairs[at]
+            n, action = len(x), rng.random()
+            if action < .35 and n < room:
+                ids = draw(min(room - n, rng.choice([1, 1, 2, 3, 31, 32, 33, 64, 90])))
+                self.assertTrue(same(x.append(ids), y.append(ids)))
+            elif action < .6:  # several sessions in one pass
+                some = [pairs[i] for i in rng.permutation(len(pairs))[:3] if len(pairs[i][0]) < room - 40]
+                jobs = [draw(rng.integers(1, 40)) for _ in some]
+                for got in zip(*(zd.run([(p[j], ids) for p, ids in zip(some, jobs)]) for j in (0, 1) if some)):
+                    self.assertTrue(same(*got))
+            elif action < .8:
+                keep = int(rng.integers(max(0, n - 50) if rng.random() < .7 else 0, n + 1))
+                x.rewind(keep)
+                y.rewind(keep)
+            elif action < .88 and len(pairs) < 6:
+                pairs.append((x.fork(), y.fork()))
+            elif action < .92 and len(pairs) > 1:
+                x.close()
+                y.close()
+                pairs.pop(at)
+                continue
+            elif action < .96 and n < room - 40:
+                ids, stop = draw(40), zd.Cancel()
+                stop.set()
+                for s in (x, y):
+                    with self.assertRaises(zd.Cancelled):
+                        s.append(ids, stop)
+            self.assertEqual(len(x), len(y))
+            if rng.random() < .2:
+                self.assertTrue(same(x.kv(), y.kv()))
+
+
+class Engine(Tools):
     def test_same_bits_compact(self):
         self.same_bits('compact', (0, 192, 1), (1, 192, 3), (4, 512, 1))
 
@@ -253,23 +340,6 @@ class Engine(unittest.TestCase):
                     self.assertEqual(len(s), 0)
                     self.assertTrue(same(s.append(ids), whole))
 
-    def failures(self, m, s, ids):
-        s.rewind(0)
-        s.append(ids[:7])
-        before, stop = s.kv(), zd.Cancel()
-        stop.set()
-        with self.assertRaises(zd.Cancelled):
-            s.append(ids, stop)
-        for wrong in ([VOCAB], [-1], np.zeros(124, int), [], [1.5], [[1]]):
-            with self.assertRaises(zd.Error):
-                s.append(wrong)
-        with self.assertRaises(zd.Error):
-            s.rewind(8)
-        with self.assertRaises(zd.Error):
-            m.session(100000)
-        self.assertEqual(len(s), 7)
-        self.assertTrue(same(s.kv(), before))
-
     def test_branches(self):
         """Every token of a tree gets the state that it has alone, any way can be kept, and nothing else changes."""
         rng = np.random.default_rng(12)
@@ -281,37 +351,6 @@ class Engine(unittest.TestCase):
                         for old, n in ((0, 9), (5, 2), (31, 1 + i), (32, 33), (60, 90 - i), (63, 249), (100 + i, 20)):
                             self.tree(rng, m, other, old, n)
 
-    def tree(self, rng, m, other, old, n):
-        ids, history = rng.integers(0, VOCAB, n), rng.integers(0, VOCAB, old)
-        back = rng.integers(1, 1 + rng.choice([1, 3, 300]), n)
-        parents = np.maximum(np.arange(n) - back, 0) - (np.arange(n) == 0)
-        a, b, company = m.session(400), other.session(400), other.session(400)
-        if old:
-            a.append(history)
-            b.append(history)
-        nodes, want = [], []
-        for t, p in zip(ids, parents):  # the tree as a family of sessions
-            s = (nodes[p] if nodes else a).fork()
-            want.append(s.append([t]))
-            nodes.append(s)
-        text = rng.integers(0, VOCAB, 7)
-        got, x = zd.run([(b, ids, parents), (company, text)])
-        self.assertTrue(same(got, np.stack(want)))
-        self.assertTrue(same(x[-1], other.session(9).append(text)))
-        self.assertEqual((len(b), len(company)), (old, 7))
-        if old:
-            self.assertTrue(same(a.kv(), b.kv()))
-        way = [int(rng.integers(n))]
-        while way[0]:
-            way.insert(0, int(parents[way[0]]))
-        b.keep(way)
-        kept = nodes[way[-1]]
-        self.assertEqual(len(b), len(kept))
-        self.assertTrue(same(b.kv(), kept.kv()))
-        self.assertTrue(same(b.append(text), kept.append(text)))
-        with self.assertRaises(zd.Error):  # they are forgotten
-            b.keep(way)
-
     def test_random_histories(self):
         """The same random operations with the cache in memory and in a file."""
         for seed in range(18):
@@ -320,42 +359,6 @@ class Engine(unittest.TestCase):
             path = self.model(kind, seed=seed, kv=kv, layers=(1, 2, 3)[seed % 3], **shape)
             with zd.Model(path, 1 + seed % 4) as a, zd.Model(path, 1 + seed % 3, zd.DISK, seed % 2) as b:
                 self.history(np.random.default_rng(100 + seed), a, b)
-
-    def history(self, rng, a, b, room=400):
-        pairs = [(a.session(room), b.session(room))]
-        draw = lambda n: rng.integers(0, VOCAB, int(n))
-        for _ in range(120):
-            at = int(rng.integers(len(pairs)))
-            x, y = pairs[at]
-            n, action = len(x), rng.random()
-            if action < .35 and n < room:
-                ids = draw(min(room - n, rng.choice([1, 1, 2, 3, 31, 32, 33, 64, 90])))
-                self.assertTrue(same(x.append(ids), y.append(ids)))
-            elif action < .6:  # several sessions in one pass
-                some = [pairs[i] for i in rng.permutation(len(pairs))[:3] if len(pairs[i][0]) < room - 40]
-                jobs = [draw(rng.integers(1, 40)) for _ in some]
-                for got in zip(*(zd.run([(p[j], ids) for p, ids in zip(some, jobs)]) for j in (0, 1) if some)):
-                    self.assertTrue(same(*got))
-            elif action < .8:
-                keep = int(rng.integers(max(0, n - 50) if rng.random() < .7 else 0, n + 1))
-                x.rewind(keep)
-                y.rewind(keep)
-            elif action < .88 and len(pairs) < 6:
-                pairs.append((x.fork(), y.fork()))
-            elif action < .92 and len(pairs) > 1:
-                x.close()
-                y.close()
-                pairs.pop(at)
-                continue
-            elif action < .96 and n < room - 40:
-                ids, stop = draw(40), zd.Cancel()
-                stop.set()
-                for s in (x, y):
-                    with self.assertRaises(zd.Cancelled):
-                        s.append(ids, stop)
-            self.assertEqual(len(x), len(y))
-            if rng.random() < .2:
-                self.assertTrue(same(x.kv(), y.kv()))
 
     def test_full_disk(self):
         """A write that fails changes nothing: the session keeps its length and can go on."""

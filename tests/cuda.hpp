@@ -2,22 +2,24 @@
 //
 //   c++ -x c++ -std=c++20 -O2 -ffp-contract=off -DZD_EMULATE='"../tests/cuda.hpp"' -shared -fPIC src/cuda.cu
 //
-// The blocks run one after the other. The threads of a block are fibers that take turns: each one runs until it has to
-// wait for others.
+// The threads of a block are fibers that take turns: each one runs until it has to wait for others.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #define __global__
 #define __device__
 #define __forceinline__ inline
-#define __shared__ static // there is only one block at a time
+#define __shared__ static thread_local // a thread of the CPU has one block at a time
 
 struct uint2 {
     unsigned x, y;
@@ -59,7 +61,7 @@ asm(".text\n.globl " FIBER_NAME "\n" FIBER_NAME ":\n"
 constexpr int FIBER_FRAME = 8, FIBER_START = 6;
 #endif
 
-inline dim3 threadIdx, blockIdx, blockDim;
+inline thread_local dim3 threadIdx, blockIdx, blockDim;
 
 namespace emulated {
 constexpr int MOST = 1024;
@@ -90,14 +92,14 @@ struct Thread {
 struct Block {
     Thread thread[MOST];
     void* home = nullptr;
-    std::vector<char> memory = std::vector<char>(MOST * STACK);
+    std::unique_ptr<char[]> memory{new char[MOST * STACK]};
     const std::function<void()>* kernel = nullptr;
     int count = 0, left = 0, waiting = 0;
     unsigned round = 0;
 };
 
 inline Block& block() {
-    static Block b;
+    static thread_local Block b;
     return b;
 }
 
@@ -161,15 +163,16 @@ inline void __syncthreads() {
 
 inline void emulate(int x, int y, int threads, const std::function<void()>& kernel) {
     using namespace emulated;
-    Block& b = block();
-    b.kernel = &kernel;
-    b.count = threads;
-    blockDim = {unsigned(threads)};
-    for (int j = 0; j < y; j++)
-        for (int i = 0; i < x; i++) {
-            blockIdx = {unsigned(i), unsigned(j)};
+    std::atomic<int> next{0};
+    const auto work = [&] {
+        Block& b = block();
+        b.kernel = &kernel;
+        b.count = threads;
+        blockDim = {unsigned(threads)};
+        for (int i; (i = next++) < x * y;) {
+            blockIdx = {unsigned(i % x), unsigned(i / x)};
             for (int t = 0; t < threads; t++) {
-                uintptr_t top = reinterpret_cast<uintptr_t>(b.memory.data()) + size_t(t + 1) * STACK;
+                uintptr_t top = reinterpret_cast<uintptr_t>(b.memory.get()) + size_t(t + 1) * STACK;
                 void** p = reinterpret_cast<void**>(top / 64 * 64) - FIBER_FRAME;
                 std::fill_n(p, FIBER_FRAME, nullptr);
                 p[FIBER_START] = reinterpret_cast<void*>(entry);
@@ -181,6 +184,11 @@ inline void emulate(int x, int y, int threads, const std::function<void()>& kern
             threadIdx.x = 0;
             fiber_switch(&b.home, b.thread[0].stack);
         }
+    };
+    std::vector<std::thread> others;
+    for (int i = 1; i < std::min(x * y, int(std::thread::hardware_concurrency())); i++) others.emplace_back(work);
+    work();
+    for (auto& t : others) t.join();
 }
 
 template <class U> inline U __shfl_sync(uint32_t mask, U v, int from) {
@@ -202,21 +210,12 @@ using std::min;
 
 inline unsigned max(unsigned a, int b) { return a > unsigned(b) ? a : unsigned(b); }
 
-template <class U> inline U atomicAdd(U* p, U v) {
-    const U o = *p;
-    *p = o + v;
-    return o;
-}
-
-template <class U> inline U atomicOr(U* p, U v) {
-    const U o = *p;
-    *p = o | v;
-    return o;
-}
+template <class U> inline U atomicAdd(U* p, U v) { return __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+template <class U> inline U atomicOr(U* p, U v) { return __atomic_fetch_or(p, v, __ATOMIC_RELAXED); }
 
 template <class U> inline U atomicMax(U* p, U v) {
-    const U o = *p;
-    *p = std::max(o, v);
+    U o = __atomic_load_n(p, __ATOMIC_RELAXED);
+    while (o < v && !__atomic_compare_exchange_n(p, &o, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     return o;
 }
 
