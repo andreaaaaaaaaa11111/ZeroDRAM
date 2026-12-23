@@ -31,7 +31,7 @@ def packs(idx, E, size):
     """Experts with similar numbers of rows together: their numbers [g], rows and slots [g, n], and which of them are
     there."""
     top, flat = idx.shape[1], idx.flatten()
-    order, count = flat.argsort(stable=True), torch.bincount(flat, minlength=E)
+    order, count = flat.argsort(stable=True), torch.bincount(flat, minlength=E)[:E]
     start = count.cumsum(0) - count
     most, e = count.sort(descending=True)
     sizes = [n for n in most.tolist() if n]
@@ -143,7 +143,7 @@ class Student:
         x = M.codes(z)
         if 'R' not in l:
             return y + D(gated(M.product(x)))
-        idx, share = net.route(l['R'].product(x))
+        idx, share = net.student(l['R'].product(x))
         rows, out = [], []
         for e, row, slot, there in packs(idx, net.E, self.pack):
             rows.append(row.flatten())
@@ -191,6 +191,7 @@ def main():
     ids, count = state['ids'].to(dev), state['Nt'] // state['ids'].shape[1]
     rows, T = ids.shape
     net = Net(zlab.Files(o.model).config, T)
+    net.share = state.get('share', 0.)
     head, last = (x.to(dev) for x in state['ends'][0])
     want, names = state['want'], state['names']
     student = Student(net, o.state, state, getattr(torch, o.type), o.pack)

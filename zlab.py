@@ -197,6 +197,7 @@ class Net:
         self.HD = c.get('head_dim') or self.D // self.H
         self.T, self.eps, self.E = T, c['rms_norm_eps'], c.get('num_experts', 0)
         self.top = c.get('num_experts_per_tok', 1)
+        self.share = 0.  # the student leaves out experts with a smaller share
         x = torch.arange(self.HD // 2, device=dev).view(-1, 16)
         self.fast = torch.stack([x, x + self.HD // 2], 1).flatten()  # order of the dimensions of queries and keys
         self.theta = float(c['rope_theta'] if 'rope_theta' in c else c['rope_parameters']['rope_theta'])
@@ -229,6 +230,12 @@ class Net:
         v, i = logits.topk(self.top, -1)
         return i, v.softmax(-1)
 
+    def student(self, logits):
+        """The routes of the student. Left out: number E and share 0."""
+        i, s = self.route(logits)
+        out = s < self.share
+        return i.masked_fill(out, self.E), s.masked_fill(out, 0.)
+
     def routes(self, z, L):
         """Experts [N, top] and their shares."""
         if L.R is None:
@@ -243,10 +250,10 @@ def gated(y):
 
 
 def groups(idx, E):
-    """For every expert the rows that use it: (rows, slot) as a list."""
+    """For every expert the rows that use it: (rows, slot) as a list. Numbers from E on do not count."""
     flat = idx.flatten()
     order = flat.argsort(stable=True)
-    ends = torch.bincount(flat, minlength=E).cumsum(0).tolist()
+    ends = torch.bincount(flat, minlength=E)[:E].cumsum(0).tolist()
     top = idx.shape[1]
     out, a = [], 0
     for b in ends:
@@ -808,6 +815,7 @@ def compress(files, S, train, test, names, o):
     c = files.config
     T, count = train.shape[1], o.layers or c['num_hidden_layers']
     net, E = Net(c, T), max(c.get('num_experts', 0), 1)
+    net.share = o.share
     S = Statistics(S, net, o.plain)
     ids = torch.as_tensor(np.concatenate([train, test]), device=dev).long()
     N, Nt = ids.numel(), train.size
@@ -838,7 +846,7 @@ def compress(files, S, train, test, names, o):
     if out:
         f = lambda x: x.cpu().numpy()
         whole = dict(kv=net.G, heads=net.H, head=net.HD, hidden=0, theta=net.theta, eps=net.eps,
-                     top=net.top if net.E else 0, count=net.E, norm=f(last * second.a), input=f(first.a),
+                     top=net.top if net.E else 0, count=net.E, share=o.share if net.E else 0, norm=f(last * second.a), input=f(first.a),
                      table=second.parts(), first=None if tied else first.parts())
     del table, head, first, second
     bits, loss = widths(S, count, o.cache)
@@ -921,12 +929,13 @@ def compress(files, S, train, test, names, o):
             W, U = fit(xx[None], xy[None], L.R[None], o.damp, o.damp)
             fr = Matrix(W, U, common, o.router * unit(fisher(s['gr']))[None], o.lam, True).center(mx[None], my[None])
             rate.add('r', fr.bits.sum(), L.R.numel())
-            idx, share = net.route(torch.cat([fr(zy(t)) for t in CH]))
+            idx, share = net.student(torch.cat([fr(zy(t)) for t in CH]))
+            asked = (share > 0).float().sum(1).mean().item()
             ix, sx = net.route(torch.cat([zx(t) @ L.R for t in CH]))
             agree = (idx[Nt:, :, None] == ix[Nt:, None]).any(2).float().mean().item()
         else:
             idx, share = net.routes(ry, L)
-            ix, sx, agree = idx, share, 1.
+            ix, sx, agree, asked = idx, share, 1., 1.
         rows, trows = groups(idx, E), groups(ix, E)
         uses = torch.tensor([(r < Nt).sum().item() for r, _ in rows], device=dev).float()
         # importance of the columns: given that the expert is used, times how often that is
@@ -1051,7 +1060,7 @@ def compress(files, S, train, test, names, o):
                         for t in CH if (t.start < Nt) == first]).mean().item() for first in (True, False)]
         if i % o.every == 0 or i + 1 == count:
             log(f'layer {i}: {rate} | error {d[0]:.4f} new text {d[1]:.4f} same experts {agree:.3f} | '
-                f'{time.time() - tick:.1f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
+                f'{asked:.2f} per token | {time.time() - tick:.1f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
     bits, weights = rate.total()
     log(f'{bits / 8e9:.3f} GB for {weights / 1e9:.2f} G weights: {bits / weights:.3f} bits, {time.time() - start:.0f} s')
     if count == c['num_hidden_layers']:
@@ -1065,7 +1074,7 @@ def compress(files, S, train, test, names, o):
             fresh, want = S.S['ids'], S.S['want'][:, S.resid.cpu()]
             if o.old:
                 fresh, want = torch.cat([ids[:len(train)].cpu(), fresh]), torch.cat([X[:Nt].bfloat16().cpu(), want])
-            state = dict(layers=count, first=embedding, ends=ends, ids=torch.cat([fresh, ids[len(train):].cpu()]),
+            state = dict(share=o.share, layers=count, first=embedding, ends=ends, ids=torch.cat([fresh, ids[len(train):].cpu()]),
                          want=torch.cat([want, X[Nt:].bfloat16().cpu()]), Nt=fresh.numel(), names=names,
                          resid=S.resid.cpu())
             del X, Y
@@ -1143,6 +1152,7 @@ def main():
     p.add_argument('--layers', type=int, default=0)
     p.add_argument('--step', type=float, default=1e-4)
     p.add_argument('--dense', type=float, default=1., help='times the step: for the weights that every token needs')
+    p.add_argument('--share', type=float, default=0., help='experts with a smaller share are left out')
     p.add_argument('--lam', type=float, default=.5)
     p.add_argument('--damp', type=float, default=.01)
     p.add_argument('--pull', type=float, default=.01)
