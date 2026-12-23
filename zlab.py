@@ -708,7 +708,7 @@ class Matrix:
         del large
         self.a = a  # [1 or E, k]
         self.c = c  # [E, n]
-        self.q, self.kind = rounded(W, U, a, c, lam)
+        self.q, self.kind = rounded(W.clone(), U, a, c, lam)
         self.bits = size(self.kind, W.shape[2])
 
     def scale(self, e):
