@@ -30,6 +30,9 @@ buffer for experts.
   next three layers are asked early, with the state of now. Eight of the twelve best experts that they name are right in nine of ten
   cases. These are read while the processor still works on the layers before. A wrong guess costs a read, never a wrong
   result: the real router decides.
+* **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
+  experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
+  encrypted temporary file, as always with small models.
 * **Reads bypass the cache of the system.** What the program reports is what it takes. The memory of an expert that leaves goes to the next
   one, nothing is copied or moved.
 * **Every expert is checked** with a CRC-32C when it comes from the disk.

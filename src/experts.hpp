@@ -14,10 +14,10 @@ uint32_t checksum(const uint8_t* p, size_t n);
 
 class Store {
 public:
-    // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. test: is
-    // this expert undamaged?
-    Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size,
-          std::function<bool(int, const uint8_t*)> test);
+    // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. least,
+    // window: bytes that must stay, and those that only lend(.., true) gives away. test: is this expert undamaged?
+    Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
+          size_t window, std::function<bool(int, const uint8_t*)> test);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -37,10 +37,19 @@ public:
     void clear(int tokens);
 
     // So many experts can be in use at the same time.
-    int fit() const { return most; }
+    int fit() const { return most.load(std::memory_order_relaxed); }
 
     // Largest size of the buffer.
-    size_t bytes() const { return all * size_t(PAGE); }
+    size_t bytes() const {
+        std::lock_guard<std::mutex> g(lock);
+        return all * size_t(PAGE);
+    }
+
+    // Memory for something that every pass needs, in place of the experts that are used least: how many bytes there can
+    // be, and taking some of them, which must not happen during a pass. False: there are not so many. Then the way back.
+    size_t spare(bool deep = false) const;
+    bool lend(size_t bytes, bool deep = false);
+    void give(size_t bytes);
 
     // Experts that were taken, those that were read from the file, and those that somebody had to wait for.
     std::atomic<int64_t> uses{0}, reads{0}, waits{0};
@@ -72,6 +81,8 @@ private:
     uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
 
     void shrink(int f, size_t size);
+    int worst() const;
+    void evict(int id);
     bool reserve(int id, bool force);
     bool next(int& id);
     void read();
@@ -87,11 +98,12 @@ private:
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
-    int most = 1 << 20;
+    size_t floor = 0, window = 0;        // of `all`, see lend
+    std::atomic<int> most{1 << 20};
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful
     std::vector<int> hopes;
-    std::mutex lock;
+    mutable std::mutex lock;
     std::condition_variable work, done;
     bool stop = false, failed = false;
     std::vector<std::thread> reader;

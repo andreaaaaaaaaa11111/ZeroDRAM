@@ -27,7 +27,7 @@ class Lane(C.Structure):
 # p pointer, i int, l int64, f float, s string, - nothing
 FUNCTIONS = dict(
     error='s', open='psiil', open_gpu='psiilil', close='-p', skip='ipf', info='ipp', tier='sp', names='ippp', note='sp', stats='ipp',
-    session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', truncate='ipi',
+    session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', filed='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippip', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
     unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', checksum='upl', round='-piipppip')
@@ -76,9 +76,10 @@ class Model:
 
     threads: used by one call, by default a good number for the computer. The result never depends on it.
     memory: 0, or a limit in bytes for weights and working space. The other weights are read from the file in every
-    pass. flags=DISK: conversations stay in an encrypted temporary file. gpu: number of an NVIDIA GPU, for large models.
-    gpu_memory: 0, or a limit in bytes for what is there. skip: experts with a smaller share in a result are left out,
-    which gives up some quality for speed. The file names a share as well, and the larger one counts."""
+    pass. flags=DISK: conversations stay in an encrypted temporary file, those of models with experts only when the
+    limit has no more room. gpu: number of an NVIDIA GPU, for large models. gpu_memory: 0, or a limit in bytes for what
+    is there. skip: experts with a smaller share in a result are left out, which gives up some quality for speed. The
+    file names a share as well, and the larger one counts."""
 
     def __init__(self, path, threads=None, flags=0, memory=0, gpu=None, gpu_memory=0, skip=0):
         self.path = Path(path)
@@ -245,6 +246,12 @@ class Session:
         with self.lock:
             self._live()
             return self.dll.zd_size(self.h)
+
+    def filed(self):
+        """How many of them are in the temporary file, see DISK."""
+        with self.lock:
+            self._live()
+            return self.dll.zd_filed(self.h)
 
     def rewind(self, n):
         """Forget all tokens after the first n."""

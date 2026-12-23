@@ -128,6 +128,10 @@ zd_session::zd_session(zd_model* model, int c) : m(model), limit(c), cap((c + R 
 
 zd_session::~zd_session() {
     if (file >= 0) close(file);
+    if (lent) {
+        ram = Map();
+        m->store->give(lent);
+    }
     if (cache >= 0) {
         std::lock_guard<std::mutex> g(m->pass);
         (*m->card)->close(cache);
@@ -146,14 +150,14 @@ size_t zd_session::bytes() const {
 
 const uint8_t* zd_session::read(int l, int panel, size_t from, size_t bytes, uint8_t* room) const {
     const uint8_t* p = record(l, panel) + from;
-    if (panel >= sealed) return p;
+    if (panel >= sealed || panel < held) return p;
     m->spill->cipher.apply(stamp[size_t(panel)], (uint64_t(l) << 32) + from, p, room, bytes);
     return room;
 }
 
 void zd_session::fetch(int l, int panel, size_t from, size_t bytes, uint8_t* to) const {
-    if (file < 0 || panel >= stored / R) {
-        std::memcpy(to, (file < 0 ? record(l, panel) : open_record(l, kv)) + from, bytes);
+    if (file < 0 || panel < held || panel >= stored / R) {
+        std::memcpy(to, (file < 0 || panel < held ? record(l, panel) : open_record(l, kv)) + from, bytes);
         return;
     }
     transfer(file, false, to, bytes, region(l) + int64_t(spot(l, panel) + from), NO_FILE);
@@ -163,13 +167,48 @@ void zd_session::fetch(int l, int panel, size_t from, size_t bytes, uint8_t* to)
 void zd_session::rewind(int k) {
     if (file < 0) return;
     // These records are not finished any more.
-    if (k % R && k / R != stored / R) {
+    if (k % R && k / R != stored / R && k / R >= held) {
         Map back(open_size());
         for (int l = 0; l < int(m->h.layers); l++)
             fetch(l, k / R, 0, spot(l, k / R + 1) - spot(l, k / R), open_record(l, back));
         std::swap(kv, back);
     }
     stored = k;
+    // The experts get back what is not needed any more.
+    held = std::min(held, (k + R - 1) / R);
+    const size_t keep = pages(held);
+    if (keep < lent) {
+        Map::release(ram.p + keep, lent - keep);
+        m->store->give(lent - keep);
+        lent = keep;
+    }
+}
+
+int zd_session::claim(int panels) {
+    if (file < 0 || !m->store) return 0;
+    panels = std::max(held, std::min(panels, int((lent + m->store->spare()) / m->segment)));
+    const size_t all = pages(panels);
+    if (all <= lent) return panels;
+    if (!ram.p) ram = Map(size_t(cap / R) * m->segment);
+    if (!m->store->lend(all - lent)) return held;
+    lent = all;
+    return panels;
+}
+
+void zd_session::hold(int positions) {
+    const int panels = claim((positions + R - 1) / R);
+    // Also those that had to go into the file when there was less room.
+    for (int p = held; p < panels && p * R < stored; p++)
+        for (int l = 0; l < int(m->h.layers); l++) fetch(l, p, 0, m->width(l), among(ram, l, p));
+    held = std::max(held, panels);
+}
+
+size_t zd_session::filed() const {
+    if (file < 0) return 0;
+    if (m->compact) return size_t(std::max(0, stored / R - held)) * m->segment;
+    size_t sum = 0;
+    for (int l = 0; l < int(m->h.layers); l++) sum += spot(l, stored / R);
+    return sum;
 }
 
 namespace {
@@ -1021,7 +1060,7 @@ struct Decoder {
     }
 
     void ahead(const Look& o, int panel, int k, int part = 0, int parts = 1) const {
-        if (panel >= o.panels || m.spill) return;
+        if (panel >= o.panels || (o.s->file >= 0 && panel >= o.s->held)) return;
         const uint8_t* b = o.s->record(o.l, panel);
         const uint32_t* at = reinterpret_cast<const uint32_t*>(b + R * 4) + k;
         const size_t all = size_t(at[1] - at[0]) * 16;
@@ -1590,19 +1629,37 @@ struct Decoder {
                  : 0;
     }
 
-    // f(spill) while the temporary files are in use.
+    // f(spill) while the temporary files are in use. f(null): all records are in memory.
     template <class Fn> void store(bool read, Fn&& f) {
         Spill* spill = m.spill.get();
         if (!spill) {
             f(spill);
             return;
         }
+
+        struct Part {
+            zd_session* s;
+            int first, count; // new records, none with branches
+        };
+
+        std::vector<Part> part;
+        for (size_t r = 0, e; r < line.size(); r = e) {
+            for (e = r + 1; e < line.size() && line[e].s == line[r].s;) e++;
+            part.push_back({line[r].s, line[r].pos, line[r].way ? 0 : int(e - r)});
+        }
+        for (const Part& p : part) p.s->hold(p.first + p.count);
+        if (std::all_of(part.begin(), part.end(), [](const Part& p) { return p.first + p.count <= p.s->held * R; })) {
+            for (const Part& p : part) {
+                need(p.first == p.s->stored, "unexpected position");
+                p.s->sealed = 0;
+            }
+            f(nullptr);
+            for (const Part& p : part) p.s->stored = p.first + p.count;
+            return;
+        }
         std::exception_ptr error;
         try {
-            for (size_t r = 0, e; r < line.size(); r = e) {
-                for (e = r + 1; e < line.size() && line[e].s == line[r].s;) e++;
-                spill->begin(line[r].s, line[r].pos, line[r].way ? 0 : int(e - r), read);
-            }
+            for (const Part& p : part) spill->begin(p.s, p.first, p.count, read);
             spill->run();
             f(spill);
         } catch (...) {
@@ -2118,7 +2175,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         }
     }
     std::vector<bool> keep(piece.size());
-    size_t kept = 0, buffer = 0;
+    size_t kept = 0, buffer = 0, windows = 0;
     int slots = 3;
     if (!whole && E) {
         buffer = Store::least(size_t(largest), threads);
@@ -2139,10 +2196,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         for (size_t i = 0; i < piece.size(); i++)
             if (!keep[i]) sum += double(room(piece[i]));
         least += int64_t(room(rest) + vectors + widest * size_t(slots)) + (compact ? 0 : longest * 256);
-        if (flags & ZD_DISK)
-            least += talks * 2 *
-                     (longest / R * int64_t(usual) +
-                      (compact ? int64_t(segment) : h.layers * ((int64_t(usual) + PAGE - 1) / PAGE * PAGE)));
+        if (flags & ZD_DISK) {
+            windows = size_t(talks * 2 * (longest / R * int64_t(usual) + 2 * PAGE));
+            least += int64_t(windows) + talks * 2 * (compact ? int64_t(segment)
+                                                             : h.layers * ((int64_t(usual) + PAGE - 1) / PAGE * PAGE));
+        }
         if (memory < 0) return;
         // A megabyte of the table of guesses saves more time than one of the weights.
         if (h.guess && memory - least >= stop - last) {
@@ -2171,8 +2229,12 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             }
         }
         if (kept) held = Map(kept);
-        // What is left is for the experts.
-        if (E) buffer += size_t(std::min(area + int64_t(buffer), std::max<int64_t>(0, memory - least - int64_t(kept - routers))));
+        // What is left is for the experts, and what the conversations will need, as long as they do not need it.
+        if (E) {
+            buffer += size_t(std::max<int64_t>(0, memory - least - int64_t(kept - routers))) + windows;
+            const size_t talk = flags & ZD_DISK ? size_t(talks * (longest / R)) * segment : 0;
+            buffer = std::min(buffer, size_t(area) + Store::least(size_t(largest), threads) + windows + talk);
+        }
     }
     Seal seal(large);
     std::memset(top + offsetof(Header, digest), 0, sizeof h.digest);
@@ -2247,6 +2309,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
         store.reset(new Store(copy, base, expert, int(h.layers * E), int(E), whole ? 0 : buffer,
+                              Store::least(size_t(largest), threads), windows,
                               [this](int e, const uint8_t* p) { return sound(e, p); }));
     }
     // The feed closes it.
@@ -2367,6 +2430,8 @@ int zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, int most, int6
 }
 
 int64_t zd_size(const zd_session* s) { return int64_t(s->bytes()); }
+
+int64_t zd_filed(const zd_session* s) { return int64_t(s->filed()); }
 
 int zd_info(const zd_model* m, int64_t* o) {
     const auto& h = m->h;
@@ -2520,16 +2585,36 @@ zd_session* zd_fork(const zd_session* s) {
             return;
         }
         if (s->file >= 0) {
-            std::vector<uint8_t> part(size_t(1) << 20);
+            zd_model& m = *s->m;
+            const int L = int(m.h.layers), full = s->stored / R, both = std::min(full, s->held);
             o->stamp = s->stamp;
-            for (int l = 0; l < int(s->m->h.layers); l++) {
-                for (size_t at = 0, all = s->spot(l, s->stored / R), k; at < all; at += k) {
+            o->stamp.resize(std::max(o->stamp.size(), size_t(full)));
+            {
+                std::lock_guard<std::mutex> g(m.pass);
+                const int fit = o->claim((s->stored + R - 1) / R);
+                for (int p = 0; p < fit; p++)
+                    for (int l = 0; l < L; l++) s->fetch(l, p, 0, m.width(l), o->among(o->ram, l, p));
+                o->held = fit;
+                for (int p = fit; p < both; p++) o->stamp[size_t(p)] = m.spill->fresh();
+            }
+            std::vector<uint8_t> part(std::max(size_t(1) << 20, m.most));
+            const auto write = [&](int l, size_t at, size_t n) {
+                transfer(o->file, true, part.data(), n, o->region(l) + int64_t(at), NO_FILE);
+            };
+            for (int l = 0; l < L; l++) {
+                // Records that are in memory here, but the copy has no room for them.
+                for (int p = o->held; p < both; p++) {
+                    m.spill->cipher.apply(o->stamp[size_t(p)], uint64_t(l) << 32, s->among(s->ram, l, p), part.data(),
+                                          m.width(l));
+                    write(l, o->spot(l, p), m.width(l));
+                }
+                for (size_t at = s->spot(l, std::max(o->held, both)), all = s->spot(l, full), k; at < all; at += k) {
                     k = std::min(part.size(), all - at);
                     transfer(s->file, false, part.data(), k, s->region(l) + int64_t(at), NO_FILE);
-                    transfer(o->file, true, part.data(), k, s->region(l) + int64_t(at), NO_FILE);
+                    write(l, at, k);
                 }
-                if (s->stored % R) {
-                    const uint8_t* r = s->open_record(l, s->kv);
+                if (s->stored % R && full >= o->held) {
+                    const uint8_t* r = full < s->held ? s->among(s->ram, l, full) : s->open_record(l, s->kv);
                     std::memcpy(o->open_record(l, o->kv), r, s->size(l, r));
                 }
             }

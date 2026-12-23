@@ -1,6 +1,7 @@
 // Conversations: a session with its cache, and the caches that do not stay in memory.
 #pragma once
 #include "cipher.hpp"
+#include "experts.hpp"
 #include "model.hpp"
 #include <cstdlib>
 #include <limits>
@@ -16,8 +17,13 @@ struct zd_session {
     std::atomic<bool> busy{false};
     std::vector<uint32_t> start; // exact files: [layers][panels+1], places in the region in units of 16 bytes
     // Finished records in a temporary file, a region for every layer.
-    int file = -1, stored = 0;   // stored: positions in kv and file
+    int file = -1, stored = 0;   // stored: positions in ram, kv and file
     std::vector<uint64_t> stamp; // the numbers with which the records are encrypted
+    // Models with experts: the first `held` records of such a session stay in memory, in room that the experts have
+    // given up for them. A pass reads all of a conversation, but only a few experts.
+    zd::Map ram;
+    int held = 0;
+    size_t lent = 0; // bytes
     // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
     uint8_t* view[2] = {};
     int sealed = 0;
@@ -59,9 +65,15 @@ struct zd_session {
     }
 
     uint8_t* own(int l, int panel) const {
-        return file >= 0    ? view[l & 1] + spot(l, panel)
-               : m->compact ? kv.p + size_t(panel) * m->segment + m->place[size_t(l)]
+        return panel < held ? among(ram, l, panel)
+               : file >= 0  ? view[l & 1] + spot(l, panel)
+               : m->compact ? among(kv, l, panel)
                             : kv.p + region(l) + spot(l, panel);
+    }
+
+    // Compact files: a record in memory that has all of them.
+    uint8_t* among(const zd::Map& all, int l, int panel) const {
+        return all.p + size_t(panel) * m->segment + m->place[size_t(l)];
     }
 
     size_t size(int l, const uint8_t* record) const {
@@ -81,7 +93,16 @@ struct zd_session {
     const uint8_t* read(int l, int panel, size_t from, size_t bytes, uint8_t* room) const;
     void fetch(int l, int panel, size_t from, size_t bytes, uint8_t* to) const; // the same between passes
     void rewind(int n);                                                         // forget the positions from n on
+    // Asks for room for the first records and returns how many of them have it. hold: they move there. Only while no
+    // other pass runs.
+    int claim(int panels);
+    void hold(int positions);
+    size_t filed() const; // bytes of the records that are not in memory
 private:
+    size_t pages(int panels) const {
+        return (size_t(panels) * m->segment + size_t(zd::PAGE) - 1) / size_t(zd::PAGE) * size_t(zd::PAGE);
+    }
+
     size_t step() const { return (m->most + size_t(zd::PAGE) - 1) / size_t(zd::PAGE) * size_t(zd::PAGE); }
 };
 
@@ -111,11 +132,14 @@ public:
         const int full = (first + count) / R;
         need(first == s->stored, "unexpected position");
         if (s->stamp.size() < size_t(full)) s->stamp.resize(size_t(full));
-        for (int p = first / R; p < full; p++) s->stamp[size_t(p)] = ++number;
+        for (int p = std::max(first / R, s->held); p < full; p++) s->stamp[size_t(p)] = fresh();
         s->sealed = first / R;
-        guests.push_back(
-            {s, first, first + count, 0, first / R != full && (first + count) % R ? Map(s->open_size()) : Map(), read});
+        const bool other = first / R != full && (first + count) % R && full >= s->held;
+        guests.push_back({s, first, first + count, 0, other ? Map(s->open_size()) : Map(), read});
     }
+
+    // A number that has encrypted nothing yet.
+    uint64_t fresh() { return ++number; }
 
     // The pass starts.
     void run() {
@@ -123,7 +147,7 @@ public:
         for (auto& g : guests) {
             g.at = size;
             size += size_t(g.s->region(1));
-            used += size_t((g.after + R - 1) / R) * m.usual;
+            used += size_t(std::max(0, (g.after + R - 1) / R - g.s->held)) * m.usual;
         }
         // Give back what one long conversation needed.
         size_t most = peak.load(std::memory_order_relaxed);
@@ -131,7 +155,14 @@ public:
             window = Map(2 * size);
             most = 0;
         }
-        peak.store(std::max(most, used), std::memory_order_relaxed);
+        most = std::max(most, used);
+        peak.store(most, std::memory_order_relaxed);
+        // Until now the experts could use this memory.
+        if (m.store) {
+            const size_t room = 2 * (most / size_t(PAGE) + 2 * guests.size()) * size_t(PAGE);
+            if (room < lent) m.store->give(lent - room);
+            if (room <= lent || m.store->lend(room - lent, true)) lent = room;
+        }
         half = size;
         {
             std::lock_guard<std::mutex> g(lock);
@@ -198,29 +229,32 @@ private:
         bool read;
     };
 
-    uint8_t* records(const Guest& g, int l) const { return window.p + size_t(l & 1) * half + g.at; }
-
+    // The window has the records from the first one that is not in memory, starting with its page.
     void load(int l) {
         for (auto& g : guests) {
-            const zd_session& s = *g.s;
-            uint8_t* p = records(g, l);
-            const size_t sealed = s.spot(l, g.before / R);
-            if (sealed && g.read)
-                transfer(s.file, false, p, (sealed + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), s.region(l),
-                         NO_FILE);
+            zd_session& s = *g.s;
+            const int open = g.before / R;
+            const size_t begin = s.spot(l, s.held) / size_t(PAGE) * size_t(PAGE);
+            uint8_t* p = window.p + size_t(l & 1) * half + g.at;
+            s.view[l & 1] = p - begin;
+            if (open < s.held) continue;
+            const size_t sealed = s.spot(l, open);
+            if (open > s.held && g.read)
+                transfer(s.file, false, p, (sealed - begin + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE),
+                         s.region(l) + int64_t(begin), NO_FILE);
             if (g.before % R) {
                 const uint8_t* o = s.open_record(l, s.kv);
-                std::memcpy(p + sealed, o, s.size(l, o));
+                std::memcpy(p + (sealed - begin), o, s.size(l, o));
             }
-            g.s->view[l & 1] = p;
         }
     }
 
     void store(int l) {
         for (auto& g : guests) {
             zd_session& s = *g.s;
-            uint8_t* p = records(g, l);
-            const int first = g.before / R, full = g.after / R;
+            uint8_t* p = s.view[l & 1];
+            const int first = std::max(g.before / R, s.held), full = g.after / R;
+            if (full < first) continue; // all of its new records are in memory
             const size_t from = s.spot(l, first), to = s.spot(l, full);
             if (g.after % R) std::memcpy(s.open_record(l, g.tail.p ? g.tail : s.kv), p + to, s.size(l, p + to));
             for (int i = first; i < full; i++)
@@ -276,7 +310,7 @@ private:
     zd_model& m;
     std::vector<Guest> guests;
     Map window;
-    size_t half = 0;
+    size_t half = 0, lent = 0; // lent: bytes that the experts have given up for the window
     std::atomic<size_t> peak{0};
     uint64_t number = 0;
     std::mutex lock;

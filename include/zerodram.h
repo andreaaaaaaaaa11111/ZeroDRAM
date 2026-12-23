@@ -20,8 +20,8 @@ const char* zd_error(void);
 /* Models */
 
 /* Flags of zd_open. With ZD_DISK the sessions keep the finished parts of their cache in an unnamed temporary file (in
-   TMPDIR), encrypted with a key that exists only in memory. The others are for tests: use certain kernels, fail once in
-   layer 1. */
+   TMPDIR), encrypted with a key that exists only in memory. Models with experts and a memory limit do so only with what
+   has no room inside of the limit. The others are for tests: use certain kernels, fail once in layer 1. */
 enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
 
 /* threads: used by one call. 0: up to 8, but not all cores of the computer, and at most 4 if weights are read again.
@@ -68,8 +68,9 @@ void zd_session_close(zd_session*);
 /* Another session with the same history. On macOS both share their memory until one of them writes. */
 zd_session* zd_fork(const zd_session*);
 int zd_length(const zd_session*);
-/* Bytes of its cache. */
+/* Bytes of its cache, and how many of them are in the temporary file. */
 int64_t zd_size(const zd_session*);
+int64_t zd_filed(const zd_session*);
 /* Forgets all tokens after the first n. */
 int zd_truncate(zd_session*, int n);
 

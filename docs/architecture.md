@@ -46,7 +46,8 @@ Each row has one half precision scale. A token needs 7,920 bytes, 5.8 times less
 Attention decodes a small part of the cache at a time into a buffer that is used at once, so a long conversation is never unpacked
 as a whole.
 
-With `--memory` the records leave memory too. When 32 positions are complete they go to a temporary file. A pass then has at
+With `--memory` the records leave memory too, those of models with experts only when the limit has no more room for them. When 32
+positions are complete they go to a temporary file. A pass then has at
 most two layers of the conversation in memory: the one in use and the next one, which a helper thread reads ahead. Only the last,
 incomplete records stay.
 

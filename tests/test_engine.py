@@ -399,6 +399,36 @@ class Engine(Tools):
             with zd.Model(path, 1 + seed % 4) as a, zd.Model(path, 1 + seed % 3, zd.DISK, seed % 2) as b:
                 self.history(np.random.default_rng(100 + seed), a, b)
 
+    def test_room_in_the_limit(self):
+        """Experts give up memory for conversations. Only what has no room goes into the file, and nothing changes."""
+        for seed, shape in enumerate((dict(kv=2, heads=4), synthetic.SHAPES[3], synthetic.SHAPES[4])):
+            path, ids = self.model('large', seed=30 + seed, layers=2 + seed, **shape), tokens(seed, 300)
+
+            def filed(limit):
+                with zd.Model(path, 2, zd.DISK, limit) as m, m.session(400) as s:
+                    before = m.stats()['weights_held']
+                    s.append(ids)
+                    # What the conversation has got is missing for the experts.
+                    self.assertLessEqual(m.stats()['weights_held'] + s.size() - s.filed(), before + (1 << 14))
+                    return s.filed() / s.size()
+
+            with zd.Model(path, 2, zd.DISK, 1) as m:
+                low = m.stats()['least']
+            high = low + 3 * os.path.getsize(path)
+            self.assertGreater(filed(low), .85)
+            self.assertEqual(filed(high), 0)
+            some = []
+            while len(some) < 3:
+                middle = (low + high) // 2
+                part = filed(middle)
+                some += [middle] if .1 < part < .8 else []
+                low, high = (middle, high) if part > .4 else (low, middle)
+                self.assertGreater(high - low, 1000)
+            with zd.Model(path, 3) as a:
+                for i, limit in enumerate((*some, low + 3 * os.path.getsize(path))):
+                    with zd.Model(path, 1 + i, zd.DISK, limit) as b:
+                        self.history(np.random.default_rng(200 + 10 * seed + i), a, b)
+
     def test_full_disk(self):
         """A write that fails changes nothing: the session keeps its length and can go on."""
         for kind in ('compact', 'exact', 'large'):

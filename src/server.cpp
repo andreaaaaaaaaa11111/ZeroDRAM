@@ -475,7 +475,7 @@ std::string report(zd_model* m, Scheduler& s) {
     const auto n = [](const char* k, int64_t x) { return std::string("\"") + k + "\":" + std::to_string(x); };
     return "{\"status\":\"ok\",\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) +
            "," + n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," +
-           n("conversations", t.cache) + ",\"conversations_on_disk\":" + (m->spill ? "true" : "false") + "," +
+           n("conversations", t.cache) + "," + n("conversations_on_disk", t.filed) + "," +
            n("scratch_reserved", v[1] + d[1]) + "},\"sessions\":{" + n("open", t.sessions) + "," +
            n("active", t.active) + "," + n("waiting", t.waiting) + "},\"work\":{" + n("answers", t.answers) + "," +
            n("tokens", t.written) + "," + n("passes", t.passes) + "," + n("guessed", t.guessed) + "," +

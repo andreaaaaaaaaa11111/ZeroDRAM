@@ -1,5 +1,6 @@
 // The zerodram program.
 #include "json.hpp"
+#include "cipher.hpp"
 #include "server.hpp"
 #include <csignal>
 #include <cstdio>
@@ -19,8 +20,9 @@ zerodram version
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
-                  that exists only in memory. Without it the system keeps the weight file in its cache, or
-                  half of the memory of the computer is used if the file is larger than that
+                  that exists only in memory. Models with experts use it only when the limit has no more room.
+                  Without a limit the system keeps the weight file in its cache, or half of the memory of the
+                  computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
@@ -438,11 +440,11 @@ int bench(zd_model* m, const Arguments& a, double opening) {
         std::printf(
             "{\"file\":%s,\"tier\":\"%s\",\"threads\":%d,\"open_ms\":%.1f,\"prompt_tokens\":%d,\"prompt_ms\":%.2f,"
             "\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_"
-            "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%s,\"experts\":%lld,\"experts_read\":"
+            "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%lld,\"experts\":%lld,\"experts_read\":"
             "%lld,\"gpu_bytes\":%lld,\"experts_copied\":%lld}\n",
             quote(a.model).c_str(), zd_tier(m), m->threads, opening * 1e3, n, prompt, early, n, late,
             (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
-            m->spill ? "true" : "false", (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
+            (long long)zd_filed(s), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
     else
         std::printf(
             "%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per "
@@ -453,7 +455,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                  : ("none (the file of " + size(v[0]) + " is in the cache of the system)").c_str(),
-            size(cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
+            size(cache).c_str(), zd_filed(s) ? (", " + size(zd_filed(s)) + " in an encrypted temporary file").c_str() : "");
     if (!a.json && v[8])
         std::printf("experts: %lld used, %lld read from the file, %lld copied to the GPU\n", (long long)v[8],
                     (long long)v[9], (long long)v[11]);
@@ -487,9 +489,9 @@ int main(int n, char** v) {
         if (const int64_t half = installed() / 2, all = file_size(a.model);
             !a.memory && a.gpu < 0 && a.command != "info" && half && all > half) {
             a.memory = half;
-            a.ram = true;
+            a.ram |= !Cipher::usable();
             std::fprintf(stderr,
-                         "zerodram: the weights (%s) are large for this computer, so they get %s of its memory. "
+                         "zerodram: the weights (%s) are large for this computer, so %s of its memory are used. "
                          "--memory changes this\n",
                          size(all).c_str(), size(half).c_str());
         }

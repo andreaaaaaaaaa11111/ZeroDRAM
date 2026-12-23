@@ -87,7 +87,7 @@ public:
         int64_t answers = 0, written = 0, passes = 0, guessed = 0, right = 0, reused = 0;
         int64_t drafted = 0, drafted_right = 0; // the guesses of the draft model
         int sessions = 0, active = 0, waiting = 0;
-        int64_t cache = 0;
+        int64_t cache = 0, filed = 0; // bytes of the conversations, and of what is in temporary files
     };
 
     // draft: a smaller model with the same tokens that writes ahead.

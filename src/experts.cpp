@@ -5,8 +5,8 @@
 namespace zd {
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
-Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size,
-             std::function<bool(int, const uint8_t*)> test)
+Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
+             size_t extra, std::function<bool(int, const uint8_t*)> test)
     : file(fd), base(mapped), files(f), layer(perLayer), entry(size_t(count)), check(std::move(test)), use(size_t(count)) {
     if (!size) return;
     size_t sum = 0;
@@ -17,6 +17,8 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
         sum += n;
     }
     all = size / size_t(PAGE);
+    window = extra / size_t(PAGE);
+    floor = (least + size_t(PAGE) - 1) / size_t(PAGE);
     most = int(all / width) - READERS;
     need(most >= 1, "the memory limit is too small for the experts");
     // Twice as many frames as experts of the usual size fit.
@@ -142,6 +144,69 @@ void Store::shrink(int i, size_t size) {
     f.pages = uint32_t(size);
 }
 
+// What an expert is worth to the pass: it is planned, foreseen, or neither.
+static int rank(const auto& e) { return e.wishes ? 2 : e.hope ? 1 : 0; }
+
+// The expert that is used least of those that can go, or -1. Those that are foreseen or planned stay as long as possible,
+// the ones whose turn comes last are the first to go.
+int Store::worst() const {
+    int worst = -1;
+    for (const Frame& f : frame) {
+        if (f.expert < 0) continue;
+        const Entry& x = entry[size_t(f.expert)];
+        if (x.pins || x.state != IN) continue;
+        if (worst >= 0) {
+            const Entry& y = entry[size_t(worst)];
+            const int a = rank(x), b = rank(y);
+            if (a != b ? a > b : a == 2 ? x.turn < y.turn : use[f.expert] >= use[worst]) continue;
+        }
+        worst = f.expert;
+    }
+    return worst;
+}
+
+void Store::evict(int id) {
+    Entry& w = entry[size_t(id)];
+    w.state = OUT;
+    frame[size_t(w.frame)].expert = -1;
+    idle.push_back(w.frame);
+    w.frame = -1;
+}
+
+size_t Store::spare(bool deep) const {
+    std::lock_guard<std::mutex> g(lock);
+    const size_t stays = floor + (deep ? 0 : window);
+    return buffer.n && all > stays ? (all - stays) * size_t(PAGE) : 0;
+}
+
+bool Store::lend(size_t bytes, bool deep) {
+    const size_t n = (bytes + size_t(PAGE) - 1) / size_t(PAGE);
+    std::unique_lock<std::mutex> g(lock);
+    if (!buffer.n || all < n + floor + (deep ? 0 : window)) return false;
+    all -= n;
+    most = int(all / width) - READERS;
+    // First the pages of free frames.
+    for (size_t i = idle.size(); i-- && used > all;) shrink(idle[i], 0);
+    while (used > all) {
+        const int id = worst();
+        if (id >= 0) {
+            evict(id);
+            shrink(idle.back(), 0);
+        } else {
+            // What the last pass has foreseen is still on its way.
+            need(!failed, "cannot read the experts from the weight file");
+            done.wait(g);
+        }
+    }
+    return true;
+}
+
+void Store::give(size_t bytes) {
+    std::lock_guard<std::mutex> g(lock);
+    all += (bytes + size_t(PAGE) - 1) / size_t(PAGE);
+    most = int(all / width) - READERS;
+}
+
 // Finds a frame for an expert. Called with the lock. force: also takes the place of experts that the pass will need.
 bool Store::reserve(int id, bool force) {
     Entry& e = entry[size_t(id)];
@@ -166,28 +231,9 @@ bool Store::reserve(int id, bool force) {
                 return true;
             }
         }
-        // The expert that is used least goes. Those that are foreseen or planned stay as long as possible, the ones whose
-        // turn comes last are the first to go.
-        int worst = -1;
-        const auto rank = [](const Entry& x) { return x.wishes ? 2 : x.hope ? 1 : 0; };
-        for (const Frame& f : frame) {
-            if (f.expert < 0) continue;
-            const Entry& x = entry[size_t(f.expert)];
-            if (x.pins || x.state != IN) continue;
-            if (worst >= 0) {
-                const Entry& y = entry[size_t(worst)];
-                const int a = rank(x), b = rank(y);
-                if (a != b ? a > b : a == 2 ? x.turn < y.turn : use[f.expert] >= use[worst]) continue;
-            }
-            worst = f.expert;
-        }
-        if (worst < 0) return false;
-        Entry& w = entry[size_t(worst)];
-        if (rank(w) >= (e.wishes || e.pins ? 2 : 1) && !force) return false;
-        w.state = OUT;
-        frame[size_t(w.frame)].expert = -1;
-        idle.push_back(w.frame);
-        w.frame = -1;
+        const int other = worst();
+        if (other < 0 || (rank(entry[size_t(other)]) >= (e.wishes || e.pins ? 2 : 1) && !force)) return false;
+        evict(other);
     }
 }
 

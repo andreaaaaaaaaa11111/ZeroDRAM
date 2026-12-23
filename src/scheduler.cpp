@@ -166,11 +166,14 @@ void Scheduler::work() {
             std::unique_lock<std::mutex> g(lock);
             sum.sessions = int(seat.size());
             sum.active = 0;
-            sum.cache = 0;
+            sum.cache = sum.filed = 0;
             for (auto& s : seat) {
                 sum.active += s->answer != nullptr;
                 for (auto* x : {s->session, s->aid})
-                    if (x) sum.cache += int64_t(x->bytes());
+                    if (x) {
+                        sum.cache += int64_t(x->bytes());
+                        sum.filed += int64_t(x->filed());
+                    }
             }
             wake.wait(g, [&] { return stop || !queue.empty() || sum.active; });
             if (stop) break;
