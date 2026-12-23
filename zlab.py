@@ -1087,10 +1087,10 @@ def last_product(files):
             files('model.norm.weight').float())
 
 
-@careful
 EXAM = 16141, 25, (362, 425, 356, 422)  # "Answer", ":", " A" to " D" for the tokenizer of Qwen
 
 
+@careful
 def compare(first, second, net, X, Y, ids, names):
     """Distance between the answers of two networks from their last hidden states. first, second: table and norm."""
     (head, last), (head2, last2), T = first, second, net.T
