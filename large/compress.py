@@ -593,7 +593,17 @@ def factor(C, damp):
     C.diagonal(dim1=1, dim2=2).add_(damp)
     L, info = torch.linalg.cholesky_ex(C.flip(1, 2))
     if info.any():
-        L = torch.linalg.cholesky(C.flip(1, 2).double()).float()
+        D, more = C.flip(1, 2).double(), damp / 4
+        L, info = torch.linalg.cholesky_ex(D)
+        while info.any():  # the rounding errors of the sums themselves
+            log(f'{int((info > 0).sum())} of {len(D)} matrices are not positive: {more:.3f} more damping')
+            if not more < 10:
+                raise ArithmeticError('the moments are not numbers')
+            D.diagonal(dim1=1, dim2=2).add_(more)
+            more *= 2
+            L, info = torch.linalg.cholesky_ex(D)
+        L = L.float()
+        del D
     L = torch.linalg.solve_triangular(L, torch.eye(C.shape[1], device=dev).expand_as(L), upper=False)
     return (L.flip(1, 2) / s[:, None, :]).contiguous(), s
 
@@ -1006,8 +1016,11 @@ def compress(files, S, train, test, names, o):
             kept['D'] = []
             if L.R is not None:
                 kept['R'] = fr.saved()
-        # the outputs of the experts: towards the teacher's expert and a share of the error that is left
-        got_, middle, db, blobs, ups = torch.zeros_like(Y), rx.square().mean(), [], [], []
+        # the outputs of the experts: towards the teacher's expert and a share of the error that is left. An error counts
+        # in relation to the state that the next layers get: some layers give a few tokens enormous outputs
+        got_, db, blobs, ups = torch.zeros_like(Y), [], [], []
+        weight = torch.cat([1 / (X[t].float() + want[t]).square().mean(1) for t in CH])
+        weight /= weight[:Nt].mean()
         for part, mm in zip(parts, ms):
             got, hs = [], []
             for e in range(part.start, part.stop):
@@ -1021,7 +1034,7 @@ def compress(files, S, train, test, names, o):
                     y, v = zx(r[k]) @ M, gated(v)
                     hs[-1].append(v if L.R is not None else None)  # those of an ordinary layer are too many
                     r, g, v = r[k], g[k], v[k]
-                    m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
+                    m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() * weight[r])
                 a, b, mu, my = m.moments()
                 b, my = b[:, :h] @ D + b[:, h:], my[:h] @ D + my[h:]
                 ne = m.w**2 / max(m.w2, 1e-30)
@@ -1067,7 +1080,7 @@ def compress(files, S, train, test, names, o):
             saving.result()
             saving = saver.submit(torch.save, kept, f'{o.tune}/{i}.pt')
             kept = None
-        del want, got_, left, ms, rows, trows, base, blobs
+        del want, got_, left, ms, rows, trows, base, blobs, weight
         if i % o.every == 0 or i + 1 == count:
             d = torch.cat([(Y[t].float() - X[t].float()).square().sum(1) / X[t].float().square().sum(1) for t in CH])
             d = d.view(-1, T).mean(1)
