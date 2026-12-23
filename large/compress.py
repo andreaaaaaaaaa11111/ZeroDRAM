@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 import zerodram as zd
+from zerodram.large import speeds
 
 torch.set_grad_enabled(False)
 torch.backends.cuda.matmul.allow_tf32 = False
@@ -209,8 +210,14 @@ class Net:
         self.share = 0.  # the student leaves out experts with a smaller share
         x = torch.arange(self.HD // 2, device=dev).view(-1, 16)
         self.fast = torch.stack([x, x + self.HD // 2], 1).flatten()  # order of the dimensions of queries and keys
-        self.theta = float(c['rope_theta'] if 'rope_theta' in c else c['rope_parameters']['rope_theta'])
-        turn = torch.arange(T, device=dev)[:, None] / self.theta**(torch.arange(0, self.HD, 2, device=dev) / self.HD)
+        rope = c | (c.get('rope_scaling') or c.get('rope_parameters') or {})
+        kind, stretch = rope.get('rope_type', 'default'), None
+        assert kind in ('default', 'yarn'), kind
+        if kind == 'yarn':
+            stretch = (rope['factor'], rope['original_max_position_embeddings'], rope.get('beta_fast', 32),
+                       rope.get('beta_slow', 1))
+        self.speed = speeds(rope['rope_theta'], self.HD, stretch)
+        turn = torch.arange(T, device=dev)[:, None] * torch.tensor(self.speed, dtype=torch.float32, device=dev)
         self.cos, self.sin = turn.cos().view(T, -1, 16), turn.sin().view(T, -1, 16)
         self.cut = [self.H * self.HD, self.G * self.HD, self.G * self.HD]
 
@@ -850,7 +857,7 @@ def compress(files, S, train, test, names, o):
     ends = (head.cpu(), last), (second.table().cpu(), last)
     if out:
         f = lambda x: x.cpu().numpy()
-        whole = dict(kv=net.G, heads=net.H, head=net.HD, hidden=0, theta=net.theta, eps=net.eps,
+        whole = dict(kv=net.G, heads=net.H, head=net.HD, hidden=0, speed=net.speed, eps=net.eps,
                      top=net.top if net.E else 0, count=net.E, share=o.share if net.E else 0, norm=f(last * second.a),
                      input=f(first.a), table=second.parts(), first=None if tied else first.parts())
     del table, head, first, second

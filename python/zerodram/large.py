@@ -58,9 +58,22 @@ def expert(gate, down, mean):
     return b''.join([head.ljust(top, b'\0'), *(p.tobytes() for p in parts)])
 
 
-def rotary(positions, theta, dimensions):
+def speeds(theta, dimensions, stretch=None):
+    """How far a position turns every pair of dimensions of the queries and keys. stretch: factor, length, fast, slow as
+    in YaRN. Pairs that turn less than `slow` times in a text of this length then turn slower by the factor, those with
+    more than `fast` turns stay as they are."""
+    v = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
+    if stretch is None:
+        return v
+    factor, length, fast, slow = stretch
+    low, high = (dimensions * np.log(length / (x * 2 * np.pi)) / (2 * np.log(theta)) for x in (fast, slow))
+    low, high = max(np.floor(low), 0), min(np.ceil(high), dimensions - 1)
+    part = np.clip((np.arange(dimensions // 2) - low) / max(high - low, .001), 0, 1)
+    return v * (1 - part) + v / factor * part
+
+
+def rotary(positions, speed):
     """Cosine and sine [2, positions, dimensions/2]."""
-    speed = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
     angle = np.arange(positions)[:, None] * speed
     return np.stack([np.cos(angle), np.sin(angle)]).astype('<f4')
 
@@ -75,8 +88,9 @@ def names(tokens, scale, norm=None):
 def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs=4):
     """Writes the file of a large model.
 
-    m: kv, heads, head (dimensions of a head), hidden, theta, eps, top (experts per token, 0 for ordinary layers) and
-    share: an expert with a smaller share in the result for a token is left out (0: none).
+    m: kv, heads, head (dimensions of a head), hidden, eps, top (experts per token, 0 for ordinary layers) and share:
+    an expert with a smaller share in the result for a token is left out (0: none).
+    speed: see `speeds`.
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
     first: the same for the input, or None if both are the same table.
@@ -114,7 +128,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         head = dict(table=(f.put(table[0].view('u1')), *table[1:]), place=f.put(places(tokens)),
                     norm=f.put(m['norm'].astype('<f4')), input=f.put(m['input'].astype('<f4')))
         # the turn of a position is the sum of two turns
-        t = rotary(128 * ((positions + 127) // 128), m['theta'], m['head'])[:, np.r_[:128, :positions:128]]
+        t = rotary(128 * ((positions + 127) // 128), m['speed'])[:, np.r_[:128, :positions:128]]
         head.update(cos=f.put(t[0]), sin=f.put(t[1]))
         b = b''
         for l, front, parts in zip(layers, records, directories):
