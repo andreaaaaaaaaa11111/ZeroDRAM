@@ -324,11 +324,11 @@ void zd_model::open(const char* path,int64_t memory){
             Piece c{p?start(w.t,p):from,to};int e=p+1;while(e<n&&(whole||room({c.from,start(w.t,e)})<=WIDTH))e++;
             if(e<n)c.to=start(w.t,e);
             need(c.from>=from&&c.from<=c.to&&c.to<=to,DAMAGED);w.part.push_back({p,e,int(piece.size())});piece.push_back(c);most=std::max(most,room(c));p=e;}}
-    std::vector<bool> keep(piece.size());size_t kept=0;
+    std::vector<bool> keep(piece.size());size_t kept=0;int slots=3;
     if(!whole){
         double sum=0,seen=0;for(auto& p:piece)sum+=double(room(p));
-        least+=int64_t(file.n+most*Feed::SLOTS)+(flags&ZD_DISK?talks*2*int64_t(size_t(longest/R)*widest+segment):0);
-        if(memory-least>2*batch*row){memory-=batch*row;batch*=2;} // more rows per pass, if at least as much is left for weights
+        least+=int64_t(file.n+most*size_t(slots))+(flags&ZD_DISK?talks*2*int64_t(size_t(longest/R)*widest+segment):0);
+        const int64_t more=batch*row+int64_t(most);if(memory-least>2*more){memory-=more;batch*=2;slots=4;} // more rows per pass and more reading ahead, if at least as much is left for weights
         const double share=std::max(0.,double(memory-least)/sum);
         for(size_t i=0;i<piece.size();i++){const size_t n=room(piece[i]);seen+=double(n);if(double(kept+n)<=share*seen){keep[i]=true;kept+=n;}} // evenly spread, so reading overlaps with computing
         if(kept)held=Map(kept);}
@@ -338,7 +338,7 @@ void zd_model::open(const char* path,int64_t memory){
         if(!whole){t.base=load(f.n,p,stays?held.p+kept:one.p);if(stays){p.base=t.base;kept+=room(p);}}
         sha.add(t.base+p.from,size_t(p.to-p.from));for(int i=c.first;i<c.last;i++)need(tree_check(t,i,p.from,p.to),DAMAGED);}
     sha.add(base+h.small,size_t(h.bytes-h.small));uint8_t digest[32];sha.end(digest);need(at==h.small&&!std::memcmp(digest,h.digest,32),"the weight file is damaged: its checksum does not match");
-    if(!whole){feed.reset(new Feed(f.n,piece));f.n=-1;} // the feed closes it
+    if(!whole){feed.reset(new Feed(f.n,piece,slots));f.n=-1;} // the feed closes it
 }
 extern "C" {
 const char* zd_error(void){return message.c_str();}
