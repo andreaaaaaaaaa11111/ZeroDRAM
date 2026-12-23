@@ -42,8 +42,11 @@ def fields(text, *defaults):
 
 
 def call(program, *args):
-    """Runs a program and returns its JSON."""
+    """Runs a program and returns its JSON. A pause of the same length follows, because a computer without a fan gets
+    slower when it is hot."""
+    start = time.perf_counter()
     r = subprocess.run([program or PROGRAM, *args, '--json'], capture_output=True, text=True)
+    time.sleep(max(1, time.perf_counter() - start))
     if r.returncode:
         raise SystemExit(' '.join(args) + ': ' + r.stderr)
     return json.loads(r.stdout)

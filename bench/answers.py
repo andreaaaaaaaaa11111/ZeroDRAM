@@ -3,8 +3,8 @@ a new process, all configurations take turns, and all of one group must write th
 
     answers.py OUT.jsonl NAME=MODEL[,MEMORY[,DRAFT[,PROGRAM]]] ...
 
-MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. in_cache: see program.py. Files that differ
-only in their storage or in their table belong together."""
+MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. in_cache: see program.py. Files that
+differ only in their storage or in their table belong together."""
 import sys
 import time
 
@@ -33,7 +33,6 @@ def main(out, *configs):
             r = call(program, 'run', path, '--seed', str(i), '--max-tokens', str(words), *options, question)
             texts.add(r['text'])
             runs.setdefault((name, memory, bool(draft)), []).append(dict(r, in_cache=before))
-            time.sleep(.7)
         if len(texts) != 1:
             raise SystemExit('the answers differ: ' + question)
     lines = [dict(first, ended=time.strftime('%H:%M'))]
