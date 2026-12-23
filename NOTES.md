@@ -128,3 +128,20 @@ big3, step 3.2e-6, tables 5e-6, floor 4e-6, dense 1.5, share .07, damp .1, pull 
 
 Kernels for AVX-512 (x86.sh, Xeon with 12 threads, A.zdram, 434 tokens with random numbers): 8.8 to 10.2 s, AVX2 12.8 s; with 6 threads 11.2,
 AVX-VNNI 15.7, AVX2 17.0 s. The same digests. Opening took 5.5 s without SHA instructions, now .18 s (CRC-32C of every mebibyte).
+
+Result of B: 10.05 GB of weights, file 10.13 GB, 2.633 bits per weight, 26 minutes. KL chat/world/code/math/web/wiki
+.0239/.0875/.0422/.0407/.0490/.2465, all .0816, same first choice .909, loss 1.6921 (original 1.6374). MMLU: KL .0835, right answers
+.774 of 979 (original .791). Better than UD-Q2_K_XL (11.78 GB) in everything but `wiki`. rows.py shows why: the four texts of
+`wiki` have .046 (Russian), .407, .389 (Chinese) and .144 (Japanese). The new mix had less than 3 % of Chinese, and Qwen has many experts
+for it. An expert that is rarely used gets few bits: a third of the weight is .8 bits less. So the share of a language
+in the sample texts decides about its quality. e1 had 20 % `wiki` and was better there (.179) with an eighth of the texts and less bits.
+
+New mix (texts.py in `large/` of the main repository, texts4.npz): 11 % in Chinese (web, Wikipedia, chats), Wikipedia in 30 and web pages in
+28 languages, the ten main ones twice as often, less English chat. Statistics s4.pt, then run C with the published compressor.
+
+The published programs (large/) against the lab: texts.py gives big3.npz exactly, compress.py the same numbers on two layers (not the
+same bytes: some sums on the GPU have no fixed order).
+
+B0.zdram (B without tuning) on the A100 machine: digest 0f5dc08468f759f0 with AVX-512, on the GPU, with a limit of 3 GB. 434 tokens with random
+numbers: 10.0 s on 10 threads, .58 s on the GPU, 22.9 s with 3 GB. join takes 50 s, opening .23 s.
+b.zdram on the Mac (mock2.py: random weights with the widths of B, 1.62 MB per expert): 22 ms per token, prompt 404 tokens per second.
