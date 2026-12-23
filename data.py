@@ -11,19 +11,24 @@ from huggingface_hub import HfFileSystem
 from transformers import AutoTokenizer
 
 model, out = sys.argv[1:3]
-rows = int(sys.argv[3]) if len(sys.argv) > 3 else 512
-length = int(sys.argv[4]) if len(sys.argv) > 4 else 1024
+rows, length = ([int(x) for x in sys.argv[3:5] if x.isdigit()] + [512, 1024])[:2]
 tok = AutoTokenizer.from_pretrained(model)
 END = tok.convert_tokens_to_ids('<|endoftext|>')
 fs = HfFileSystem()
 
 
-def table(pattern, columns):
-    """Rows of the first parquet file that matches."""
-    path = sorted(fs.glob('datasets/' + pattern))[0]
+def table_of(pattern, columns, which=0, skip=0):
+    """Rows of a parquet file that matches."""
+    path = sorted(fs.glob('datasets/' + pattern))[which]
     with fs.open(path, block_size=1 << 20) as f:
         for b in pq.ParquetFile(f, buffer_size=1 << 18, pre_buffer=False).iter_batches(32, columns=columns):
+            if skip >= len(b):
+                skip -= len(b)
+                continue
             yield from b.to_pylist()
+
+
+table = table_of
 
 
 def lines(pattern):
@@ -46,9 +51,10 @@ def aya():
         yield pair(r['inputs'], r['targets'])
 
 
-def code():
-    for r in lines('m-a-p/CodeFeedback-Filtered-Instruction/*.jsonl'):
-        yield pair(r['query'], r['answer'])
+def code(skip=0):
+    for i, r in enumerate(lines('m-a-p/CodeFeedback-Filtered-Instruction/*.jsonl')):
+        if i >= skip:
+            yield pair(r['query'], r['answer'])
 
 
 def wiki(languages):
@@ -81,16 +87,17 @@ def pack(docs, count):
     return np.array(buf[:need], 'i4').reshape(count, length)
 
 
-train, test, names = [], [], []
-for name, (make, share) in SOURCES.items():
-    docs = make()
-    a = pack(docs, max(1, round(rows * share)))
-    b = pack(docs, 8)
-    train.append(a)
-    test.append(b)
-    names += [name] * len(b)
-    print(name, a.shape, b.shape, repr(tok.decode(b[0, :40])), flush=True)
-train = np.concatenate(train)
-np.random.default_rng(0).shuffle(train)
-np.savez(out, train=train, test=np.concatenate(test), names=np.array(names))
-print('saved', train.shape, flush=True)
+if __name__ == '__main__':
+    train, test, names = [], [], []
+    for name, (make, share) in SOURCES.items():
+        docs = make()
+        a = pack(docs, max(1, round(rows * share)))
+        b = pack(docs, 8)
+        train.append(a)
+        test.append(b)
+        names += [name] * len(b)
+        print(name, a.shape, b.shape, repr(tok.decode(b[0, :40])), flush=True)
+    train = np.concatenate(train)
+    np.random.default_rng(0).shuffle(train)
+    np.savez(out, train=train, test=np.concatenate(test), names=np.array(names))
+    print('saved', train.shape, flush=True)
