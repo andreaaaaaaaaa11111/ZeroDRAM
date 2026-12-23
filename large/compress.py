@@ -1166,7 +1166,7 @@ def main():
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument('what', choices=['statistics', 'run', 'join', 'compare'])
     p.add_argument('model', help='folder of the original')
-    p.add_argument('--data', help='texts of samples.py')
+    p.add_argument('--data', help='texts of texts.py')
     p.add_argument('--statistics', help='file of the statistics')
     p.add_argument('--rows', type=int, default=2048, help='sample texts, a multiple of 16')
     p.add_argument('--length', type=int, default=1024, help='tokens of a text')
