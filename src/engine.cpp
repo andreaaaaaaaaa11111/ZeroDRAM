@@ -350,6 +350,21 @@ float zd_model::column(int spot,int16_t* row)const{
     }
     tree_row(t,p,spot%R,row);return compact?float(reinterpret_cast<const Names*>(t.base+table.start(p))->scale[spot%R])*table.unit:1.f;
 }
+int64_t zd_model::likely(const int64_t* end,int count,float& chance)const{
+    if(!guesses.pages||count<1)return -1;
+    const uint64_t a=uint64_t(end[-1]),b=count>1?uint64_t(end[-2])<<20|a:0,c=count>2?uint64_t(end[-3])<<40|b:0;const int bits=int(guesses.bits);alignas(GuessFile::PAGE) uint8_t room[GuessFile::PAGE];
+    const auto mix=[](uint64_t order,uint64_t z){z|=order<<60;z=(z^z>>30)*0xBF58476D1CE4E5B9ull;z=(z^z>>27)*0x94D049BB133111EBull;return z^z>>31;};
+    const auto page=[&](uint64_t code){
+        const int64_t at=(h.guess+1+int64_t((code>>32)*guesses.pages>>32))*GuessFile::PAGE;if(!feed)return base+at;
+        transfer(feed->fd(),false,room,GuessFile::PAGE,at,"cannot read the weight file");return static_cast<const uint8_t*>(room);};
+    const auto find=[&](const uint8_t* p,uint64_t code){
+        const uint32_t *e=reinterpret_cast<const uint32_t*>(p)+code%GuessFile::SETS*GuessFile::SLOTS,check=uint32_t(code>>6)&((1u<<(29-bits))-1);
+        for(int i=0;i<GuessFile::SLOTS&&e[i];i++)if(e[i]>>(bits+3)==check)return e[i];
+        return 0u;};
+    uint32_t hit=0;if(count>1){const uint64_t two=mix(2,b);const uint8_t* p=page(two);if(count>2)hit=find(p,mix(3,c));if(!hit)hit=find(p,two);}
+    if(!hit){const uint64_t one=mix(1,a);hit=find(page(one),one);}
+    const int64_t token=hit&((1u<<bits)-1);chance=(float(hit>>bits&7)+.5f)*.125f;return hit&&token<h.vocab?token:-1;
+}
 void zd_model::enter(int i){const Layer& y=l[size_t(i)];if(feed)std::memcpy(front.p,feed->take(y.m[0].part[0].piece)+y.front,vectors);}
 void zd_model::reach(int positions){
     if(compact||!feed||positions<=turned)return;
@@ -365,8 +380,9 @@ void zd_model::open(const char* path,int64_t memory){
     need(h.layers>0&&h.layers<=128&&h.dim>0&&h.dim<=8192&&h.dim%R==0&&h.hidden>0&&h.hidden<=GROUPS*4&&h.hidden%R==0&&h.kv>0&&h.kv<=h.heads&&h.heads%h.kv==0&&h.heads<=8*h.kv&&h.heads<=h.dim&&h.heads*HD==h.dim&&
          h.vocab>0&&h.vocab<=1<<20&&h.vocab%R==0&&h.positions>0&&h.positions<=1<<20&&h.eps>0&&h.scale>=1e-8f&&h.scale<=1e4f&&h.zero>=0&&h.zero<=255,"unsupported geometry");
     const int64_t turns=(h.positions+15)/16*4096,G=h.kv,W=(h.heads+2*G)*HD,K=std::max(h.dim,h.hidden);
-    need(compact||(h.turn>=h.small&&h.turn%64==0&&h.turn<=h.bytes&&turns<=h.bytes-h.turn),DAMAGED);
-    const Piece rest{h.small,compact?h.bytes:h.turn};vectors=size_t(compact?(6*h.dim+h.hidden)*2:h.dim*8);
+    const int64_t last=h.guess?int64_t(h.guess)*GuessFile::PAGE:h.bytes;need(h.guess>=0&&last>=h.small+SPARE&&last<=h.bytes-(h.guess?2*GuessFile::PAGE:0),DAMAGED);
+    need(compact||(h.turn>=h.small&&h.turn%64==0&&h.turn<=last&&turns<=last-h.turn),DAMAGED);
+    const Piece rest{h.small,compact?last:h.turn};vectors=size_t(compact?(6*h.dim+h.hidden)*2:h.dim*8);
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads and rows of a prompt.
     const int64_t longest=std::min<int64_t>((h.positions+R-1)/R*R,2048),row=4*(h.dim+std::max(W,h.hidden))+K,own=compact?longest*272:longest*(128*h.heads/G+64)+CHUNK*HD*4+h.heads/G*R*HD*8;
     batch=SEGMENT/4;least=threads*(R*(2*K+std::max<int64_t>(4*h.dim,1024))+own+20*PAGE)+batch*row+FEW*3*K;
@@ -435,10 +451,13 @@ void zd_model::open(const char* path,int64_t memory){
             need(w.start(j)>=p.from&&tree_check(w.t,j,p.from,p.to),DAMAGED);if(i&&compact)numbers(w.side<Side>(j)->scale,2*R);if(i)continue;
             const Names& o=*w.side<Names>(j);numbers(o.norm,compact?2*R:R);if(compact)for(int k=0;k<R;k++){const uint32_t v=o.number(k,where.wide);need(float(o.scale[k])>0&&v<h.vocab&&where[v]==uint32_t(j*R+k),DAMAGED);}}}
     sha.add(base+h.small,size_t(rest.to-h.small));
-    for(int64_t o=rest.to,n;o<h.bytes;o+=n){ // the sines of exact files
+    for(int64_t o=rest.to,n;o<h.bytes;o+=n){ // the sines of exact files and the table of likely next tokens
         n=std::min<int64_t>(h.bytes-o,WIDTH);const uint8_t* p=whole?base+o:one.p;if(!whole)transfer(f.n,false,one.p,size_t(n),o,"cannot read the weight file");
-        sha.add(p,size_t(n));if(o<h.turn+turns)numbers(reinterpret_cast<const float*>(p),std::min(n,h.turn+turns-o)/4);}
+        sha.add(p,size_t(n));if(!compact&&o<h.turn+turns)numbers(reinterpret_cast<const float*>(p),std::min(n,h.turn+turns-o)/4);}
     uint8_t digest[32];sha.end(digest);need(at==h.small&&!std::memcmp(digest,h.digest,32),"the weight file is damaged: its checksum does not match");
+    if(h.guess){
+        GuessFile g;if(whole)std::memcpy(&g,base+last,sizeof g);else{transfer(f.n,false,one.p,GuessFile::PAGE,last,"cannot read the weight file");std::memcpy(&g,one.p,sizeof g);}
+        need(g.pages>0&&int64_t(g.pages)+1<=(h.bytes-last)/GuessFile::PAGE&&(g.bits==16||g.bits==20),DAMAGED);guesses=g;}
     if(!whole){resident=room(rest)+vectors+held.n;feed.reset(new Feed(f.n,piece,slots));f.n=-1;} // the feed closes it
 }
 extern "C" {
@@ -457,6 +476,8 @@ int64_t least_memory(const char* path,int threads,int flags,int talks){
 extern "C" {
 zd_model* zd_open(const char* path,int threads,int flags,int64_t memory){return open_model(path,threads,flags,memory,1);}
 void zd_close(zd_model* m){if(m&&m->refs.fetch_sub(1,std::memory_order_acq_rel)==1)delete m;}
+int64_t zd_guess(const zd_model* m,const int64_t* tokens,int64_t n,float* chance){
+    int64_t t=-1;guard([&]{for(int64_t i=std::max<int64_t>(0,n-3);i<n;i++)need(tokens[i]>=0&&tokens[i]<m->h.vocab,"invalid token");t=m->likely(tokens+n,int(std::min<int64_t>(n,3)),*chance);});return t;}
 int64_t zd_size(const zd_session* s){return int64_t(s->bytes());}
 int zd_info(const zd_model* m,int64_t* o){const auto& h=m->h;const int64_t v[]={h.layers,h.dim,h.hidden,h.kv,h.heads,h.vocab,h.positions,h.bytes,h.kind,int64_t(m->compact?m->segment:size_t(h.layers)*(Exact::head(int(h.kv))+size_t(2*h.kv)*(16+16*16*15)))};std::copy_n(v,10,o);return 0;}
 const char* zd_tier(const zd_model* m){return m->isa->name;}

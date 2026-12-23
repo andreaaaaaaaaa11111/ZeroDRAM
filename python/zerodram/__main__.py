@@ -1,61 +1,150 @@
 """python -m zerodram: makes weight files. The program `zerodram` uses them.
 
-  convert  SOURCE.onnx OUT.zdram               INT8 model of Hugging Face, every integer unchanged
-  samples  MODEL.zdram OUT.npy TEXT [TEXT ..]  rows of tokens for compress, from text files and from the model itself
-  compress SOURCE OUT.zdram --samples ROWS.npy smaller, not identical; SOURCE is a .gguf (Q8_0, F16, F32) or an .onnx file
-  repack   MODEL.zdram OUT.zdram [--plain]     the same compact file in the other storage, every number unchanged"""
-import argparse,json,sys,time
+  convert  SOURCE.onnx OUT.zdram       exact file: an INT8 model of Hugging Face, every integer unchanged
+  samples  MODEL.zdram OUT.npy [TEXT]  rows of tokens for compress, from text files and from chats that the model writes
+  compress SOURCE OUT.zdram --samples ROWS.npy
+                                       compact file: smaller, not identical. SOURCE: .gguf (Q8_0, F16, F32) or .onnx
+  repack   MODEL.zdram OUT.zdram       the same compact file in the other storage, every number unchanged
+  guesses  MODEL.zdram OUT.zdram       adds a table of likely next tokens: more tokens per pass, the same answers"""
+import argparse
+import json
+import sys
+import time
 from pathlib import Path
+
 import numpy as np
+
+
+def log_from(start):
+    return lambda *x: print(f'{time.time() - start:6.0f} s', *x, file=sys.stderr, flush=True)
+
+
 def tokenizer(args):
     from . import text
-    p=args.tokenizer or Path(args.source).with_name('tokenizer.json')
-    if Path(p).exists():return text.from_json(p,args.tokenizer_config)
-    if str(args.source).endswith('.gguf'):
+    path = Path(args.tokenizer or Path(args.source).with_name('tokenizer.json'))
+    if path.exists():
+        return text.from_json(path, args.tokenizer_config)
+    if args.tokenizer:
+        raise SystemExit(f'{path} does not exist')
+    if args.source.endswith('.gguf'):
         from .teacher import metadata
         return text.from_gguf(metadata(args.source))
-    if args.tokenizer:raise SystemExit(f'{p} does not exist')
-    print('no tokenizer.json next to the source: the file will work from Python only',file=sys.stderr)
-def note(args):return {k:v for k,v in dict(source=args.name or Path(args.source).name,license=args.license,origin=args.origin).items() if v}
+    print('no tokenizer.json next to the source: the file will work from Python only', file=sys.stderr)
+
+
+def note(args):
+    items = dict(source=args.name or Path(args.source).name, license=args.license, origin=args.origin)
+    return {k: v for k, v in items.items() if v}
+
+
 def convert(args):
-    from .convert import convert
-    print(json.dumps(convert(args.source,args.out,args.positions,args.theta,small=not args.plain,text=tokenizer(args),note=note(args))))
+    from .convert import convert as make
+    result = make(args.source, args.out, args.positions, args.theta, small=not args.plain, text=tokenizer(args), note=note(args))
+    print(json.dumps(result))
+
+
 def samples(args):
-    from . import Model,run
-    rng=np.random.default_rng(args.seed);T=args.length+1;rows=[]
+    from . import Model, chats
+    rng, length, rows = np.random.default_rng(args.seed), args.length + 1, []
     with Model(args.model) as m:
-        for f in args.text:
-            i=m.encode(Path(f).read_text(errors='replace'));cut=[i[a:a+T] for a in range(0,len(i)-T+1,T)];rows+=[cut[j] for j in rng.permutation(len(cut))[:args.windows]]
-        ask=[x for x in Path(args.prompts).read_text().splitlines() if x.strip()] if args.prompts else []
-        for a in range(0,args.chats if ask else 0,32): # answers of the model at temperature 1
-            ids=[m.chat([dict(role='user',content=ask[int(j)])])[:T].tolist() for j in rng.integers(0,len(ask),min(32,args.chats-a))];s=[m.session(T) for _ in ids];h=np.stack([x.append(i) for x,i in zip(s,ids)])
-            while any(len(i)<T for i in ids):
-                k,v=m.select(h,64,False);p=np.exp(v-v[:,:1]);p/=p.sum(1,keepdims=True);live=[r for r,i in enumerate(ids) if len(i)<T]
-                for r in live:ids[r].append(int(k[r,rng.choice(64,p=p[r])]))
-                live=[r for r in live if len(ids[r])<T]
-                if live:h[live]=np.concatenate(run([(s[r],ids[r][-1:]) for r in live]))
-            rows+=ids
-    a=np.array(rows,'i4')[rng.permutation(len(rows))];np.save(args.out,a);print(json.dumps(dict(rows=len(a),tokens=int(a.size))))
+        for path in args.text:
+            ids = m.encode(Path(path).read_text(errors='replace'))
+            windows = [ids[a:a + length] for a in range(0, len(ids) - length + 1, length)]
+            rows += [windows[i] for i in rng.permutation(len(windows))[:args.windows]]
+        if args.chats:
+            ask = [x for x in Path(args.prompts).read_text().splitlines() if x.strip()] if args.prompts else ()
+            rows += list(chats.write(m, args.chats, length, ask, (1.,), args.seed, log=log_from(time.time())))
+    if not rows:
+        raise SystemExit('nothing to write: name text files, or use --chats')
+    rows = np.array(rows, 'i4')[rng.permutation(len(rows))]
+    np.save(args.out, rows)
+    print(json.dumps(dict(rows=len(rows), tokens=int(rows.size))))
+
+
 def compress(args):
-    from . import compress as c
+    from .compress import build
     from .teacher import load
-    t=time.time();log=lambda *x:print(f'{time.time()-t:6.0f} s',*x,file=sys.stderr,flush=True);text=tokenizer(args);m=load(args.source);ids=np.load(args.samples);ids=ids[:,:-1]
-    if ids.ndim!=2 or len(ids)<64:raise SystemExit('at least 64 rows of samples are needed, 1000 and more are better')
-    size=c.build(args.out,m,ids,args.layers,args.table,args.cache,small=not args.plain,positions=args.positions,text=text,note=dict(kind='compact',**note(args)),log=log);print(json.dumps(dict(bytes=size)))
+    log = log_from(time.time())
+    text, model = tokenizer(args), load(args.source)
+    rows = np.load(args.samples)[:, :-1]
+    if rows.ndim != 2 or len(rows) < 64:
+        raise SystemExit('at least 64 rows of samples are needed, 1000 and more are better')
+    size = build(args.out, model, rows, args.layers, args.table, args.cache, small=not args.plain, positions=args.positions,
+                 text=text, note=dict(kind='compact', **note(args)), log=log)
+    print(json.dumps(dict(bytes=size)))
+
+
 def repack(args):
-    from .convert import read_compact,write_compact
-    m,positions,text,info=read_compact(args.model);print(json.dumps(dict(bytes=write_compact(args.out,m,positions,args.theta,not args.plain,text,info))))
+    from .convert import read_compact, write_compact
+    from .guesses import attach, section_of
+    model, positions, text, info = read_compact(args.model)
+    size, table = write_compact(args.out, model, positions, args.theta, not args.plain, text, info), section_of(args.model)
+    if table:
+        size = attach(args.out, args.out, table)
+    print(json.dumps(dict(bytes=size)))
+
+
+def guesses(args):
+    from . import Model, chats
+    from .guesses import attach, pack
+    with Model(args.model, args.threads) as m:
+        vocab = m.vocab
+        if args.rows:
+            rows = np.concatenate([np.load(r) for r in args.rows])
+        else:
+            length = min(m.positions, 513)
+            rows = chats.write(m, max(1, args.tokens // length), length, log=log_from(time.time()))
+    if args.save:
+        np.save(args.save, rows)
+    section = pack(rows, vocab, args.most)
+    print(json.dumps(dict(bytes=attach(args.model, args.out, section), table=len(section), text_tokens=int((rows >= 0).sum()))))
+
+
 def main():
-    p=argparse.ArgumentParser('python -m zerodram',description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter);sub=p.add_subparsers(required=True,metavar='COMMAND')
-    def command(name,f,help):q=sub.add_parser(name,help=help,formatter_class=argparse.ArgumentDefaultsHelpFormatter);q.set_defaults(run=f);return q
-    a=command('convert',convert,'exact file from an INT8 .onnx');b=command('compress',compress,'compact file');s=command('samples',samples,'token rows for compress')
-    for q in (a,b):
-        q.add_argument('source');q.add_argument('out');q.add_argument('--tokenizer',help='tokenizer.json');q.add_argument('--tokenizer-config',help='tokenizer_config.json');q.add_argument('--positions',type=int,default=8192)
-        q.add_argument('--name',help='name of the model, for `zerodram info`');q.add_argument('--license');q.add_argument('--origin')
-    b.add_argument('--samples',required=True,help='rows of tokens [N, 257], .npy');b.add_argument('--layers',type=float,default=1.114e-4,help='step of the layer weights: four times larger is one bit less');b.add_argument('--table',type=float,default=1.83e-4,help='step of the token table');b.add_argument('--cache',type=float,default=5.25,help='bits per number of the conversation cache')
-    s.add_argument('model');s.add_argument('out');s.add_argument('text',nargs='*');s.add_argument('--windows',type=int,default=24,help='rows from one text');s.add_argument('--prompts',help='file with one question per line');s.add_argument('--chats',type=int,default=0,help='rows written by the model');s.add_argument('--length',type=int,default=256);s.add_argument('--seed',type=int,default=0)
-    r=command('repack',repack,'other storage of a compact file');r.add_argument('model');r.add_argument('out')
-    for q in (a,b,r):q.add_argument('--plain',action='store_true',help='larger and faster storage instead of the coded one')
-    for q in (a,r):q.add_argument('--theta',type=float,default=1e5,help='base of the rotary embedding')
-    x=p.parse_args();x.run(x)
-if __name__=='__main__':main()
+    p = argparse.ArgumentParser('python -m zerodram', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(required=True, metavar='COMMAND')
+
+    def command(run, text, *files):
+        q = sub.add_parser(run.__name__, help=text, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+        q.set_defaults(run=run)
+        for f in files:
+            q.add_argument(f)
+        return q
+
+    a = command(convert, 'exact file from an INT8 .onnx', 'source', 'out')
+    s = command(samples, 'token rows for compress', 'model', 'out')
+    b = command(compress, 'compact file', 'source', 'out')
+    r = command(repack, 'other storage of a compact file', 'model', 'out')
+    g = command(guesses, 'table of likely next tokens', 'model', 'out')
+    for q in (a, b, r):
+        q.add_argument('--plain', action='store_true', help='larger and faster storage instead of the coded one')
+    for q in (a, b):
+        q.add_argument('--tokenizer', help='tokenizer.json, if it is not next to the source')
+        q.add_argument('--tokenizer-config', help='tokenizer_config.json with the chat template')
+        q.add_argument('--positions', type=int, default=8192, help='longest conversation')
+        q.add_argument('--name', help='name of the model, for `zerodram info`')
+        q.add_argument('--license')
+        q.add_argument('--origin')
+    for q in (a, r):
+        q.add_argument('--theta', type=float, default=1e5, help='base of the rotary embedding')
+    b.add_argument('--samples', required=True, help='rows of tokens [N, 257], .npy')
+    b.add_argument('--layers', type=float, default=1.114e-4, help='step of the layer weights: four times larger is one bit less')
+    b.add_argument('--table', type=float, default=1.83e-4, help='the same for the token table')
+    b.add_argument('--cache', type=float, default=5.25, help='bits per number in the cache')
+    s.add_argument('text', nargs='*', help='text files')
+    s.add_argument('--windows', type=int, default=24, help='rows from one text')
+    s.add_argument('--chats', type=int, default=0, help='rows that the model writes')
+    s.add_argument('--prompts', help='file with one question per line. Without it the model also writes the questions')
+    s.add_argument('--length', type=int, default=256)
+    s.add_argument('--seed', type=int, default=0)
+    g.add_argument('--tokens', type=int, default=1000000, help='length of the text that the model writes, some minutes')
+    g.add_argument('--rows', nargs='+', help='use this text instead: .npy files [texts, tokens], -1 after the end of a text')
+    g.add_argument('--save', help='keep the text, for other files of the same model family')
+    g.add_argument('--most', type=int, default=1 << 18, help='entries, 5 bytes each')
+    g.add_argument('--threads', type=int, default=4)
+    x = p.parse_args()
+    x.run(x)
+
+
+if __name__ == '__main__':
+    main()

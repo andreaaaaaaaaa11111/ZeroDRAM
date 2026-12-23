@@ -28,6 +28,7 @@ zd_session* zd_session_open(zd_model*, int capacity);
 void zd_session_close(zd_session*);
 zd_session* zd_fork(const zd_session*); /* copy-on-write on macOS, a copy elsewhere */
 int zd_length(const zd_session*);
+int64_t zd_guess(const zd_model*, const int64_t* tokens, int64_t n, float* chance); /* a likely next token from the table in the file, -1: none */
 int64_t zd_size(const zd_session*); /* bytes of its cache */
 int zd_truncate(zd_session*, int n);
 /* Append n tokens. hidden receives the normalised state of the last one. cancel may be NULL. */

@@ -15,7 +15,7 @@ def library():
         if not Path(path).exists():raise Error(f'{name} is missing: run ./build.sh first')
         d=C.CDLL(str(path))
         for name,res,*args in [('error',C.c_char_p),('open',V,C.c_char_p,I,I,C.c_int64),('close',None,V),('info',I,V,V),('tier',C.c_char_p,V),('session_open',V,V,I),('session_close',None,V),('fork',V,V),
-                ('length',I,V),('size',C.c_int64,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('names',I,V,V,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,V,I,C.c_int64,V,V,V)]:
+                ('length',I,V),('size',C.c_int64,V),('guess',C.c_int64,V,V,C.c_int64,V),('truncate',I,V,I),('append',I,V,V,I,I,V,V),('run',I,V,I),('select',I,V,V,I,I,I,V,V),('scores',I,V,V,V),('export_kv',I,V,I,I,V),('unfold',I,V,I,I,V),('stats',I,V,V),('encode',C.c_int64,V,C.c_char_p,C.c_int64,I,V,C.c_int64),('decode',C.c_int64,V,V,C.c_int64,V,C.c_int64),('chat',C.c_int64,V,V,V,I,V,C.c_int64),('note',C.c_char_p,V),('names',I,V,V,V),('round',None,V,I,I,V,V,V,I,V),('pack',C.c_int64,V,I,I,I,I,V,V,V,I,C.c_int64,V,V,V)]:
             f=getattr(d,'zd_'+name);f.restype=res;f.argtypes=args
         _dll=d
     return _dll
@@ -57,6 +57,9 @@ class Model:
     def chat(self,messages):
         """Prompt for the next answer. messages: dicts with role and content."""
         k=len(messages);r=(C.c_char_p*k)(*[m['role'].encode() for m in messages]);t=(C.c_char_p*k)(*[m['content'].encode() for m in messages]);return self._text(lambda p,n:self.dll.zd_chat(self.h,r,t,k,p,n),'i8',256+sum(len(x) for x in t))
+    def guess(self,tokens):
+        """A likely next token from the table in the file and the chance that it is right, or (-1, 0). The model is not asked."""
+        ids=np.ascontiguousarray(tokens,'i8');chance=C.c_float();t=self.dll.zd_guess(self.h,ids.ctypes.data,ids.size,C.byref(chance));return t,chance.value if t>=0 else 0.
     def note(self):return json.loads(self.dll.zd_note(self.h) or b'{}')
     def stats(self):
         a=np.zeros(8,'i8');self.dll.zd_stats(self.h,a.ctypes.data);return dict(zip(('file','scratch','scratch_sets','selections','exact_scores','weights_held','disk_workspace','least'),a.tolist()))
