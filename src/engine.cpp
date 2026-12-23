@@ -240,6 +240,7 @@ struct Decoder {
     uint8_t* codes = nullptr; // packed inputs of the next product
     // Layers of experts.
     uint8_t* plain = nullptr; // [n][D]: the codes before they are packed. Null: not needed
+    bool copied = false;      // the next product fills it
     uint8_t* extra = nullptr; // other working space, see crowd() and couple()
 
     Decoder(zd_model& model, Scratch& s)
@@ -298,7 +299,7 @@ struct Decoder {
             }
             if (direct) return;
             m.isa->pack(a.codes, c, size_t(k), codes + size_t(r) * size_t(k));
-            if (plain) std::memcpy(plain + size_t(r) * size_t(k), a.codes, size_t(c) * size_t(k));
+            if (copied) std::memcpy(plain + size_t(r) * size_t(k), a.codes, size_t(c) * size_t(k));
         });
     }
 
@@ -1377,7 +1378,9 @@ struct Decoder {
             product(f.m[1], 1, [&](int p, Arena& a, int r, int c) {
                 times(f.m[1], p, a, r, c, f.so, f.so, x + size_t(r) * size_t(D) + p * R, D, true);
             });
+            copied = plain;
             input(l, true);
+            copied = false;
             if (m.h.experts) {
                 experts(l);
                 need(!broken, "cannot use the experts of the weight file");
