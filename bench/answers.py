@@ -1,13 +1,13 @@
 """Complete answers to eight questions: what a draft model, a table of likely tokens or a limit changes. Every answer is
 a new process, all configurations take turns, and all of one group must write the same text.
 
-    answers.py OUT.jsonl NAME=MODEL[,MEMORY[,DRAFT]] ...
+    answers.py OUT.jsonl NAME=MODEL[,MEMORY[,DRAFT[,PROGRAM]]] ...
 
-MEMORY: limit in MB, 0 for none. Files that differ only in their storage or in their table belong together."""
+MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. Files that differ only in their storage or in their table belong together."""
 import sys
 import time
 
-from common import append, call, machine, middle, turns
+from common import append, call, fields, machine, middle, turns
 
 QUESTIONS = [
     'How does a bicycle stay upright?',
@@ -26,9 +26,9 @@ def main(out, *configs):
         texts = set()
         for c in turns(list(configs), i):
             name, rest = c.split('=', 1)
-            path, memory, draft = (rest.split(',') + ['0', ''][rest.count(','):])[:3]
+            path, memory, draft, program = fields(rest, '0', '', '')
             options = ['--memory', memory] * (float(memory) > 0) + ['--draft', draft] * bool(draft)
-            r = call('run', path, '--seed', str(i), '--max-tokens', str(words), *options, question)
+            r = call(program, 'run', path, '--seed', str(i), '--max-tokens', str(words), *options, question)
             texts.add(r['text'])
             runs.setdefault((name, memory, bool(draft)), []).append(r)
             time.sleep(.7)

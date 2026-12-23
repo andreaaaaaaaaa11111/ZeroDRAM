@@ -29,9 +29,19 @@ def machine():
     return out
 
 
-def call(*args):
-    """Runs the program and returns its JSON."""
-    r = subprocess.run([PROGRAM, *args, '--json'], capture_output=True, text=True)
+def version(program):
+    return output(program, 'version').split()[-1]
+
+
+def fields(text, *defaults):
+    """The parts of a comma-separated description. Those at the end may be missing."""
+    given = text.split(',')
+    return given + list(defaults)[len(given) - 1:]
+
+
+def call(program, *args):
+    """Runs a program and returns its JSON."""
+    r = subprocess.run([program or PROGRAM, *args, '--json'], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(' '.join(args) + ': ' + r.stderr)
     return json.loads(r.stdout)
