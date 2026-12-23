@@ -1,6 +1,6 @@
 # The kernels for x86-64: the same digests and the time of single tokens and prompts. x86.sh [FILE ...]
 Z=/content/zd2 Y=/content/zd3
-cd $Z && [ -n "$KEEP" ] || { timeout -s KILL 40 git fetch -q --depth 1 origin x86 && git reset -q --hard FETCH_HEAD && NVCC=none ./build.sh > /dev/null; }
+cd $Z && [ -n "$KEEP" ] || { timeout -s KILL 40 git fetch -q --depth 1 origin large && git reset -q --hard FETCH_HEAD && NVCC=none ./build.sh > /dev/null; }
 git log --oneline | head -1
 # AVX-VNNI on a CPU that has the same instruction only with the encoding of AVX-512
 rm -rf $Y; cp -r $Z $Y; cd $Y
