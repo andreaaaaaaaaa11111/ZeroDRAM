@@ -1088,10 +1088,13 @@ def last_product(files):
 
 
 @careful
+EXAM = 16141, 25, (362, 425, 356, 422)  # "Answer", ":", " A" to " D" for the tokenizer of Qwen
+
+
 def compare(first, second, net, X, Y, ids, names):
     """Distance between the answers of two networks from their last hidden states. first, second: table and norm."""
     (head, last), (head2, last2), T = first, second, net.T
-    sums = {}
+    sums, right, letters = {}, [], torch.tensor(EXAM[2], device=ids.device)
     for r, name in enumerate(names):
         s = slice(r * T, (r + 1) * T)
         p = (X[s] / net.rms(X[s]) * last @ head.T).log_softmax(-1)
@@ -1100,10 +1103,17 @@ def compare(first, second, net, X, Y, ids, names):
         v = [(p.exp() * (p - q)).sum(-1).mean(), -p[:-1].gather(1, want).mean(), -q[:-1].gather(1, want).mean(),
              (p.argmax(-1) == q.argmax(-1)).float().mean()]
         sums.setdefault(name, []).append([float(x) for x in v])
-    sums['all'] = [x for v in sums.values() for x in v]
+        if name == 'mmlu':
+            t = ids[s]
+            at = 1 + ((t[:-2] == EXAM[0]) & (t[1:-1] == EXAM[1]) & torch.isin(t[2:], letters)).nonzero()[:, 0]
+            right += [[(letters[x[i, letters].argmax()] == t[i + 1]).item() for x in (p, q)] for i in at.tolist()]
+    sums['all'] = [x for n, v in sums.items() if n != 'mmlu' for x in v]
     for name, v in sums.items():
         kl, a, b, same = np.mean(v, 0)
         log(f'  {name:6s} KL {kl:.4f}  loss {a:.4f} -> {b:.4f}  same first choice {same:.3f}')
+    if right:
+        a, b = np.mean(right, 0)
+        log(f'  mmlu   right answers {a:.3f} -> {b:.3f} of {len(right)} questions')
 
 
 def evaluate(files, other, test, names):
@@ -1135,6 +1145,7 @@ def main():
     p.add_argument('--damp', type=float, default=.01)
     p.add_argument('--pull', type=float, default=.01)
     p.add_argument('--tests', type=int, default=8)
+    p.add_argument('--exam', type=int, default=96, help='rows of questions with four answers, if the data has them')
     p.add_argument('--prior', type=float, default=1024)
     p.add_argument('--usage', type=float, default=1)
     p.add_argument('--router', type=float, default=.125)
@@ -1169,7 +1180,7 @@ def main():
         rows = data['train'][:, :o.length]
         statistics(files, rows[-o.rows:], o.stats, o.layers, rows[-o.rows - o.more:-o.rows])
         return
-    pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < o.tests]
+    pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < (o.exam if x == 'mmlu' else o.tests)]
     if o.what == 'gguf':
         g = Gguf(o.gguf.split(','), files.config)
         log(f'{o.gguf}: {g.size() / 1e9:.2f} GB')
