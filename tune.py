@@ -160,6 +160,7 @@ def main():
     p.add_argument('--every', type=int, default=50, help='steps between tests')
     p.add_argument('--train', type=int, default=0, help='rows that are used, all by default')
     p.add_argument('--out', default='')
+    p.add_argument('--keep', default='', help='save the last states of the test texts')
     o = p.parse_args()
     log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
     state = torch.load(o.state, weights_only=False, mmap=True)
@@ -173,15 +174,19 @@ def main():
     log(f'{sum(v.t.numel() for v in free.values()) / 1e6:.2f} M free numbers, '
         f'{torch.cuda.memory_allocated() / 1e9:.1f} GB')
 
-    def test():
+    def test(keep=''):
         out = []
         for a in range(count, rows, o.rows):
             y = student.start(ids[a:a + o.rows])
             for l in student.layers:
                 y = student.layer(l, y)
             out.append(y)
+        out = torch.cat(out)
         compare((head.float(), last), (student.head.float(), student.last()), net, want[count * T:].to(dev).float(),
-                torch.cat(out), ids[count:].flatten(), names)
+                out, ids[count:].flatten(), names)
+        if keep:
+            torch.save(dict(states=out.cpu(), want=want[count * T:].float(), resid=state['resid'],
+                            test=ids[count:].cpu().numpy(), names=names), keep)
 
     test()
     for l in student.layers:
@@ -217,8 +222,9 @@ def main():
         if step % 10 == 9:
             log(f'step {step + 1}: KL {mean:.4f}, {time.time() - start:.0f} s, '
                 f'{torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
-        if step % o.every == o.every - 1:
+        if step % o.every == o.every - 1 and step + 1 < o.steps:
             test()
+    test(o.keep)
     if o.out:  # factors, and what is added to the biases
         torch.save({k: (1 + v.t if v.size is None else v.t * v.size).detach().cpu() for k, v in free.items()}, o.out)
 
