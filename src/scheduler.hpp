@@ -183,11 +183,12 @@ private:
     std::vector<std::unique_ptr<Seat>> seat;
     uint64_t clock = 0;
     zd_model* draft;
-    // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, and of a pass of the draft model.
-    double pace[16] = {}, step = 0;
+    // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, of a pass of the draft model, and for the choice
+    // of a token. The last one is in `pace` if the table of all tokens comes from the disk.
+    double pace[16] = {}, step = 0, glance = 0;
     int wide = 7; // look for so many guesses for an answer, more than were worth a try lately
     // Results of a pass, and the best tokens after its rows. Kept, so the heap stays small.
-    std::vector<float> states, scores;
+    std::vector<float> states, asked, scores;
     std::vector<uint32_t> found;
     std::mutex lock;
     std::condition_variable wake;

@@ -23,8 +23,8 @@ is short, because they can be read again from the file.
 With `--memory`, as many pieces of the file as the limit allows are held in memory. The rest is read again for every pass. A pass
 uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into
 three slots (four if the limit leaves room), and a slot is free again as soon as its last block was multiplied. The reads bypass the
-cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured,
-pieces of 256 KB made the disk five times slower.
+cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured, a
+pass took a quarter longer with pieces of 256 KB, and the disk was not faster with larger ones.
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
 pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
@@ -84,9 +84,10 @@ the speed, never the text. There are three sources:
 
 Every guess has a chance to be right: from the length of the repeated text, from the table, or from the draft model, corrected by
 how often the guesses of that source were right lately in this conversation. The scheduler also measures how long passes with 1, 2, 4,
-8, .. tokens take on this machine at this moment. From both it takes the number of guesses that gives the most tokens per second. A
-pass whose weights come from the disk takes almost the same time with 1 and with 12 tokens, so there are more guesses. With
-weights in the cache of the system there are fewer, or none.
+8, .. tokens and the choice of a token take on this machine at this moment. From all this it takes the number of guesses that gives
+the most tokens per second. A pass whose weights come from the disk takes almost the same time with 1 and with 8 tokens, so there
+are more guesses. With weights in the cache of the system there are one or two, or none. The next token is then only looked up
+for the rows that are needed, or probably will be, because that takes a third of the time of a pass.
 
 **Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a
 tree: after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most
@@ -99,7 +100,9 @@ number of rows this gives about a tenth more tokens per pass than one line. Spec
 draft model in a similar way. Here no second model is needed, and the results are those of one pass per token, bit for bit.
 
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
-because it reads its weights once per guessed token and the large model only once per pass.
+because it reads its weights once per guessed token and the large model only once per pass. The draft model writes only where this
+promises more tokens per second than the other guesses. For the 360M model the 135M model never paid in our measurements: it
+saves passes, but it needs memory that the large model could use. It is meant for models that are much larger than their draft.
 
 **Reuse.** A new prompt that starts like an earlier one continues from its cache. Only requests with the same `user` field use each
 other's cache, so a client cannot find out from the speed whether another `user` asked the same. Requests without that field

@@ -23,7 +23,7 @@ riprendersi. Misure su un MacBook Air M4, con risposte intere a otto domande. Tu
   dal testo stesso, da una tabella nel file dei pesi o con un modello più piccolo, e li verifica tutti in un passaggio, anche alternative per lo stesso punto. Un'ipotesi
   sbagliata costa un po' di tempo e non cambia mai la risposta.
 * **File compatti.** Un compressore scritto per questo motore salva il modello da 135M in 67 MB. Nelle nostre misure è più vicino
-  all'originale della solita versione INT8 da 135 MB: sui libri, su altre lingue e, per divergenza, anche nelle chat.
+  all'originale della solita versione INT8 da 135 MB: nei libri, nelle altre lingue e nelle chat.
 
 [docs/architecture.md](docs/architecture.md) spiega il motore e [docs/compression.md](docs/compression.md) il compressore (in inglese).
 

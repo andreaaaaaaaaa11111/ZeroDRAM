@@ -23,7 +23,7 @@ them: [docs/results.md](docs/results.md).
   text itself, from a table in the weight file or with a smaller model, and checks all of them in one pass, also alternatives for
   the same place. A wrong guess costs a little time and never changes an answer.
 * **Compact files.** A compressor made for this engine stores the 135M model in 67 MB. In our measurements it is closer to the
-  original than the usual INT8 export of 135 MB, on books, on other languages, and in the divergence on chats.
+  original than the usual INT8 export of 135 MB: on books, on other languages and on chats.
 
 [docs/architecture.md](docs/architecture.md) explains the engine and [docs/compression.md](docs/compression.md) the compressor.
 

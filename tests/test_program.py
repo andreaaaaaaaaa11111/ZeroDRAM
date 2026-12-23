@@ -122,20 +122,20 @@ class Program(unittest.TestCase):
                 self.assertEqual((r['text'], r['tokens']), (m.decode(ids), len(ids)))
 
     def test_draft(self):
-        """Any draft gives the same answer. If it is the model itself, nearly every guess is right."""
+        """Any draft gives the same answer. If it knows as much as the large model, nearly every guess is right."""
         other = write_model(self.dir / 'other', seed=4, dim=128, hidden=192, layers=2)
+        large = write_model(self.dir / 'large', idle=15)
         guessed = right = 0
         for q, options in self.questions:
             want = self.answer(self.model, q, *options)
             for limit in ((), ('--memory', '1')):
-                for draft in (self.model, other):
-                    r = self.answer(self.model, q, *options, '--draft', draft, *limit)
-                    self.same(r, want)
-                    if draft == self.model:
-                        guessed += r['guessed']
-                        right += r['right']
+                self.same(self.answer(self.model, q, *options, '--draft', other, *limit), want)
+                r = self.answer(large, q, *options, '--draft', self.model, *limit)
+                self.same(r, want)
+                guessed += r['guessed']
+                right += r['right']
         self.assertGreater(guessed, 100)
-        self.assertGreater(right, guessed * .6)
+        self.assertGreater(right, guessed * .75)
         r = call('run', self.model, '--draft', write_model(self.dir / 'wrong', seed=4, tokens=4), 'hello')
         self.assertEqual(r.returncode, 1)
         self.assertIn(b'other tokens', r.stderr)
@@ -160,10 +160,12 @@ class Program(unittest.TestCase):
                 for (q, options), w in zip(self.questions, want):
                     r = self.answer(path, q, *options, *limit)
                     self.same(r, w)
-                    if options[1] != '0':  # the best tokens repeat themselves and are copied
+                    # Without a limit the time decides how many guesses are worth a try, and the best tokens repeat
+                    # themselves and are copied.
+                    if limit and options[1] != '0':
                         passes[name] += r['passes']
-        self.assertLess(passes['good'], passes['bad'] * .7)
-        self.assertLess(passes['second'], passes['bad'] * .85)
+        self.assertLess(passes['good'], passes['bad'] * .75)
+        self.assertLess(passes['second'], passes['bad'] * .9)
 
 
 if __name__ == '__main__':

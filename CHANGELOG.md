@@ -14,6 +14,9 @@ format with a message.
 * **Threads suit processors with fast and slow cores.** A step waits for its blocks instead of its threads, and slow cores leave the
   last blocks to fast ones. More than four threads now help, also while other programs are busy. The number of threads follows from the
   computer and the memory limit, unless `--threads` gives one.
+* **The right number of guesses.** The scheduler also counts the time for the choice of a token. In memory it looks a row up only
+  when it needs or expects to need it, and starts with an estimate for passes that it has not measured yet. Answers without a limit
+  are about 40% faster than in 1.0.0. A draft model writes only where that is faster than the other guesses.
 * **Faster.** Softmax, normalisation and the matrix kernels of compact files need fewer steps, and without a limit a pass takes up to
   1,024 tokens of a prompt. The last bits of the results of compact files differ from 1.0, their quality is the same. Results of
   exact files do not change.
