@@ -31,7 +31,7 @@ struct GpuModel {
     const float *cos, *sin; // [turns][head/2], for the positions 0..127, then for 0, 128, 256, ..
     int turns;
     const uint32_t* bytes; // of every expert. Stays there
-    int64_t memory;        // limit for the memory of the GPU. 0: most of what is free
+    int64_t memory;        // limit for the memory of the GPU. 0: what is useful, or most of what is free
     int positions;         // of all conversations together, for which there should be room besides the experts
     // The computer's side. take waits for the weights of an expert, which stay where they are until drop.
     void* self;

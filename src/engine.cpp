@@ -2243,7 +2243,7 @@ zd_model* zd_open(const char* path, int threads, int flags, int64_t memory) {
 }
 
 zd_model* zd_open_gpu(const char* path, int threads, int flags, int64_t memory, int gpu, int64_t gpu_memory) {
-    return open_model(path, threads, flags, memory, 1, gpu, gpu_memory);
+    return open_model(path, threads, flags, memory, gpu < 0 ? 1 : 8, gpu, gpu_memory); // eight conversations at once
 }
 
 void zd_close(zd_model* m) {

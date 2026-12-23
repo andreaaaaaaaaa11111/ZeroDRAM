@@ -1106,9 +1106,8 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
     if (floor > (m.memory ? space : limit))
         throw std::runtime_error("the GPU does not have enough free memory for this model");
     limit = std::max(limit, floor); // a limit that is too small is raised
-    // Room for eight of the longest conversations is enough.
     const size_t talk = size_t(m.layers) * size_t((m.positions + SEG - 1) / SEG),
-                 chunks = std::min((limit - used) / size_, size_t(experts) + 8 * talk);
+                 chunks = std::min((limit - used) / size_, size_t(experts) + talk);
     spare = chunks - set;
     pool = Memory(chunks * size_);
     used += chunks * size_;

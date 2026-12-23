@@ -33,8 +33,9 @@ zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 
 /* The same on an NVIDIA GPU, for files of large models. gpu: its number, the first one is 0. gpu_memory: limit in bytes for
    what is there: the weights that every token needs, the working space, the conversations, and as many experts as fit. The
-   others are copied when they are needed, from the file or from the part of `memory`. 0: most of what is free. A limit that
-   is too small is raised. States and tokens have the same bits as those of zd_open. */
+   others are copied when they are needed, from the file or from the part of `memory`. 0: all experts and room for eight long
+   conversations, if so much is free. A limit that is too small is raised. States and tokens have the same bits as those
+   of zd_open. */
 zd_model* zd_open_gpu(const char* file, int threads, int flags, int64_t memory, int gpu, int64_t gpu_memory);
 
 /* Sessions keep the model alive until the last one is closed. */

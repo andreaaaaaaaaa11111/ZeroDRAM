@@ -22,8 +22,7 @@ zerodram version
                   that exists only in memory. Without it the system keeps the weight file in its cache
 --ram-only        with --memory: conversations stay in memory, on top of the limit
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
---gpu-memory MB   limit for what is on the GPU (most of what is free). Weights that do not fit are copied
-                  to it when they are needed
+--gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)

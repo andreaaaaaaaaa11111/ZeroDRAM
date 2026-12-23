@@ -12,7 +12,7 @@ inline void sure(const char* error) {
 // One caller at a time, see zd_model::pass.
 class Card {
 public:
-    // memory: limit for the memory of the GPU in bytes. 0: most of what is free.
+    // memory: limit for the memory of the GPU in bytes. 0: what is useful, or most of what is free.
     Card(zd_model& m, int number, int64_t memory);
     ~Card();
     Card(const Card&) = delete;
