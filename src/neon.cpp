@@ -276,8 +276,6 @@ void neon_qk1(const float* q,const float* keys,size_t panels,float* s){
         for(int j=0;j<4;j++)vst1q_f32(s+n*16+4*j,a[j]);
     }
 }
-// A single query uses the matrix-vector path of the reference, which never splits the inner dimension.
-void neon_pv1(const float* p,const float* v,size_t n,float* y){product(p,v,n,y,GO_ON);}
 void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride){
     for(size_t n=0;n<panels;n++,keys+=HD*16){
         float32x4_t a[12]={};
@@ -289,22 +287,6 @@ void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t str
                 for(int j=0;j<4;j++)a[i*4+j]=vfmaq_f32(a[i*4+j],x,k[j]);}
         }
         for(int i=0;i<3;i++)for(int j=0;j<4;j++)vst1q_f32(s+i*stride+n*16+4*j,a[i*4+j]);
-    }
-}
-// Eight cache rows at a time: each query keeps its 64 running sums in registers for the whole group, and the
-// cache itself is read once, strictly forwards. The order of additions for every sum is still t = 0, 1, 2, ...
-void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y){
-    for(size_t s=0;s<n;s+=8){
-        const size_t e=std::min(n,s+8);
-        for(int i=0;i<3;i++){
-            float32x4_t a[16];for(int j=0;j<16;j++)a[j]=vld1q_f32(y+i*HD+4*j);
-            for(size_t t=s;t<e;t++){
-                const float32x4_t x=vld1q_dup_f32(p+i*stride+t);const float* o=v+t*HD;
-#pragma clang loop unroll(full)
-                for(int j=0;j<16;j++)a[j]=vfmaq_f32(a[j],x,vld1q_f32(o+4*j));
-            }
-            for(int j=0;j<16;j++)vst1q_f32(y+i*HD+4*j,a[j]);
-        }
     }
 }
 const Isa* neon_isa(){return &fast;}

@@ -24,9 +24,10 @@ Arena::Arena(const Header& h){
     const size_t D=size_t(h.dim),K=size_t(std::max(h.dim,h.hidden)),P=size_t(h.positions+63)/32*32,Q=h.kind?1:size_t(h.heads/h.kv);size_t n=0; // Q: heads that share the keys and are computed together
     auto take=[&](size_t b){const size_t at=n;n+=(b+127)/64*64;return at;};
     const size_t o[]={take(R*std::max(K,P)),take(R*(std::max(D,P)+64)),take(CHUNKS*K),take(R*K),take(R*K),take(h.kind?2*P*(HD+4):size_t(CHUNK*HD*4)),take(2*K),take(std::max(2*CHUNKS*R,8*R*R)*4),take(2*K),
-        take(R*std::max(size_t(CHUNKS),D)*4),take(Q*HD*R*4),take(Q*R*P*4),take(Q*R*HD*4),take(16*(P+32)*4),take(K/2),take(h.kind?0:Exact::most(int(h.kv)))};
+        take(R*std::max(size_t(CHUNKS),D)*4),take(Q*HD*R*4),take(Q*R*P*4),take(Q*R*HD*4),take(16*(P+32)*4),take(K/2),take(h.kind?0:Exact::most(int(h.kv))),
+        take(2*size_t(h.kv)*(P*(6*size_t(h.heads/h.kv)+4)+size_t(h.heads/h.kv)*4*2*HD*4+256))}; // two rows with all heads, see prepare()
     raw=Map(n);uint8_t* p=raw.p;auto b=[&](int i){return reinterpret_cast<int8_t*>(p+o[i]);};auto w=[&](int i){return reinterpret_cast<int32_t*>(p+o[i]);};auto f=[&](int i){return reinterpret_cast<float*>(p+o[i]);};
-    codes=p+o[0];packed=p+o[1];pick=p+o[2];panel=b(3);second=b(4);open=b(5);rest=b(6);acc=w(7);xs=w(8);row=f(9);q=f(10);score=f(11);y=f(12);tmp=f(13);list=reinterpret_cast<uint16_t*>(p+o[14]);old=p+o[15];
+    codes=p+o[0];packed=p+o[1];pick=p+o[2];panel=b(3);second=b(4);open=b(5);rest=b(6);acc=w(7);xs=w(8);row=f(9);q=f(10);score=f(11);y=f(12);tmp=f(13);list=reinterpret_cast<uint16_t*>(p+o[14]);old=p+o[15];share=p+o[16];
 }
 Scratch::Scratch(const Header& h,int threads):pool(threads){for(int i=0;i<threads;i++)arena.emplace_back(h);}
 zd_model::zd_model()=default;
@@ -59,15 +60,23 @@ struct Busy{ // one caller per session, also for callers that bypass the Python 
     void take(zd_session* s){need(!s->busy.exchange(true,std::memory_order_acquire),"session in use");held.push_back(s);}
     ~Busy(){for(auto* s:held)s->busy.store(false,std::memory_order_release);}
 };
+// Attention of one or two rows of a session with the heads that share a key/value head. The results replace the queries.
+// Threads can share the first and the third step: the scores for some cache panels, the weights as soon as all scores are
+// there, and the sums, for some dimensions (exact files) or panels (compact files, whose integers can be added in any order).
+struct Look{
+    const zd_session* s;int l,r,e,j,end,panels,parts=1;size_t stride;float *score,*scale;int8_t* digit;int32_t* sum;float unit[16];std::atomic<int> left{1};
+    int last(int i)const{return end-(e-r)+i+1;} // positions that row i sees
+};
 // One pass over the layers for the rows in `line`. Every step is a loop over independent tasks for all threads, either over rows or
 // over the panels of a matrix. A thread unpacks one panel, multiplies it with all rows and forgets it, so the memory of a pass
 // does not grow with the size of a layer. One or two rows are multiplied without unpacking anything (direct).
 struct Decoder{
     struct Line{zd_session* s;int pos;int64_t token;float* hidden;};struct Extent{F lo,hi;};
+    static constexpr int C=4; // panels of the compact cache in one go, few rows
     zd_model& m;Scratch& z;const int D,M,H,G,group,width;
     std::vector<Line> line;std::vector<int> run;                    // the rows, and where rows of another session or of another cache panel begin
-    std::vector<uint8_t> bits;                                      // of the runs: widths of their records, exact files
-    std::vector<Range> range;std::vector<float> scale;std::vector<int32_t> shift;std::vector<Extent> part; // of the rows, part for every thread
+    std::unique_ptr<Look[]> look;std::vector<uint8_t> bits;                                      // of the runs: widths of their records, exact files
+    std::vector<Range> range;std::vector<float> scale;std::vector<int32_t> shift;std::vector<Extent> reach; // of the rows, part for every thread
     int n=0,total=0;bool direct=false;std::atomic<bool> broken{false};Row few[2]={};                 // rows; length of the prompt in the prompt domain, otherwise 0
     float *x=nullptr,*w=nullptr;uint8_t* codes=nullptr;             // [n][D]: residual stream. [n][..]: queries, keys and values, then what attention returns, then hidden units. Packed inputs of the next product
     Decoder(zd_model& model,Scratch& s):m(model),z(s),D(int(m.h.dim)),M(int(m.h.hidden)),H(int(m.h.heads)),G(int(m.h.kv)),group(H/G),width((H+2*G)*HD){}
@@ -161,57 +170,94 @@ struct Decoder{
             for(int j=0;j<c;j++)std::memcpy(v+(first+j)*HD,sums(r+j,k),HD*4);
             std::memset(v+(first+c)*HD,0,size_t(R-first-c)*HD*4);exact_write(p,v,HD,k&1);}}
     static const uint8_t* section(const uint8_t* record,int k){return record+size_t(reinterpret_cast<const uint32_t*>(record+R*4)[k])*16;}
-    // 32 positions of the exact cache as floats: keys [2][64][16], turned, or values [32][64].
-    void cached(const zd_session& s,int l,int panel,int k,float* out)const{
-        alignas(16) uint8_t top[(128*8+4+R*4+15)/16*16],room[Exact::PART];const uint8_t* o=s.read(l,panel,0,Exact::head(G),top);const uint32_t* at=reinterpret_cast<const uint32_t*>(o+R*4)+k;
-        const uint8_t* p=s.read(l,panel,size_t(at[0])*16,size_t(at[1]-at[0])*16,room);const Layer& f=m.l[size_t(l)];float sc[R];const F u=vdupq_n_f32(k&1?f.v:f.k);
+    // The keys (even k) or values (odd k) of 32 positions in the exact cache. Returns their place, or room with a copy, and the scales of the rows.
+    const uint8_t* piece(const zd_session& s,int l,int panel,int k,float* sc,uint8_t* room)const{
+        alignas(16) uint8_t top[(128*8+4+R*4+15)/16*16];const uint8_t* o=s.read(l,panel,0,Exact::head(G),top);const uint32_t* at=reinterpret_cast<const uint32_t*>(o+R*4)+k;const F u=vdupq_n_f32(k&1?m.l[size_t(l)].v:m.l[size_t(l)].k);
         for(int i=0;i<R;i+=4)vst1q_f32(sc+i,vmulq_f32(vld1q_f32(reinterpret_cast<const float*>(o)+i),u));
+        return s.read(l,panel,size_t(at[0])*16,size_t(at[1]-at[0])*16,room);}
+    // The cache of a head lies in small pieces far apart, which the hardware does not foresee. Asks for the next one, or for the
+    // share of a thread, and for the start of the record that follows.
+    static void soon(const uint8_t* p,size_t bytes){for(size_t i=0;i<bytes;i+=64)__builtin_prefetch(p+i,0,2);}
+    void ahead(const Look& o,int panel,int k,int part=0,int parts=1)const{
+        if(panel>=o.panels||m.spill)return;
+        const uint8_t* b=o.s->record(o.l,panel);const uint32_t* at=reinterpret_cast<const uint32_t*>(b+R*4)+k;const size_t all=size_t(at[1]-at[0])*16;
+        soon(b+size_t(at[0])*16+all*size_t(part)/size_t(parts),all/size_t(parts));if(panel+1<o.panels)soon(o.s->record(o.l,panel+1),Exact::head(G));}
+    void floats(const zd_session& s,int l,int panel,int k,float* out)const{ // keys [2][64][16], turned, or values [32][64]
+        alignas(16) uint8_t room[Exact::PART];float sc[R];const uint8_t* p=piece(s,l,panel,k,sc,room);
         if(k&1)exact_values(p,sc,out);else exact_keys(p,sc,m.at<float>(m.h.turn)+size_t(panel)*2048,out);}
-    // Rows r..e of one session and the heads that share key/value head j. The results replace the queries. Keys and values are
-    // unpacked for 256 positions at most, a few rows take 32.
-    void attention(int l,int r,int e,int j,Arena& a){
-        const zd_session& s=*line[size_t(r)].s;const int c=e-r,end=line[size_t(e-1)].pos+1,panels=(end+R-1)/R;const size_t stride=size_t(panels)*R;const auto last=[&](int i){return line[size_t(r+i)].pos+1;};
-        float* open=reinterpret_cast<float*>(a.open);
-        if(c<3&&!total){ // too few rows for the array: three queries share one pass over the keys and values instead
-            const auto each=[&](int i,auto&& three,auto&& one){int g=0;for(;g+3<=group;g+=3)three(head(r+i,j*group+g),a.score+size_t(i*group+g)*stride);for(;g<group;g++)one(head(r+i,j*group+g),a.score+size_t(i*group+g)*stride);};
-            for(int p=0;p<panels;p++){cached(s,l,p,2*j,open);for(int i=0;i<c;i++)if(p*R<last(i))each(i,[&](float* q,float* o){neon_qk3(q,open,2,o+p*R,stride);},[&](float* q,float* o){neon_qk1(q,open,2,o+p*R);});}
-            for(int i=0;i<c;i++){for(int g=0;g<group;g++)softmax(a.score+size_t(i*group+g)*stride,last(i),last(i),ALPHA);std::memset(head(r+i,j*group),0,size_t(group)*HD*4);}
-            for(int p=0;p<panels;p++){cached(s,l,p,2*j+1,open);for(int i=0;i<c;i++){const int k=std::min(R,last(i)-p*R);
-                if(k>0)each(i,[&](float* y,float* o){neon_pv3(o+p*R,stride,open,size_t(k),y);},[&](float* y,float* o){neon_pv1(o+p*R,open,size_t(k),y);});}}
+    static void halves(const uint8_t* o,int first,float* to){const float16_t* v=reinterpret_cast<const float16_t*>(o)+first;for(int i=0;i<R;i+=4)vst1q_f32(to+i,load(v+i));} // scales in the compact cache
+    size_t prepare(Look& o,int l,int r,int e,int j,int parts,uint8_t* room)const{ // returns the bytes that it needs of room
+        const size_t Q=size_t((e-r)*group);uint8_t* p=room;const auto take=[&](size_t bytes){uint8_t* at=p;p+=(bytes+63)/64*64;return at;};
+        o.s=line[size_t(r)].s;o.l=l;o.r=r;o.e=e;o.j=j;o.end=line[size_t(e-1)].pos+1;o.panels=(o.end+R-1)/R;o.stride=size_t(o.panels)*R;o.parts=parts;o.left=parts;
+        o.score=reinterpret_cast<float*>(take(Q*o.stride*4));if(!m.compact)return size_t(p-room);
+        o.scale=reinterpret_cast<float*>(take(o.stride*4));o.digit=reinterpret_cast<int8_t*>(take(2*Q*o.stride));o.sum=reinterpret_cast<int32_t*>(take(size_t(parts)*2*Q*HD*4));return size_t(p-room);}
+    void scores(Look& o,int part,Arena& a)const{
+        const int c=o.e-o.r,Q=c*group;
+        if(!m.compact){
+            float* open=reinterpret_cast<float*>(a.open);
+            for(int p=o.panels*part/o.parts;p<o.panels*(part+1)/o.parts;p++){
+                ahead(o,p+1,2*o.j);floats(*o.s,o.l,p,2*o.j,open);
+                for(int i=0;i<c;i++)if(p*R<o.last(i)){
+                    const float* q=head(o.r+i,o.j*group);float* to=o.score+size_t(i*group)*o.stride+p*R;int g=0;
+                    for(;g+3<=group;g+=3)neon_qk3(q+g*HD,open,2,to+size_t(g)*o.stride,o.stride);
+                    for(;g<group;g++)neon_qk1(q+g*HD,open,2,to+size_t(g)*o.stride);}}
             return;}
-        const Isa& u=c==1?*neon_isa():*m.isa;constexpr int C=CHUNK/R;const size_t one=stride*R; // scores of a head
+        // Queries and weights have 14 bits in two digits. 128 positions at a time, so the unpacked cache does not leave the first level.
+        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) uint8_t room[Slot::scales+16*128];float unit[16],ks[C*R];
+        for(int h=0;h<Q;h++)unit[h]=digits(head(o.r+h/group,o.j*group+h%group),q+h*HD,q+(Q+h)*HD);
+        if(!part)std::copy_n(unit,Q,o.unit);
+        for(int p=all*part/o.parts*C;p<std::min(o.panels,all*(part+1)/o.parts*C);p+=C){
+            const int u=std::min(C,o.panels-p);
+            for(int i=0;i<u;i++){const uint8_t* b=o.s->read(o.l,p+i,t.at,values-t.at,room);halves(b,0,ks+i*R);halves(b,R,o.scale+(p+i)*R);cache_read(t.k,b+Slot::scales,open+i*R*HD,{8*4*R,4*R,16});}
+            neon_scores(q,2*Q,HD,HD,open,R*HD,size_t(u),a.acc,C*R);for(int h=0;h<Q;h++)rescale(a.acc+h*C*R,a.acc+(Q+h)*C*R,ks,o.score+size_t(h)*o.stride+p*R,u*R);}
+    }
+    void weights(Look& o)const{
+        const int Q=(o.e-o.r)*group;
+        for(int h=0;h<Q;h++){
+            float* v=o.score+size_t(h)*o.stride;const int t=o.last(h/group);softmax(v,t,t,m.compact?o.unit[h]*.125f:ALPHA);
+            if(m.compact)o.unit[h]=digits(v,o.scale,t,(o.end+3)&~3,o.digit+size_t(h)*o.stride,o.digit+size_t(Q+h)*o.stride);
+            else std::memset(head(o.r+h/group,o.j*group+h%group),0,HD*4);}}
+    void sums(Look& o,int part)const{
+        const int c=o.e-o.r,Q=c*group;
+        if(!m.compact){
+            alignas(16) uint8_t room[Exact::PART];float sc[R];Want want[16];
+            for(int p=0;p<o.panels;p++){
+                ahead(o,p+1,2*o.j+1,part,o.parts);const uint8_t* b=piece(*o.s,o.l,p,2*o.j+1,sc,room);int k=0;
+                for(int h=0;h<Q;h++)if(const int t=std::min(R,o.last(h/group)-p*R);t>0)want[k++]={o.score+size_t(h)*o.stride+p*R,size_t(t),head(o.r+h/group,o.j*group+h%group)};
+                exact_sums(b,sc,4*part/o.parts,4*(part+1)/o.parts,want,k);}
+            return;}
+        const Slot& t=m.l[size_t(o.l)].slot[size_t(o.j)];const size_t values=t.at+Slot::scales+size_t(t.k.bytes);const int all=(o.panels+C-1)/C,len=(o.end+3)&~3;alignas(64) int8_t open[C*R*HD];alignas(16) uint8_t room[16*128];alignas(16) int32_t y[32*HD];
+        int32_t* sum=o.sum+size_t(part*2*Q*HD);std::fill_n(sum,2*Q*HD,0);
+        for(int p=all*part/o.parts*C;p<std::min(o.panels,all*(part+1)/o.parts*C);p+=C){
+            for(int i=0;i<std::min(C,o.panels-p);i++)cache_read(t.v,o.s->read(o.l,p+i,values,size_t(t.v.bytes),room),open+i*R*R,{C*R*R,16,4*R});
+            neon_scores(o.digit+p*R,2*Q,size_t(std::min(C*R,len-p*R)),o.stride,open,C*R*R,2,y,HD);for(int i=0;i<2*Q*HD;i+=4)vst1q_s32(sum+i,vaddq_s32(vld1q_s32(sum+i),vld1q_s32(y+i)));}}
+    void finish(Look& o)const{
+        if(!m.compact)return;
+        const int Q=(o.e-o.r)*group,all=2*Q*HD;for(int k=1;k<o.parts;k++)for(int i=0;i<all;i+=4)vst1q_s32(o.sum+i,vaddq_s32(vld1q_s32(o.sum+i),vld1q_s32(o.sum+k*all+i)));
+        for(int h=0;h<Q;h++)merge(o.sum+h*HD,o.sum+(Q+h)*HD,o.unit[h],head(o.r+h/group,o.j*group+h%group),HD);}
+    // More rows use the matrix unit. Exact files: keys and values are unpacked for 256 positions at a time.
+    void attention(int l,int r,int e,int j,Arena& a){
+        const int c=e-r;if(c<3&&!total&&!(m.compact&&m.flags&ZD_SCALAR)){Look o;prepare(o,l,r,e,j,1,a.share);scores(o,0,a);weights(o);sums(o,0);finish(o);return;}
+        if(m.compact){recall(l,r,e,j,a);return;}
+        const zd_session& s=*line[size_t(r)].s;const int end=line[size_t(e-1)].pos+1,panels=(end+R-1)/R;const size_t stride=size_t(panels)*R,one=stride*R;const auto last=[&](int i){return line[size_t(r+i)].pos+1;}; // one: scores of a head
+        float* open=reinterpret_cast<float*>(a.open);const Isa& u=c==1?*neon_isa():*m.isa;constexpr int B=CHUNK/R;
         for(int h=0;h<group;h++)for(int i=0;i<c;i++){const float* q=head(r+i,j*group+h);for(int d=0;d<HD;d++)a.q[(h*HD+d)*R+i]=q[d];}
-        for(int p=0;p<panels;p+=C){
-            const int v=std::min(C,panels-p);for(int i=0;i<v;i++)cached(s,l,p+i,2*j,open+i*R*HD);
+        for(int p=0;p<panels;p+=B){
+            const int v=std::min(B,panels-p);for(int i=0;i<v;i++)floats(s,l,p+i,2*j,open+i*R*HD);
             for(int h=0;h<group;h++)u.qk(a.q+h*HD*R,c,open,size_t(2*v),a.score+size_t(h)*one+p*R,stride);}
         for(int h=0;h<group;h++)for(int i=0;i<c;i++){float* p=a.score+size_t(h)*one+size_t(i)*stride;const int t=last(i),longest=last(std::min(c,i/16*16+16)-1);softmax(p,t,total?total:t,ALPHA);std::fill(p+t,p+longest,0.f);}
-        for(int p=0;p<panels;p+=C){
-            const int v=std::min(C,panels-p);for(int i=0;i<v;i++)cached(s,l,p+i,2*j+1,open+i*R*HD);
+        for(int p=0;p<panels;p+=B){
+            const int v=std::min(B,panels-p);for(int i=0;i<v;i++)floats(s,l,p+i,2*j+1,open+i*R*HD);
             for(int h=0;h<group;h++)for(int i=0;i<c;i+=16){const int k=std::min(16,c-i),t=std::min(CHUNK,last(i+k-1)-p*R);if(t>0)u.pv(a.score+size_t(h)*one+size_t(i)*stride+p*R,stride,k,open,size_t(t),a.y+(h*R+i)*HD,a.tmp,!p?FIRST:total?ADD:GO_ON);}}
         for(int h=0;h<group;h++)for(int i=0;i<c;i++)std::memcpy(head(r+i,j*group+h),a.y+(h*R+i)*HD,HD*4);
     }
-    // The same with the compressed cache. Scores and weighted sums are exact integers, so the path for few rows on the
-    // core and the tiles of the matrix unit cannot differ. Queries and attention weights have 14 bits in two digits.
-    // Decoded keys act as a weight matrix with one column per position, values as one with one input per position.
+    // Compact files. Scores and weighted sums are exact integers, so the core and the tiles of the matrix unit cannot differ.
+    // Unpacked keys act as a weight matrix with one column per position, values as one with one input per position.
     void recall(int l,int r,int e,int j,Arena& a){
-        const zd_session& s=*line[size_t(r)].s;const Slot& c=m.l[size_t(l)].slot[size_t(j)];const size_t values=c.at+Slot::scales+size_t(c.k.bytes);int8_t* digit=reinterpret_cast<int8_t*>(a.codes);
+        const zd_session& s=*line[size_t(r)].s;const Slot& c=m.l[size_t(l)].slot[size_t(j)];int8_t* digit=reinterpret_cast<int8_t*>(a.codes);
         const int k=e-r,end=line[size_t(e-1)].pos+1,panels=(end+R-1)/R,len=(end+3)&~3;const size_t stride=size_t(panels)*R,half=stride*R,L=size_t(len);const auto last=[&](int i){return line[size_t(r+i)].pos+1;};
-        const auto scales=[&](const uint8_t* o,int first,float* to){const float16_t* v=reinterpret_cast<const float16_t*>(o)+first;for(int i=0;i<R;i+=4)vst1q_f32(to+i,vcvt_f32_f16(vld1_f16(v+i)));};
-        if(k<3&&!(m.flags&ZD_SCALAR)){ // 128 positions at a time, so the decoded cache does not leave the first level
-            constexpr int C=4;alignas(64) int8_t open[C*R*HD],q[32*HD];alignas(16) uint8_t room[Slot::scales+16*128];alignas(16) int32_t sum[32*HD]={},y[32*HD];float qs[16],ks[C*R],*vs=a.tmp;const int Q=k*group;const auto at=[&](int h){return head(r+h/group,j*group+h%group);};
-            for(int h=0;h<Q;h++)qs[h]=digits(at(h),q+h*HD,q+(Q+h)*HD);
-            for(int p=0;p<panels;p+=C){
-                const int u=std::min(C,panels-p);
-                for(int i=0;i<u;i++){const uint8_t* o=s.read(l,p+i,c.at,values-c.at,room);scales(o,0,ks+i*R);scales(o,R,vs+(p+i)*R);cache_read(c.k,o+Slot::scales,open+i*R*HD,{8*4*R,4*R,16});}
-                neon_scores(q,2*Q,HD,HD,open,R*HD,size_t(u),a.acc,C*R);for(int h=0;h<Q;h++)rescale(a.acc+h*C*R,a.acc+(Q+h)*C*R,ks,a.score+size_t(h)*stride+p*R,u*R);}
-            for(int h=0;h<Q;h++){float* v=a.score+size_t(h)*stride;const int t=last(h/group);softmax(v,t,t,qs[h]*.125f);qs[h]=digits(v,vs,t,len,digit+size_t(h)*L,digit+size_t(Q+h)*L);}
-            for(int p=0;p<panels;p+=C){
-                for(int i=0;i<std::min(C,panels-p);i++)cache_read(c.v,s.read(l,p+i,values,size_t(c.v.bytes),room),open+i*R*R,{C*R*R,16,4*R});
-                neon_scores(digit+p*R,2*Q,size_t(std::min(C*R,len-p*R)),L,open,C*R*R,2,y,HD);for(int i=0;i<2*Q*HD;i+=4)vst1q_s32(sum+i,vaddq_s32(vld1q_s32(sum+i),vld1q_s32(y+i)));}
-            for(int h=0;h<Q;h++)merge(sum+h*HD,sum+(Q+h)*HD,qs[h],at(h),HD);
-            return;}
         int8_t *key=a.open,*val=key+2*half;float *ks=reinterpret_cast<float*>(val+2*half),*vs=ks+stride;alignas(16) uint8_t room[Slot::scales+2*16*128];
-        for(int p=0;p<panels;p++){const uint8_t* o=s.read(l,p,c.at,Slot::scales+size_t(c.k.bytes+c.v.bytes),room);scales(o,0,ks+p*R);scales(o,R,vs+p*R);cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{half,16,4*R});}
+        for(int p=0;p<panels;p++){const uint8_t* o=s.read(l,p,c.at,Slot::scales+size_t(c.k.bytes+c.v.bytes),room);halves(o,0,ks+p*R);halves(o,R,vs+p*R);cache_read(c.k,o+Slot::scales,key+size_t(p)*R*HD,{8*4*R,4*R,16});cache_read(c.v,o+Slot::scales+c.k.bytes,val+size_t(p)*R*R,{half,16,4*R});}
         for(int h=j*group;h<(j+1)*group;h++)for(int i=0;i<k;i+=R/2){
             const int u=std::min(R/2,k-i);float qs[R/2];
             for(int b=0;b<u;b++)qs[b]=digits(head(r+i+b,h),digit+2*b*HD,digit+(2*b+1)*HD);
@@ -224,8 +270,15 @@ struct Decoder{
             for(int d=0;d<2;d++){m.isa->scores(a.packed,2*u,L,val+size_t(d)*half,1,a.acc);for(int b=0;b<u;b++)merge(a.acc+2*b*R,a.acc+(2*b+1)*R,qs[b],head(r+i+b,h)+d*R,R);}
         }
     }
+    void attend(int l,bool disk){
+        const int looks=(int(run.size())-1)*G,T=z.pool.size();
+        if(!direct||total||disk||looks%T==0||line[0].pos<256){z.pool.run(looks,[&](int i,int id){i=looks-1-i;attention(l,run[size_t(i/G)],run[size_t(i/G+1)],i%G,z.arena[size_t(id)]);});return;} // the longest ones first
+        const int parts=looks*2%T?4:2;if(!look)look.reset(new Look[size_t(looks)]);
+        uint8_t* room=z.arena[0].share;for(int i=0;i<looks;i++)room+=prepare(look[i],l,run[size_t(i/G)],run[size_t(i/G+1)],i%G,parts,room);
+        const auto share=[&](auto&& f,auto&& end){z.pool.run(looks*parts,[&](int i,int id){Look& o=look[i/parts];f(o,i%parts,z.arena[size_t(id)]);if(o.left.fetch_sub(1,std::memory_order_acq_rel)==1){o.left=parts;end(o);}});};
+        share([&](Look& o,int part,Arena& a){scores(o,part,a);},[&](Look& o){weights(o);});share([&](Look& o,int part,Arena&){sums(o,part);},[&](Look& o){finish(o);});}
     void count(){ // after a change of the rows
-        n=int(line.size());direct=n<3&&!(m.flags&ZD_SCALAR);range.resize(size_t(n));scale.resize(size_t(n));shift.resize(size_t(n));part.resize(size_t(n)*z.arena.size());
+        n=int(line.size());direct=n<3&&!(m.flags&ZD_SCALAR);range.resize(size_t(n));scale.resize(size_t(n));shift.resize(size_t(n));reach.resize(size_t(n)*z.arena.size());
         run.clear();for(int r=0;r<n;r++)if(!r||line[size_t(r)].s!=line[size_t(r-1)].s||line[size_t(r)].pos/R!=line[size_t(r-1)].pos/R)run.push_back(r);
         run.push_back(n);if(!m.compact)bits.resize(run.size()*size_t(32*G));}
     void results(){ // nothing follows the last layer: only rows with a result go on after their cache rows
@@ -246,8 +299,7 @@ struct Decoder{
             const int runs=int(run.size())-1;each(runs,[&](int i,Arena&){turn(l,run[size_t(i)],run[size_t(i+1)]);if(!m.compact)measure(l,i);});
             if(!m.compact){places(l);each(runs,[&](int i,Arena& a){write(l,i,a);});}
             if(l+1==L&&!total)results();
-            const int looks=(int(run.size())-1)*G; // the longest ones first
-            z.pool.run(looks,[&](int i,int id){i=looks-1-i;const int r=run[size_t(i/G)],e=run[size_t(i/G+1)];Arena& a=z.arena[size_t(id)];if(m.compact)recall(l,r,e,i%G,a);else attention(l,r,e,i%G,a);});
+            attend(l,spill);
             if(spill)spill->release(l);
             if(!n)return;
             encode(D,width,[&](int r,int c,Arena&,Range* v){
@@ -255,15 +307,15 @@ struct Decoder{
                 return head(r,0);});
             product(f.m[1],1,[&](int p,Arena& a,int r,int c){times(f.m[1],p,a,r,c,f.so,f.so,x+size_t(r)*size_t(D)+p*R,D,true);});
             input(l,true);
-            std::fill(part.begin(),part.end(),Extent{vdupq_n_f32(0),vdupq_n_f32(0)});
+            std::fill(reach.begin(),reach.end(),Extent{vdupq_n_f32(0),vdupq_n_f32(0)});
             product(f.m[2],2,[&](int p,Arena& a,int r,int c){ // a panel holds 16 gate columns and the 16 matching up columns
-                times(f.m[2],p,a,r,c,f.g,f.u,a.row,R,false);Extent* v=&part[size_t(&a-z.arena.data())*size_t(n)+size_t(r)];const float16_t* mean=f.zd?f.zd+p*16:nullptr;
+                times(f.m[2],p,a,r,c,f.g,f.u,a.row,R,false);Extent* v=&reach[size_t(&a-z.arena.data())*size_t(n)+size_t(r)];const float16_t* mean=f.zd?f.zd+p*16:nullptr;
                 for(int i=0;i<c;i++){
                     const float* y=a.row+i*R;float* o=w+size_t(r+i)*size_t(M)+p*16;F lo=v[i].lo,hi=v[i].hi;
                     for(int g=0;g<16;g+=4){const F u=vld1q_f32(y+g);F t=vmulq_f32(vmulq_f32(u,sigmoid(u)),vld1q_f32(y+16+g));if(mean)t=vsubq_f32(t,load(mean+g));vst1q_f32(o+g,t);lo=vminq_f32(lo,t);hi=vmaxq_f32(hi,t);}
                     v[i]={lo,hi};}});
             encode(M,M,[&](int r,int c,Arena&,Range* v){
-                for(int i=0;i<c;i++){Extent y=part[size_t(r+i)];for(size_t t=size_t(n+r+i);t<part.size();t+=size_t(n)){y.lo=vminq_f32(y.lo,part[t].lo);y.hi=vmaxq_f32(y.hi,part[t].hi);}v[i]={vminvq_f32(y.lo),vmaxvq_f32(y.hi)};}
+                for(int i=0;i<c;i++){Extent y=reach[size_t(r+i)];for(size_t t=size_t(n+r+i);t<reach.size();t+=size_t(n)){y.lo=vminq_f32(y.lo,reach[t].lo);y.hi=vmaxq_f32(y.hi,reach[t].hi);}v[i]={vminvq_f32(y.lo),vmaxvq_f32(y.hi)};}
                 return w+size_t(r)*size_t(M);});
             product(f.m[3],1,[&](int p,Arena& a,int r,int c){times(f.m[3],p,a,r,c,f.d,f.d,x+size_t(r)*size_t(D)+p*R,D,true);});
         }

@@ -61,10 +61,7 @@ const Isa* scalar_isa();
 const Isa* neon_isa();
 const Isa* sme_isa();       // nullptr without SME2 and 512-bit streaming vectors
 void neon_qk1(const float* q,const float* keys,size_t panels,float* s);
-void neon_pv1(const float* p,const float* v,size_t n,float* y); // the additions go on from y
-// Three queries that share one key/value head, one pass over the cache. q: [3][64], s, p: [3][stride], y: [3][64].
-void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride);
-void neon_pv3(const float* p,size_t stride,const float* v,size_t n,float* y);
+void neon_qk3(const float* q,const float* keys,size_t panels,float* s,size_t stride); // three queries [3][64] at once, s: [3][stride]
 // Compressed cache. A record holds 32 positions of one key/value head: 16 blocks of 4 dimensions x 32 positions. A block has
 // a fixed width, packed like the weights, for every position. Decoded bytes are aligned to the top: multiples of 2^(8-bits).
 // Lane j of a block holds positions 4j..4j+3, [position][dimension] for keys and [dimension][position] for values.
@@ -87,5 +84,7 @@ void exact_widths(const int32_t* rows,int count,size_t stride,uint8_t* width); /
 void exact_write(uint8_t* part,const int32_t* rows,size_t stride,bool value);  // 32 rows of 64. The widths are in the part already
 void exact_read(const uint8_t* part,int32_t* rows,bool value);                 // [32][64]
 void exact_values(const uint8_t* part,const float* scale,float* out);          // [32][64]
+struct Want{const float* p;size_t n;float* y;};                                // y [64] += sum of p[t]*value[t] for the first n of the 32 positions
+void exact_sums(const uint8_t* part,const float* scale,int first,int last,const Want* want,int count); // for the quarters first..last of the dimensions
 void exact_keys(const uint8_t* part,const float* scale,const float* turn,float* out); // [2][64][16], turned by their position. turn: [2][cos, sin][32][16]
 }

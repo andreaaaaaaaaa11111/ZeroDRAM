@@ -35,8 +35,8 @@ Query split(const float* x,int n,float scale,int8_t* q0,int8_t* q1){
 }
 struct Candidate{float upper,score;uint32_t spot,token;}; // spot: place in the table
 struct Track{
-    std::vector<Candidate> v;std::vector<float> low;size_t k;float bar=-std::numeric_limits<float>::infinity(); // low: min-heap of the k best lower bounds
-    explicit Track(size_t n):k(n){v.reserve(256);low.reserve(n+1);}
+    std::vector<Candidate> v;std::vector<float> low;size_t k=0;float bar=-std::numeric_limits<float>::infinity(); // low: min-heap of the k best lower bounds
+    void reset(size_t n){k=n;bar=-std::numeric_limits<float>::infinity();v.clear();low.clear();}
     void lower(float l){
         if(low.size()==k){if(l<=low.front())return;std::pop_heap(low.begin(),low.end(),std::greater<>());low.pop_back();}
         low.push_back(l);std::push_heap(low.begin(),low.end(),std::greater<>());if(low.size()==k)bar=low.front();}
@@ -68,12 +68,13 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             if(tree)std::fill_n(a0.rest,D,int8_t(0));
             if(tree)for(int r=0;r<n;r++)for(int i=0;i<D;i+=16)vst1q_s32(a0.xs+r*(D/4)+i/4,vpaddlq_s16(vpaddlq_s8(vld1q_s8(s+size_t(r)*D+i))));
             else{for(int i=0;i<n*D;i+=16)vst1q_u8(a0.codes+i,veorq_u8(vld1q_u8(a0.codes+i),vdupq_n_u8(128)));m->isa->pack(a0.codes,n,size_t(D),a0.packed);}
-            std::vector<Track> t(size_t(parts*c),Track(size_t(k)));
+            thread_local std::vector<Track> t;if(t.size()<size_t(parts*c)+1)t.resize(size_t(parts*c)+1);for(int i=0;i<=parts*c;i++)t[size_t(i)].reset(size_t(k)); // kept, so the heap stays small
+            Track* const track=t.data();
             if(m->feed)m->feed->start(w.part[0].piece);
             for(const Part& area:w.part){
             if(m->feed)m->table.t.base=m->feed->take(area.piece);
             z->pool.run(parts,[&](int part,int id){
-                Arena& a=z->arena[size_t(id)];Track* mine=&t[size_t(part*c)];
+                Arena& a=z->arena[size_t(id)];Track* mine=track+part*c;
                 // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift and factor remove both.
                 const int32_t factor=tree?0:m->isa->bias-128,off=tree?0:top;const int count=area.last-area.first,first=area.first;
                 for(int p=first+count*part/parts;p<first+count*(part+1)/parts;p++){
@@ -88,7 +89,7 @@ extern "C" int zd_select(zd_model* m,const float* x,int rows,int k,int strict,ui
             if(m->feed)m->feed->drop(area.piece);}
             alignas(16) int16_t row[8192];int64_t exact=0;
             for(int r=0;r<c;r++){
-                Track all{size_t(k)};for(int p=0;p<parts;p++){Track& o=t[size_t(p*c+r)];for(float l:o.low)all.lower(l);all.v.insert(all.v.end(),o.v.begin(),o.v.end());}
+                Track& all=t[size_t(parts*c)];all.reset(size_t(k));for(int p=0;p<parts;p++){Track& o=t[size_t(p*c+r)];for(float l:o.low)all.lower(l);all.v.insert(all.v.end(),o.v.begin(),o.v.end());}
                 all.trim();
                 if(!strict){
                     std::partial_sort(all.v.begin(),all.v.begin()+k,all.v.end(),[](auto& a,auto& b){return a.score!=b.score?a.score>b.score:a.token<b.token;});

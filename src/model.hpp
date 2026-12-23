@@ -47,7 +47,7 @@ struct Layer{std::vector<Slot> slot;Matrix m[4];int64_t front;const float *n1,*n
 struct Index{const void* p=nullptr;bool wide=false;uint32_t operator[](int64_t i)const{return wide?static_cast<const uint32_t*>(p)[i]:static_cast<const uint16_t*>(p)[i];}};
 constexpr int CHUNKS=8*R; // most rows that are multiplied with a panel in one go
 struct Arena{ // scratch of one thread. Pages are touched only as far as a call needs them.
-    Map raw;uint8_t *codes,*packed,*pick,*old;int8_t *panel,*second,*open,*rest;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp; // old: a record of the exact cache
+    Map raw;uint8_t *codes,*packed,*pick,*old,*share;int8_t *panel,*second,*open,*rest;int32_t *acc,*xs;float *row,*q,*score,*y,*tmp; // old: a record of the exact cache, share: attention of few rows
     alignas(16) int32_t sum[R];uint16_t* list;int two=0; // of the unfolded panel: sums of its columns, groups with second digits
     explicit Arena(const Header&);
     void unfold(const Tree& t,int p){two=tree_unfold(t,p,panel,sum,list,second);}
