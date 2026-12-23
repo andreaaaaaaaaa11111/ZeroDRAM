@@ -1,0 +1,42 @@
+# Changes
+
+Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
+format with a message.
+
+## 1.0.0
+
+* **Conversations of exact files take less than half the memory.** Their cache keeps the integers behind the keys and values, with the
+  bits they need, instead of FP32 numbers. Nothing is lost: all results are the same bits. With `--memory` this cache also leaves
+  memory for the encrypted temporary file, which only compact files could do before.
+* **A table of likely next tokens** can be a part of the weight file (`python -m zerodram guesses`). A model makes it alone, from text that
+  it writes itself. It costs no memory and saves about a quarter of the passes for new text. Answers do not change.
+* Passes with two to eight tokens and the selection for up to four use packed weights too. They were up to two times slower before, and
+  guesses make them frequent.
+* Weight file format 5: the numbers of a panel lie next to its weights and are read with them, so less of the file stays in memory.
+* `python -m zerodram repack` turns the two storages of a compact file into each other. `samples` lets a model write its own
+  calibration chats, including the questions. `tools/make.sh` makes all weight files from public sources, with checksums.
+* Repaired: `python -m zerodram convert` stopped with a TypeError in 0.9.9 when a name was given.
+* Repaired: the base of the rotary embedding was an option with the value of the small models. It now comes from the source file.
+* All code was formatted and rewritten in plain steps. The documents describe the present state.
+
+## 0.9.9
+
+* A pass unpacks one panel of 32 columns per thread instead of half a layer. The working space no longer depends on the size of a layer: for the
+  shape of a 1.7B model 58 MB became less than 2 MB.
+* `--draft MODEL`: a small model writes ahead and the large one checks many tokens in one pass. Both use the same random numbers, so
+  the small one is right more often, also with a temperature.
+* The number of guesses follows from the measured time of passes.
+
+## 0.9.8
+
+A new engine and a new weight file. Results of exact files are those of 0.9.7, bit for bit.
+
+* Weights in blocks of 4 × 32 with the bits they need, multiplied without an unpacked copy.
+* `--memory`: weights that do not fit are read again in every pass; conversations go to an encrypted temporary file.
+* Compact files: integers with a step in proportion to the harm of their error, error feedback, and a trellis code. The 135M model takes
+  65 MB instead of 135 MB and is closer to the original than the INT8 export.
+* Certified selection: the best tokens without computing 49,152 scores, proven equal to the full evaluation.
+* One program without dependencies: chat, single answers, an OpenAI-style server, measurements. The tokenizer is a part of the weight
+  file.
+
+Versions up to 0.9.7 were research code with a macOS application and are not a part of this repository.

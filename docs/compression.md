@@ -47,6 +47,10 @@ Results that are worth knowing before somebody tries again.
 | Correcting the finished model by training | 1.4% lower divergence after 40 steps. Not continued: it would need hours of computing |
 | Scaling the scores of the finished model | the best factor is 0.99 to 1.00, so nothing is too flat or too sharp |
 | Removing duplicate groups of weights | 0.04% of the groups of 8 bytes occur twice, the index would be larger than the savings |
+| Turning all residual dimensions by one common rotation | 0.05 bits per weight, nearly all of it in the token table, for one more matrix in the file |
+| Other axes for the values inside a head | nothing |
+| A general compressor after the coded storage | LZMA makes the compact file 0.5% smaller and the exact one 2.4% |
+| A linear map from the last state to the next one, as a source of guesses | right for 18% of the tokens. The table of likely tokens and copies reach 46% on the same texts |
 
 Not tried: shaping the noise of the conversation cache. In theory it saves 0.12 to 0.18 bits per number, but the theory rests on the
 assumption that failed in the first row.

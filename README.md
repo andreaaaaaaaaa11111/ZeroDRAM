@@ -1,6 +1,6 @@
 # ZeroDRAM
 
-Small language models on a Mac or another arm64 computer, in very little memory.
+Small language models on a Mac or another arm64 computer, in very little memory. *([Italiano](README.it.md))*
 
 ZeroDRAM runs SmolLM2-135M, a chat model with 135 million parameters, with a peak of **@@peak@@ MB of memory for the whole
 process**: weights, conversation, tokenizer and program. It then writes about @@speed_low@@ tokens per second. Without that limit the
@@ -29,8 +29,8 @@ them: [docs/results.md](docs/results.md).
 
 ## Try it
 
-You need an arm64 computer, a C++20 compiler (on a Mac: `xcode-select --install`) and Python 3.10 or newer with NumPy to make
-the weight file. The program itself needs neither Python nor any library.
+You need an arm64 computer, a C++20 compiler (on a Mac: `xcode-select --install`) and Python 3.10 or newer with the packages
+`numpy` and `onnx` to make the weight file. The program itself needs neither Python nor any library.
 
 ```bash
 ./build.sh
