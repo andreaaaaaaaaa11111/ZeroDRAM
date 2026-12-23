@@ -63,6 +63,16 @@ class Gpu(Tools):
                     if m.experts:  # without a limit all of them are there from the start
                         self.assertEqual(m.stats()['experts_copied'] > 0, chunks is not None)
 
+    def test_skip(self):
+        path, ids = self.model('large', seed=4), tokens(4, 50)
+        states = []
+        for gpu in None, 0:
+            for skip in 0, .15:
+                with zd.Model(path, 2, gpu=gpu, skip=skip) as m, m.session(50) as s:
+                    states.append(zd.run([(s, ids)])[0])
+        self.assertTrue(same(states[0], states[2]) and same(states[1], states[3]))
+        self.assertFalse(same(states[0], states[1]))
+
     def test_branches(self):
         rng = np.random.default_rng(3)
         for shape in (dict(kv=2, heads=4), dict(experts=0)):

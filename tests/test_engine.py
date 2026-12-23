@@ -296,6 +296,26 @@ class Engine(Tools):
             self.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
             self.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
 
+    def test_skip(self):
+        """The share that a caller names works like the one of the file, and the larger one counts."""
+        shape, ids = dict(seed=3, layers=2, calm=True), tokens(3, 60)
+        path, other = self.model('large', share=.2, **shape), self.model('large', **shape)
+        run = lambda path, *a, **k: self.states(path, ids, *a, **k)
+        want = run(path)
+        self.assertFalse(same(run(other), want))
+        for memory in 0, 1:
+            self.assertTrue(same(run(other, 2, 0, memory, skip=.2), want))
+            self.assertTrue(same(run(path, 2, 0, memory, skip=.1), want))
+        self.assertFalse(same(run(path, skip=.24), want))
+        for path, skip in (path, .25), (path, -.1), (self.model(), .1), (self.model('large', experts=0), .1):
+            with self.assertRaises(zd.Error):
+                zd.Model(path, skip=skip)
+
+    def states(self, *a, **k):
+        path, ids, *a = a
+        with zd.Model(path, *a, **k) as m, m.session(len(ids)) as s:
+            return zd.run([(s, ids)])[0]
+
     def test_large_vocabulary(self):
         """Numbers of tokens that do not fit into 16 bits, also after a change of the storage."""
         path, other = self.model(seed=9, vocab=65664, layers=1, calm=True), self.dir / 'other.zdram'

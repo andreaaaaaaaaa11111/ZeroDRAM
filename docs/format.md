@@ -103,7 +103,8 @@ numbers of the groups, one byte each, then the blocks, sorted by kind. This dire
 the details.
 
 **Weak experts.** The results of the experts of a token are added with shares that sum to one. The header can name a smallest
-share. An expert with less is not asked, so it is not read either. The shares of the others stay as they are.
+share. An expert with less is not asked, so it is not read either. The shares of the others stay as they are. `--skip` can
+raise this limit for a run.
 
 **Lengths of the tokens.** The engine picks a token without computing all products: it bounds each of them with the length of
 the column of that token ([selection.md](selection.md)). The lengths are stored as float16. In a table with fine steps the columns of

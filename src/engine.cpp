@@ -495,7 +495,7 @@ struct Decoder {
             }
             for (int i = 0; i < K; i++) {
                 share[i] /= sum;
-                if (share[i] < m.h.share) expert[i] = -1;
+                if (share[i] < m.skip) expert[i] = -1;
             }
         }
     }
@@ -1880,6 +1880,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                      h.top <= h.experts && !h.top == !h.experts && h.share >= 0 && h.share * float(h.top) < .99f
                : !h.head && !h.experts && !h.top && !h.far && !h.first.tree && !h.seat && !h.expert && !h.share,
          "unsupported geometry");
+    skip = h.share;
     const int64_t turns = (h.positions + 15) / 16 * 4096, G = h.kv, W = (h.heads + 2 * G) * hd, A = h.heads * hd,
                   K = std::max({h.dim, h.hidden, A}), E = h.experts;
     const int64_t last = h.guess ? int64_t(h.guess) * GuessFile::PAGE : stop;
@@ -2337,6 +2338,15 @@ zd_model* zd_open_gpu(const char* path, int threads, int flags, int64_t memory, 
 
 void zd_close(zd_model* m) {
     if (m && m->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete m;
+}
+
+int zd_skip(zd_model* m, float least) {
+    return guard([&] {
+        need(m && m->h.experts, "only models with experts can leave some out");
+        need(least >= 0 && least * float(m->h.top) < .99f, "the share is too large");
+        m->skip = std::max(least, m->h.share);
+        if (m->card) (*m->card)->skip(m->skip);
+    });
 }
 
 int zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, int most, int64_t* token, float* chance) {

@@ -792,6 +792,8 @@ public:
 
     int rows() override { return most; }
 
+    void skip(float share) override { m.share = share; }
+
     void stats(int64_t out[4]) override {
         out[0] = int64_t(used);
         out[1] = 0;

@@ -245,6 +245,7 @@ struct zd_model {
     zd::Map held, hints;           // with a memory limit: pieces and the table of guesses, if they stay in memory
     const uint8_t* base = nullptr; // where offset 0 of the file would be
     zd::Header h{};
+    float skip = 0; // experts with a smaller share are left out
     std::vector<zd::Layer> l;
     zd::Matrix table{};
     zd::Index where;

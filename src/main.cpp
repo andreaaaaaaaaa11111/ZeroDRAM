@@ -24,6 +24,9 @@ zerodram version
 --ram-only        with --memory: conversations stay in memory, on top of the limit
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
+                  option that changes them. The file names a share as well, and the larger one counts
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
@@ -51,6 +54,7 @@ struct Arguments {
     Site site;
     int threads = 0, gpu = -1;
     int64_t memory = 0, gpu_memory = 0;
+    double skip = 0;
     bool raw = false, json = false, seeded = false, ram = false;
 
     Arguments(int n, char** v) {
@@ -59,9 +63,11 @@ struct Arguments {
         const auto number = [](const std::string& k, const std::string& s, double low, double high) {
             char* e = nullptr;
             const double x = std::strtod(s.c_str(), &e);
-            if (s.empty() || *e || !(x >= low && x <= high))
-                throw Usage{k + " needs a number from " + std::to_string(int64_t(low)) + " to " +
-                            std::to_string(int64_t(high))};
+            if (s.empty() || *e || !(x >= low && x <= high)) {
+                char range[64];
+                std::snprintf(range, sizeof range, " needs a number from %.7g to %.7g", low, high);
+                throw Usage{k + range};
+            }
             return x;
         };
         for (int i = 1; i < n; i++) {
@@ -108,6 +114,8 @@ struct Arguments {
                 gpu = int(number(k, x, 0, 63));
             else if (k == "--gpu-memory")
                 gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+            else if (k == "--skip")
+                skip = number(k, x, 0, .12);
             else if (k == "--threads")
                 threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -361,7 +369,7 @@ int info(zd_model* m, const Arguments& a) {
         (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32, m->isa->name);
     if (h.experts)
         std::printf("%lld experts in every layer, a token uses %s%lld of them\n", (long long)h.experts,
-                    h.share ? "up to " : "", (long long)h.top);
+                    m->skip > 0 ? "up to " : "", (long long)h.top);
     if (m->guesses.pages)
         std::printf("table of likely next tokens: %u entries, %s of the file\n", m->guesses.entries,
                     size(h.bytes - int64_t(h.guess) * GuessFile::PAGE).c_str());
@@ -503,6 +511,7 @@ int main(int n, char** v) {
         const double start = now();
         const Handle m = load(a.model, large);
         const double opening = now() - start;
+        if (a.skip > 0) need(!zd_skip(m.get(), float(a.skip)), zd_error());
         const Handle d = a.draft.empty() ? Handle(nullptr, zd_close) : load(a.draft, small);
         if (const int64_t least = OWN + m->least + (d ? d->least : 0); a.memory && m->feed && least > a.memory)
             std::fprintf(stderr,

@@ -79,6 +79,7 @@ struct Gpu {
     // there are. If they are more than room, only some are there.
     virtual const char* select(const int8_t* digits, const GpuQuery* query, int rows, int k, GpuPick* out, int room,
                                int* count) = 0;
+    virtual void skip(float share) = 0; // experts with a smaller share are left out
     // Bytes in use, experts on the GPU, experts that were used, those that had to be copied for it.
     virtual void stats(int64_t out[4]) = 0;
 };

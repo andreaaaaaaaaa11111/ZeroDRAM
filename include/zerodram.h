@@ -38,6 +38,11 @@ zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
    of zd_open. */
 zd_model* zd_open_gpu(const char* file, int threads, int flags, int64_t memory, int gpu, int64_t gpu_memory);
 
+/* For models with experts: those whose share in the result for a token is smaller than `least` are left out. The file
+   names such a share, too, and the larger one counts. Fewer experts are read and computed, so this gives up some quality
+   for speed, most of all with little memory. It is the only option that changes results. Not while a call works. */
+int zd_skip(zd_model*, float least);
+
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);
 
