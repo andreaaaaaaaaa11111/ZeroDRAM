@@ -622,10 +622,22 @@ class Sums:
 
 @careful
 def fit(xx, xy, W0, damp, pull):
-    """Least squares towards the targets, with a pull to W0. All [E, ..]. Returns W and U for the rounding."""
+    """Least squares towards the targets, with a pull to W0. All [E, ..]. Returns W, U for the rounding, and that of the
+    fit itself."""
     U, s = factor(xx.clone(), pull)
     W = U.transpose(1, 2) @ (U @ (xy + pull * s.square()[:, :, None] * W0))
-    return W, U if damp == pull else factor(xx.clone(), damp)[0]
+    return W, U if damp == pull else factor(xx.clone(), damp)[0], U
+
+
+def influence(x, w, mean, U, total, weight):
+    """How much the fit follows single samples [n, 1]: of what is left between the target and the result, a fit without
+    the sample leaves 1/(1-h) times as much. total: all weights with those of the prior. weight: those of the samples."""
+    return ((((x - mean) @ U.T).square().sum(1) / total + 1 / weight) * w).clamp(max=.8)[:, None]
+
+
+def unseen(got, want, h, much):
+    """What the fit would have given for samples that it has not seen."""
+    return got - (want - got) * (h / (1 - h) * much)
 
 
 CODES = True
@@ -870,7 +882,7 @@ def compress(files, S, train, test, names, o):
 
         def product(part, m, W0, imp):
             xx, xy, mx, my = m.moments()
-            W, U = fit(xx[None], xy[None], W0[None], o.damp, o.pull if part == 'o' else o.damp)
+            W, U, _ = fit(xx[None], xy[None], W0[None], o.damp, o.pull if part == 'o' else o.damp)
             p = Matrix(W, U, o.dense * step * U.diagonal(dim1=1, dim2=2), unit(imp)[None], o.lam)
             rate.add(part, p.bits.sum(), W0.numel())
             return p.center(mx[None], my[None])
@@ -929,7 +941,7 @@ def compress(files, S, train, test, names, o):
                 if t.start < Nt:
                     m.add(zy(t), zx(t) @ L.R)
             xx, xy, mx, my = m.moments()
-            W, U = fit(xx[None], xy[None], L.R[None], o.damp, o.damp)
+            W, U, _ = fit(xx[None], xy[None], L.R[None], o.damp, o.damp)
             fr = Matrix(W, U, common, o.router * unit(fisher(s['gr']))[None], o.lam, True).center(mx[None], my[None])
             rate.add('r', fr.bits.sum(), L.R.numel())
             idx, share = net.student(torch.cat([fr(zy(t)) for t in CH]))
@@ -957,7 +969,7 @@ def compress(files, S, train, test, names, o):
         # one pass over the experts of the teacher: outputs, and what is left when the student's routes are used
         want, left = torch.zeros_like(X), Y.neg()
         parts = chunks(E, o.group)
-        ms = []
+        ms, hm = [], []
 
         def experts_in(part):
             """Moments for the gates of some experts."""
@@ -984,13 +996,21 @@ def compress(files, S, train, test, names, o):
                 if ne < 1:
                     mu, my = mean, mean @ M
                 sums.append((a, b, mu, my))
+                totals.append((m.w * (ne + n0) / max(ne, 1e-30), m.w))
             return [torch.stack(v) for v in zip(*sums)]
 
         for part in parts:
+            totals = []
             xx, xy, mx, my = experts_in(part)
-            W, U = fit(xx, xy, L.M[part].float(), o.damp, max(o.damp, o.hold))
+            W, U, V = fit(xx, xy, L.M[part].float(), o.damp, max(o.damp, o.hold))
             ms.append(Matrix(W, U, common, cm[part], o.lam, True).center(mx, my, mean[None]))
-            del W, U, xx, xy
+            for e in range(part.start, part.stop) if o.honest else ():
+                row, slot = rows[e]
+                k, j = row < Nt, e - part.start
+                row, slot = row[k], slot[k]
+                hm.append(torch.cat([influence(zy(row[t]), share[row[t], slot[t]].square(), mx[j], V[j], *totals[j])
+                                     for t in chunks(len(row), PART)] or [torch.zeros(0, 1, device=dev)]))
+            del W, U, V, xx, xy
         x = torch.cat([m.bits for m in ms])
         rate.add('m', x.sum(), L.M.numel())
         rate.add('m*', (x * uses).sum() / uses.sum(), net.D * w)
@@ -1004,27 +1024,33 @@ def compress(files, S, train, test, names, o):
         # the outputs of the experts: towards the teacher's expert and a share of the error that is left
         got_, middle, db, blobs, ups = torch.zeros_like(Y), rx.square().mean(), [], [], []
         for part, mm in zip(parts, ms):
-            got, hs = [], []
+            got, hs, totals = [], [], []
             for e in range(part.start, part.stop):
                 row, slot = rows[e]
                 M, D = L.m(e), L.d(e)
                 m = Sums(h, h + net.D)
                 hs.append([])
+                done = 0
                 for t in chunks(len(row), PART):
                     r, g = row[t], share[row[t], slot[t]]
-                    v = gated(mm(zy(r), e - part.start))
+                    v, k = mm(zy(r), e - part.start), r < Nt
+                    y = zx(r[k]) @ M
+                    if o.honest:
+                        v[k] = unseen(v[k], y, hm[e][done:done + len(y)], o.honest)
+                        done += len(y)
+                    v = gated(v)
                     hs[-1].append(v)
-                    k = r < Nt
                     r, g, v = r[k], g[k], v[k]
-                    m.add(v, torch.cat([gated(zx(r) @ M), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
+                    m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
                 a, b, mu, my = m.moments()
                 b, my = b[:, :h] @ D + b[:, h:], my[:h] @ D + my[h:]
                 ne = m.w**2 / max(m.w2, 1e-30)
                 n0 = (o.prior + o.broad * ne) / 4 if L.R is not None else 0
                 dia = torch.diag(s['hid'][e] + 1e-12)
                 got.append(((ne * a + n0 * dia) / (ne + n0), (ne * b + n0 * dia @ D) / (ne + n0), mu, my))
+                totals.append((m.w * (ne + n0) / max(ne, 1e-30), m.w))
             xx, xy, mx, my = [torch.stack(v) for v in zip(*got)]
-            W, U = fit(xx, xy, L.D[part].float(), o.damp, o.pull)
+            W, U, V = fit(xx, xy, L.D[part].float(), o.damp, o.pull)
             p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), cd[part], o.lam).center(mx, my)
             db.append(p.bits)
             if o.tune:
@@ -1033,13 +1059,19 @@ def compress(files, S, train, test, names, o):
                 row, slot = rows[e]
                 j = e - part.start
                 for t, v in zip(chunks(len(row), PART), hs[j]):
-                    got_.index_add_(0, row[t], (p(v, j) * share[row[t], slot[t], None]).to(small))
+                    r, g, x = row[t], share[row[t], slot[t]], p(v, j)
+                    if o.honest:
+                        k = r < Nt
+                        r0, g0 = r[k], g[k]
+                        inf = influence(v[k], g0.square() / rx[r0, 0].square() * middle, mx[j], V[j], *totals[j])
+                        x[k] = unseen(x[k], gated(zx(r0) @ L.m(e)) @ L.d(e) + left[r0] * g0[:, None], inf, o.honest)
+                    got_.index_add_(0, r, (x * g[:, None]).to(small))
                 if out:
                     up = torch.ones(w, device=dev).view(-1, 2, 16)
                     up[:, 1] = p.a[j].view(-1, 16)  # the scales of the hidden units go into one of their two factors
                     ups.append(f(up.flatten()))
                     blobs.append((mm.parts(j, up.flatten()), p.parts(j), f(p.zero[j] * p.a[j])))
-            del W, U, xx, xy, p, hs
+            del W, U, V, xx, xy, p, hs
         x = torch.cat(db)
         rate.add('d', x.sum(), L.D.numel())
         rate.add('d*', (x * uses).sum() / uses.sum(), h * net.D)
@@ -1168,6 +1200,7 @@ def main():
     p.add_argument('--exam', type=int, default=96, help='rows of questions with four answers, if the data has them')
     p.add_argument('--prior', type=float, default=1024)
     p.add_argument('--broad', type=float, default=0, help='the prior is at least this share of the tokens of an expert')
+    p.add_argument('--honest', type=float, default=0, help='1: the errors of the sample texts are those of unseen ones')
     p.add_argument('--hold', type=float, default=0, help='pull of the gates of the experts to those of the original')
     p.add_argument('--usage', type=float, default=1)
     p.add_argument('--router', type=float, default=.125)
