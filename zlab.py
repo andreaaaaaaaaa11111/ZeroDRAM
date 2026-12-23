@@ -580,26 +580,36 @@ def factor(C, damp):
 
 # -------------------------------------------------------------------------------------------------------- compress
 class Sums:
-    """Weighted second moments of inputs x and targets y."""
+    """Weighted second moments of inputs x and targets y. Their means are often larger than what varies: the sums are
+    those of the distances from the means of the first inputs."""
 
     def __init__(self, k, n):
         self.xx, self.xy = torch.zeros(k, k, device=dev), torch.zeros(k, n, device=dev)
         self.x, self.y, self.w, self.w2 = torch.zeros(k, device=dev), torch.zeros(n, device=dev), 0., 0.
+        self.x0 = self.y0 = None
 
     def add(self, x, y, w=None):
+        if not len(x):
+            return
+        if self.x0 is None:
+            self.x0, self.y0 = x.mean(0), y.mean(0)
+        x, y = x - self.x0, y - self.y0
         w = torch.ones(len(x), device=dev) if w is None else w
-        z = x * w[:, None]
-        self.xx.addmm_(z.T, x)
-        self.xy.addmm_(z.T, y)
-        self.x += z.sum(0)
+        root = w.sqrt()[:, None]
+        self.x += w @ x
         self.y += w @ y
+        x *= root
+        y *= root
+        self.xx.addmm_(x.T, x)
+        self.xy.addmm_(x.T, y)
         self.w += w.sum().item()
         self.w2 += w.square().sum().item()
 
     def moments(self):
         w = max(self.w, 1e-30)
         x, y = self.x / w, self.y / w
-        return self.xx / w - x[:, None] * x, self.xy / w - x[:, None] * y, x, y
+        xx, xy = self.xx / w - x[:, None] * x, self.xy / w - x[:, None] * y
+        return (xx, xy, x, y) if self.x0 is None else (xx, xy, x + self.x0, y + self.y0)
 
 
 @careful
@@ -894,14 +904,12 @@ def compress(files, S, train, test, names, o):
         rx, ry = (torch.cat([net.rms(x[t].float()) for t in CH]) for x in (X, Y))
         zx = lambda t: X[t].float() / rx[t] * L.n2
         zy = lambda t: Y[t].float() / ry[t] * L.n2
-        base, mean = torch.zeros(net.D, net.D, device=dev), torch.zeros(net.D, device=dev)
+        m = Sums(net.D, 1)
         for t in CH:
             if t.start < Nt:
                 z = zy(t)
-                base.addmm_(z.T, z)
-                mean += z.sum(0)
-        mean /= Nt
-        base = base / Nt - mean[:, None] * mean
+                m.add(z, z[:, :1])
+        base, _, mean, _ = m.moments()
         common = step * factor(base[None].clone(), o.damp)[0].diagonal(dim1=1, dim2=2)  # scales for all experts
         if L.R is not None:
             m = Sums(*L.R.shape)
