@@ -1,5 +1,6 @@
 // Which experts should stay in memory? Reads per token for counts that fade at several speeds, also two at once.
-// policy ROUTES LAYERS TOKENS TOP EXPERTS TOKENS_PER_PASS: ROUTES holds bytes [layers][tokens][top]
+// policy ROUTES LAYERS TOKENS TOP EXPERTS TOKENS_PER_PASS [short]: ROUTES holds bytes [layers][tokens][top], 255: none.
+// short: only counts with half lives of 8, 16 and 32 tokens
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -17,7 +18,7 @@ struct Use {
     float rows;
 };
 
-int main(int, char** v) {
+int main(int n, char** v) {
     const int L = atoi(v[2]), N = atoi(v[3]), K = atoi(v[4]), E = atoi(v[5]), P = atoi(v[6]), all = L * E;
     vector<uint8_t> r(size_t(L) * N * K);
     FILE* f = fopen(v[1], "rb");
@@ -27,7 +28,8 @@ int main(int, char** v) {
         pass.emplace_back();
         for (int l = 0; l < L; l++) {
             vector<int> c(E);
-            for (int i = 0; i < P * K; i++) c[r[(size_t(l) * N + t) * K + i]]++;
+            for (int i = 0; i < P * K; i++)
+                if (const int e = r[(size_t(l) * N + t) * K + i]; e < E) c[e]++;
             for (int e = 0; e < E; e++)
                 if (c[e]) pass.back().push_back({l * E + e, float(c[e])});
         }
@@ -39,9 +41,10 @@ int main(int, char** v) {
     };
     vector<Policy> all_{{"LRU", 0, 0, 0, false}};
     for (double h : {4, 8, 16, 32, 64, 128, 256}) all_.push_back({"half " + to_string(int(h)), h, 0, 0, true});
-    for (double h : {8, 16, 32})
+    if (n > 7) all_ = {all_[2], all_[3], all_[4]};
+    else for (double h : {8, 16, 32})
         for (double w : {.1, .3, .6}) all_.push_back({"half " + to_string(int(h)) + " and 512 * " + to_string(w).substr(0, 3), h, 512, w, true});
-    const vector<double> shares{.05, .1, .2, .3, .4, .5, .6, .7, .8};
+    const vector<double> shares{.03, .05, .1, .15, .2, .3, .4, .5, .6, .7, .8};
     vector<vector<double>> out(all_.size(), vector<double>(shares.size()));
     vector<thread> pool;
     atomic<int> next{0};
