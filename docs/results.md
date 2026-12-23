@@ -209,6 +209,107 @@ time grow, not whether the model would work.
 | shape-1.7b (v1.1.0) | smallest | 4 | 24.1 | 13.2 | 3296 (3290 to 3337) | 381.99 (380.15 to 387.76) | 407.16 (405.98 to 411.31) |
 | shape-1.7b (v1.1.0) | 500 MB | 4 | 491.3 | 473.3 | 1392 (1391 to 1406) | 201.49 (200.33 to 202.33) | 222.03 (220.73 to 223.83) |
 
+## Large models
+
+Qwen3-30B-A3B-Instruct-2507 by Alibaba: 30.5 billion parameters, 48 layers with 128 experts each, of which a token asks 8. The original
+file has 61 GB. [large.md](large.md) explains how the engine and the compressor treat it. The raw results are in
+[large-mac-v2.0.0.jsonl](../results/raw/large-mac-v2.0.0.jsonl) and [large-colab-v2.0.0.txt](../results/raw/large-colab-v2.0.0.txt). To
+repeat them: `bench/answers.py`, `zerodram bench` and [large/](../large/README.md).
+
+### Quality
+
+The original and every file read the same texts, and their predictions are compared at every token:
+
+| file | size | divergence | loss | same best token | exam |
+| --- | --- | --- | --- | --- | --- |
+| original | 61.1 GB | 0 | 1.4667 | 100% | 78.8% |
+| Q4_K_M | 18.6 GB | 0.0138 | 1.4797 | 95.6% | 78.5% |
+| UD-Q3_K_XL | 13.8 GB | 0.0346 | 1.4868 | 93.0% | 78.5% |
+| **ZeroDRAM** | 10.7 GB | 0.0549 | 1.4657 | 91.4% | 77.5% |
+| UD-IQ2_M | 10.8 GB | 0.0718 | 1.5139 | 90.1% | 76.3% |
+| UD-Q2_K_XL | 11.8 GB | 0.0732 | 1.5086 | 89.8% | 76.7% |
+
+* *Divergence* is the Kullback–Leibler divergence from the original per token, in nats, over 24 texts of 1,024 tokens, four of each kind:
+  chats, questions and answers in many languages, programs, mathematics, web pages, encyclopedia in languages other than English. *Loss* is
+  how well the real next token is predicted, less is better. *Same best token* counts how often both prefer the same one.
+* *Exam*: 979 questions of MMLU with four possible answers, in 96 rows. Each row holds about ten questions with their
+  answers, so that all but the first one come with examples. An answer counts if the right letter is the most likely one. By chance
+  one would get 25%. The standard error of such a share is 1.3 points, but all files answer the same questions, so differences between
+  files are more certain than that.
+* The files for llama.cpp are those that Unsloth publishes, made with an importance matrix. They were decoded with the `gguf` package and
+  evaluated by the same program as the original, with floating point activations. In llama.cpp itself they can be a little better or worse.
+  Ours is what the engine itself answers with the finished file, with all its roundings.
+* None of these texts were among the sample texts of our compressor, and neither was any question of MMLU. The 24 texts were not used
+  for any decision either: other texts of the same kinds served for that. The exam did help to choose between versions of our file. The
+  training parts of other exams were among the samples: ARC, SciQ, MedMCQA, RACE and OpenBookQA, a ninth of them. They teach no answers,
+  because only the rounding errors are fitted to them, but a compressor without such samples does worse in this column.
+
+By kind of text, divergence:
+
+| file | chats | many languages | programs | mathematics | web | encyclopedia | exam |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q4_K_M | 0.017 | 0.017 | 0.010 | 0.009 | 0.010 | 0.019 | 0.019 |
+| UD-Q3_K_XL | 0.036 | 0.052 | 0.021 | 0.019 | 0.026 | 0.053 | 0.043 |
+| ZeroDRAM | 0.061 | 0.065 | 0.028 | 0.037 | 0.042 | 0.096 | 0.082 |
+| UD-IQ2_M | 0.077 | 0.103 | 0.040 | 0.043 | 0.054 | 0.113 | 0.095 |
+| UD-Q2_K_XL | 0.084 | 0.115 | 0.036 | 0.039 | 0.052 | 0.113 | 0.087 |
+
+The numbers of ZeroDRAM come from the engine with the finished file. The simulation on the GPU, which the compressor works with,
+agrees with it: at 8,192 places of these texts the divergence is 0.055 for the simulation and 0.053 for the engine.
+
+### Speed and memory
+
+MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. The same eight questions as for the small models, answers of up
+to 150 tokens, a new process for each, the file never in the cache of the system. All limits wrote the same texts. The disk read
+this file at 1.8 GB per second.
+
+|  | limit | tokens per second | first token, s | peak | experts used per token | read per token | read per token, MB | processor cores per token, mJ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  | 8 GB | 15.8 (11.2 to 19.3) | 1.8 | 7.8 GB | 345 | 25 | 50 | 722 |
+|  | 4 GB | 15.3 (11.9 to 17.9) | 1.7 | 3.8 GB | 345 | 67 | 124 | 713 |
+|  | 2 GB | 6.9 (6.1 to 8.2) | 1.7 | 1.8 GB | 344 | 178 | 338 | 790 |
+|  | 1 GB | 2.8 (2.6 to 3.5) | 1.7 | 812 MB | 346 | 339 | 776 | 937 |
+|  | 400 MB | 1.5 (1.4 to 1.5) | 2.0 | 285 MB | 354 | 371 | 1,369 | 1,304 |
+|  | 200 MB | 1.3 (1.3 to 1.4) | 2.1 | 142 MB | 355 | 391 | 1,535 | 1,163 |
+| `--skip 0.1` | 4 GB | 21.7 (16.7 to 22.7) | 1.3 | 3.8 GB | 230 | 38 | 74 | 598 |
+| `--skip 0.1` | 2 GB | 9.6 (8.5 to 11.8) | 1.3 | 1.8 GB | 230 | 112 | 217 | 657 |
+| `--skip 0.1` | 1 GB | 3.8 (3.6 to 4.5) | 1.3 | 812 MB | 231 | 225 | 567 | 777 |
+
+* The peak is what macOS counts for the process: weights, conversation, tokenizer, code. Weights never go through the cache of the system.
+* Every answer starts with an empty buffer. In a longer conversation more of the experts are already there.
+* With 1 GB or less, not even the weights that every token needs fit, and a part of them is read again for every token.
+* The two rows with 400 and 200 MB answered two of the eight questions.
+* `--skip 0.1` leaves out more experts, 4.7 per layer are left. This changes the answers: the divergence rises from 0.055 to
+  0.096, and the share of right exam answers falls from 77.5% to 76.9%.
+
+On a rented computer with an NVIDIA A100 (80 GB) and an Intel Xeon with AVX-512, the same questions:
+
+|  | limits | tokens per second | first token, ms | experts copied to the GPU per token |
+| --- | --- | --- | --- | --- |
+| A100 | none | 87.9 (87.2 to 99.4) | 54 | 0 |
+| A100 | `--gpu-memory 8000` | 48.6 (45.3 to 52.7) | 1,515 | 25 |
+| A100 | `--gpu-memory 4000` | 32.7 (27.8 to 33.9) | 1,527 | 72 |
+| A100 | `--gpu-memory 2000` | 19.4 (17.7 to 21.3) | 1,527 | 174 |
+| A100 | `--gpu-memory 4000 --memory 4000` | 19.4 (14.7 to 22.1) | 1,847 | 75 |
+| Xeon, 8 threads, no GPU | none | 14.5 (14.2 to 16.8) | 4,473 |  |
+
+A prompt of 1,024 tokens and the tokens after it (`zerodram bench`):
+
+|  | limit | prompt | tokens of the prompt per second | next token after 32 | after 1,024 |
+| --- | --- | --- | --- | --- | --- |
+| MacBook Air | 4 GB | 3.4 s | 298 | 41 ms | 39 ms |
+| MacBook Air | 8 GB | 3.3 s | 310 | 38 ms | 39 ms |
+| A100 | none | 0.43 s | 2,400 | 11 ms | 16 ms |
+| A100 | `--gpu-memory 4000` | 0.97 s | 1,060 | 14 ms | 18 ms |
+| Xeon, 8 threads | none | 17.9 s | 57 | 55 ms | 60 ms |
+
+A text of 2,707 tokens, to be summarised: the answer began after 11 s with a limit of 4 GB and after 11 s with 8 GB, and then came
+at 8.1 and 21.3 tokens per second.
+
+On each computer all rows except those with `--skip` wrote the same texts. To compare the computers, a fixed sequence of prompts,
+branches and steps runs on them, and the digest of all states and scores is the same on the M4, on the Xeon and on the A100, with
+and without limits.
+
 ## Linux
 
 The workflow `.github/workflows/weights.yml` makes the exact 135M files on new virtual machines of GitHub

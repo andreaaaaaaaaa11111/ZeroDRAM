@@ -6,38 +6,44 @@ on a GPU. The numbers are for Qwen3-30B-A3B-Instruct-2507, the measurements are 
 ## Why it fits
 
 **Few parameters work at a time.** 29 of the 30.5 billion parameters belong to 6,144 *experts*: small networks, 128 in each of the 48
-layers. For every token a layer asks 8 of them. So a token needs 384 experts, 1.8 billion parameters, and not 30. The rest can
-stay on the disk.
+layers. For every token a layer asks at most 8 of them. So a token needs fewer than 384 experts, 1.8 billion parameters, and not 30.
+The rest can stay on the disk.
 
 **Experts bear rough weights.** An expert sees only one token in sixteen, and its result is one of eight that are added. An error in it
-counts less than one in a weight that every token uses. So the experts get about one bit per weight, the attention three to four, the
-router eight. All of this comes from one rule: a weight gets a step in proportion to the harm that its error does to the answers.
+counts less than one in a weight that every token uses. So the experts get 2.7 bits per weight on average, the
+attention 5.1, the router 8.4. All of this comes from one rule: a weight gets a step in proportion to the
+harm that its error does to the answers.
 
 **Zeros and a trellis.** At such rates the usual ways of rounding waste a lot. Here a block of 4 inputs × 32 outputs can be left out as a
 whole, the values lie symmetrically around zero without zero itself, and the bits of 32 neighbours are chosen together
 ([format.md](format.md#large-models)).
 
+**Weak experts are not asked.** The eight results are added with shares that sum to one, and often the last ones count for little. An
+expert with a share below 0.07 is left out, which saves one read in ten. The original model with this rule answers as many
+exam questions correctly as without it. The rule is part of the file, and all weights are fitted to it. With `--skip` a user can
+raise the limit: at 0.10 a token needs 4.7 experts per layer instead of 7.2, for a model that is a little less exact.
+
 ## Experts on demand
 
-With a memory limit, what every token needs stays in memory first: attention, routers, the table for the output. What is left is a
-buffer for experts.
+With a memory limit, what every token needs stays in memory first: attention, routers, the table for the output, together 855 MB.
+What is left is a buffer for experts.
 
-* **Who stays?** Every use of an expert counts, and old uses count less: half after ten tokens. The expert with the smallest number
-  makes room. Real texts keep using the same experts: with room for a fifth of all experts, 295 of the 384 that a token needs are already
-  there, with room for half of them, 372. If a pass has many tokens, as for a prompt, old uses fade more slowly, because such a pass
-  uses most experts.
+* **Who stays?** Every use of an expert counts, and old uses count less. The expert with the smallest number makes room. Real texts keep
+  using the same experts: with room for a fifth of all experts, 260 of the 335 that a token needs are already there, with
+  room for half of them 325. If a pass has many tokens, as for a prompt, old uses fade more slowly, because such a pass uses most
+  experts.
 * **Reading ahead.** The router of a layer needs only the state before that layer, and this state changes slowly. So the routers of the
-  next three layers are asked early, with the state of now. Eight of the twelve best experts that they name are right in nine of ten
-  cases. These are read while the processor still works on the layers before. A wrong guess costs a read, never a wrong
-  result: the real router decides.
+  next three layers are asked early, with the state of now. For the next layer they name nine of ten experts correctly, three layers ahead
+  eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
+  count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models.
 * **Reads bypass the cache of the system.** What the program reports is what it takes. The memory of an expert that leaves goes to the next
-  one, nothing is copied or moved.
+  one, nothing is copied or moved. An expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
 * **Every expert is checked** with a CRC-32C when it comes from the disk.
 
-The answers do not depend on the limit. Every limit, any number of threads, and the GPU give the same bits.
+The answers do not depend on the limit. Every limit, any number of threads, every processor and the GPU give the same bits.
 
 Without `--memory`, a file that is larger than half of the memory of the computer gets a limit of that half. `--memory 0` maps the file
 and leaves everything to the system.
@@ -57,14 +63,31 @@ shortcuts for the rest. So a conversation can start on a GPU and go on with a CP
 [compression.md](compression.md) describes the method for small models. For large ones:
 
 1. **One layer at a time.** The states of all sample texts stay on the GPU. A layer is loaded, compressed and applied, then the next one
-   follows. So a GPU with 80 GB compresses a model of any depth.
+   follows. So a GPU with 80 GB compresses a model of any depth, this one in 30 minutes.
 2. **What is good for the answers.** One pass through the original, forward and backward, measures how strongly the answers react to
    every output of every matrix. 384 texts are enough for this.
 3. **Every expert is fitted to the tokens that it gets.** Experts that are rarely asked have few samples. What is missing comes from an
    average over the layer.
 4. **The student sees its own errors.** Each layer is fitted to the states that the compressed layers before it really give, and shares
    the correction of their errors.
-5. **Tuning.** At the end the whole numbers stay as they are, and about 60 million others (scales and biases of the columns, scales of
+5. **Tuning.** At the end the whole numbers stay as they are, and about 45 million others (scales and biases of the columns, scales of
    the inputs) are trained on new texts so that the answers get closer to those of the original.
 
-The programs for this need a large GPU and are in the branch `lab`.
+**The sample texts matter more than anything else.** An expert has 4.7 million weights and sees a few thousand tokens of the samples, so the
+fit suits these tokens much better than others. Three things helped, and at the same size:
+
+* *More kinds of text.* The first files were made with six kinds: encyclopedia, web pages, programs, mathematics, chats, and web
+  pages in other languages. They looked good on new texts of these kinds, but answered far fewer exam questions correctly. The
+  final samples have fifteen kinds, also questions from other exams, books, and conversations. The error on exam questions fell by a third.
+* *More text.* Four times as many tokens lowered it by another 15%, and that on other new texts by a quarter.
+* *Enough of every language.* The model has experts that work for one language only, and an expert that the samples hardly use gets few
+  bits. With 3% of Chinese among the samples, the answers in Chinese were eight times as far from the original as those in Russian or
+  English. Now a third of the samples is in other languages than English, from more than thirty of them, and a tenth in Chinese.
+
+So a compressed model should be judged with texts and tasks that are *not* among its samples. The questions of MMLU in
+[results.md](results.md#large-models) are such a task. Questions of other exams are among the samples.
+
+What did not help: leaving every text out of its own fit (the errors of the samples are then honest, but the model is not better),
+stronger ties to the original weights, other weights for rare tokens.
+
+The programs for this need a large GPU. They are in [large/](../large/README.md).

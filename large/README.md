@@ -1,11 +1,11 @@
 # The compressor for large models
 
 These programs make the weight file of a large model from the original weights: Qwen3-30B-A3B-Instruct-2507, 61 GB, becomes a file of
-{{gb}} GB. [docs/large.md](../docs/large.md) explains the method. They also take smaller models of the Qwen3 family, with experts or without.
+10.7 GB. [docs/large.md](../docs/large.md) explains the method. They also take smaller models of the Qwen3 family, with experts or without.
 
 **You need** an NVIDIA GPU with 80 GB of memory for the 30B model (about 20 GB for models without experts below 2 billion parameters),
 170 GB of memory, 250 GB of disk, `nvcc`, and Python with `torch`, `safetensors`, `transformers`, `pyarrow`, `huggingface_hub`
-and `gguf` (only to compare). An A100 with 80 GB needs about {{hours}} hours for everything.
+and `gguf` (only to compare). An A100 with 80 GB needs about 2.2 hours for everything.
 
 ```bash
 ../build.sh && export PYTHONPATH=../python
@@ -21,12 +21,12 @@ python check.py qwen3-30b.zdram last.pt model
 
 | step | time | GPU memory | what it does |
 | --- | --- | --- | --- |
-| `texts.py` | {{t_texts}} | 0 | samples and tests from public data sets |
+| `texts.py` | 8 min | 0 | samples and tests from public data sets |
 | `statistics` | 16 min | 17 GB | how strongly the answers react to every output of every matrix |
-| `run` | {{t_run}} | 59 GB | fits and rounds one layer after the other, and measures the result with the test texts |
-| `tune.py` | {{t_tune}} | {{m_tune}} | trains scales and biases, the whole numbers stay |
-| `join` | {{t_join}} | 0 | writes the file |
-| `check.py` | {{t_check}} | 2 GB | the engine has to give what the GPU has computed |
+| `run` | 30 min | 59 GB | fits and rounds one layer after the other, and measures the result with the test texts |
+| `tune.py` | 68 min | 56 GB | trains scales and biases, the whole numbers stay |
+| `join` | 74 s | 0 | writes the file |
+| `check.py` | 136 s | 2 GB | the engine has to give what the GPU has computed |
 
 `run` prints for every sixth layer the bits per weight so far (t, h: token tables, a: queries, keys and values, o: output of the
 attention, r: router, m: first matrices of the experts, d: second ones; with * weighted by how often an expert is used), the squared

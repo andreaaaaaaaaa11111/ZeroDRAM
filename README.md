@@ -1,11 +1,54 @@
 # ZeroDRAM
 
-Small language models on a Mac or another arm64 computer, in very little memory. *([Italiano](README.it.md))*
+Language models on computers with little memory. *([Italiano](README.it.md))*
 
-ZeroDRAM runs SmolLM2-135M, a chat model with 135 million parameters, with a peak of **6.6 MB of memory for the whole
-process** in a short chat: weights, conversation, tokenizer and program. With a prompt of 1,024 tokens it is 9 MB. It then
-writes about 54 tokens per second. Without a limit, and with the larger `-fast` form of the file, it writes about 770.
-The answers are the same in both cases, bit for bit.
+ZeroDRAM runs **Qwen3-30B-A3B, a chat model with 30 billion parameters, in 4 GB of memory, or in 2, or in 1**. So a computer with
+8 GB has room left for everything else. On a MacBook Air it writes 15.3 tokens per second with a limit of 4 GB for the whole
+program, 6.9 with 2 GB and 2.8 with 1 GB. The limit changes the speed and never the answer, not by one bit. It does the same for
+small models: SmolLM2-135M chats with a peak of **6.6 MB**.
+
+It is a program of 1 MB without dependencies, in C++, for Apple chips, other arm64 processors, x86-64 processors with AVX2, and
+NVIDIA GPUs.
+
+## 30 billion parameters
+
+| limit | peak memory | tokens per second | first token after | read from the SSD per token |
+| --- | --- | --- | --- | --- |
+| 8 GB | 7.8 GB | 15.8 | 1.8 s | 50 MB |
+| 4 GB | 3.8 GB | 15.3 | 1.7 s | 124 MB |
+| 2 GB | 1.8 GB | 6.9 | 1.7 s | 338 MB |
+| 1 GB | 812 MB | 2.8 | 1.7 s | 776 MB |
+| 400 MB | 285 MB | 1.5 | 2.0 s | 1,369 MB |
+| 200 MB | 142 MB | 1.3 | 2.1 s | 1,535 MB |
+
+MacBook Air with an M4 and 16 GB. Whole answers to eight questions, a new process for each. The peak is the largest memory of the
+process with everything: weights, conversation, tokenizer, program. The program bypasses the cache of the system for the weights, so
+nothing is hidden there.
+
+The file takes 10.7 GB instead of 61. How close is it to the original? Compared with the common files for llama.cpp, on the same
+texts, which neither of them was made with:
+
+| file | size | divergence | exam |
+| --- | --- | --- | --- |
+| original | 61.1 GB | 0 | 78.8% |
+| Q4_K_M | 18.6 GB | 0.014 | 78.5% |
+| UD-Q3_K_XL | 13.8 GB | 0.035 | 78.5% |
+| **ZeroDRAM** | **10.7 GB** | **0.055** | **77.5%** |
+| UD-IQ2_M | 10.8 GB | 0.072 | 76.3% |
+| UD-Q2_K_XL | 11.8 GB | 0.073 | 76.7% |
+
+*Divergence* says how far the predicted probabilities are from those of the original, on six kinds of text (0: equal). *Exam* is the
+share of right answers to 979 questions of MMLU. The files for llama.cpp have to fit into memory as a whole to run at a normal
+speed.
+
+[docs/large.md](docs/large.md) explains how this works, [docs/results.md](docs/results.md#large-models) has all numbers, also those of GPUs
+and of x86-64 processors.
+
+## Small models
+
+SmolLM2-135M, a chat model with 135 million parameters, runs with a peak of 6.6 MB for the whole process in a short chat. With a
+prompt of 1,024 tokens it is 9 MB. It then writes about 54 tokens per second. Without a limit, and with the larger `-fast` form of the
+file, it writes about 770.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/memory-dark.svg">
@@ -25,44 +68,58 @@ The same prompt and the tokens after it, on the same MacBook Air M4:
 | llama.cpp, Q4_0 | none | 231 MB | 871 ms | 1.8 ms |
 | llama.cpp, Q8_0, on the GPU | none | 135 MB | 151 ms | 4.9 ms |
 
-Peak is the largest memory of the process. Weights that are only mapped from their file are not in it, for both programs: without
-a limit they also occupy the cache of the system, which other programs can take back. With a limit nothing stays there, and the
-disk decides the speed. The rows of llama.cpp show the better of four and eight threads and come from the build in Ollama 0.32.14;
-one that uses Apple's Accelerate library read the prompt in 469 ms. llama.cpp runs far more models on far more computers, this is
-only about small models in little memory. All numbers, the settings and how to repeat them: [docs/results.md](docs/results.md).
+Weights that are only mapped from their file are not in these numbers, for both programs: without a limit they also occupy the cache of
+the system, which other programs can take back. With a limit nothing stays there, and the disk decides the speed. The rows of llama.cpp
+show the better of four and eight threads and come from the build in Ollama 0.32.14; one that uses Apple's Accelerate library read the
+prompt in 469 ms. All numbers, the settings and how to repeat them: [docs/results.md](docs/results.md).
 
 ## Why it needs so little
 
 * **Packed weights are multiplied as they are.** A block of weights is decoded into registers and used at once. There is never an
   unpacked copy, not even of one layer.
-* **Weights may stay on the disk.** With `--memory` the program reads what does not fit again in every pass, in large pieces and
-  ahead of the computation, without filling the cache of the system.
-* **Conversations leave memory too**, into an unnamed temporary file, encrypted with a key that exists only in memory.
-* **One pass, several tokens.** Reading the weights once for one token would be a waste. So the program guesses the next tokens, from the
-  text itself, from a table in the weight file or with a smaller model, and checks all of them in one pass, also alternatives for
-  the same place. A wrong guess costs a little time and never changes an answer.
-* **Compact files.** A compressor made for this engine stores the 135M model in 67 MB. In our measurements it is closer to the
-  original than the usual INT8 export of 135 MB: on books, on other languages and on chats. It is about as close as Q4_K_M of
-  llama.cpp, which takes 105 MB for this model.
+* **Weights may stay on the disk.** A large model asks a few of its many experts for every token. These are read when they are needed, the
+  next ones are foreseen, and the memory goes to those that are used most. Of a small model the program reads in every pass what
+  does not fit, in large pieces and ahead of the computation.
+* **Weights that take one to four bits**, chosen block by block by what an error there does to the answers, by a compressor that was made
+  for this engine.
+* **Conversations are small and can leave memory too**: with 2 to 8 bits per number, or without any loss. What has no room in the limit
+  goes into an unnamed temporary file, encrypted with a key that exists only in memory.
+* **One pass, several tokens.** The program guesses the next tokens, from the text itself, from a table in the weight file or with a
+  smaller model, and checks all of them in one pass. A wrong guess costs a little time and never changes an answer.
 
-[docs/architecture.md](docs/architecture.md) explains the engine and [docs/compression.md](docs/compression.md) the compressor.
+[docs/architecture.md](docs/architecture.md) explains the engine, [docs/large.md](docs/large.md) what is different for large models, and
+[docs/compression.md](docs/compression.md) the compressor.
 
 ## Try it
 
-You need an arm64 computer, a C++20 compiler (on a Mac: `xcode-select --install`) and Python 3.10 or newer with the packages
-`numpy` and `onnx` to make the weight file. The program itself needs neither Python nor any library.
+You need a C++20 compiler (on a Mac: `xcode-select --install`) and a processor with the dot product instructions of arm64, as all Apple
+chips have, or with AVX2. The program itself needs neither Python nor any library.
 
 ```bash
 ./build.sh
+```
+
+**A small model.** Python 3.10 or newer with the packages `numpy` and `onnx` makes the weight file:
+
+```bash
 EXACT=1 tools/make.sh 135m
 python/zerodram/zerodram chat models/exact-135m.zdram --memory 20
 ```
 
-The second line downloads the INT8 export of SmolLM2-135M from Hugging Face (136 MB), checks it and converts it. This takes seconds
-after the download. Without `EXACT=1` the script also makes the compact file, in about half an hour. This repository contains no
-weights.
+The first line downloads the INT8 export of SmolLM2-135M from Hugging Face (136 MB), checks it and converts it. This takes seconds
+after the download. Without `EXACT=1` the script also makes the compact file, in about half an hour.
 
-## Which file
+**The 30B model.** Its weight file is made once, on a computer with a large GPU (80 GB of memory, about 2.2 hours, see
+[large/](large/README.md)). Then any computer with 10.7 GB of free disk space runs it:
+
+```bash
+python/zerodram/zerodram chat models/qwen3-30b.zdram --memory 4000
+```
+
+`--memory` is the limit for the whole program in MB. Leave out a few more experts with `--skip 0.1`, and it is about 40% faster
+with a small limit and a little less exact.
+
+## Which file for the small models
 
 | | exact | compact |
 |---|---|---|
@@ -88,6 +145,9 @@ a limit, and the other one if you do, because then the disk decides. With whole 
 | `exact-360m` | smallest | 10.8 MB | 0 | 14 |
 | `exact-360m-fast` | none | 14.4 MB | up to 275 MB | 338 |
 
+The compact 135M file is closer to the original than the INT8 export of 135 MB: on books, on other languages and on chats. It is about as
+close as Q4_K_M of llama.cpp, which takes 105 MB for this model.
+
 ## The program
 
 ```
@@ -100,8 +160,15 @@ zerodram version
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
-                  that exists only in memory. Without it the system keeps the weight file in its cache
+                  that exists only in memory. Models with experts use it only when the limit has no more room.
+                  Without a limit the system keeps the weight file in its cache, or half of the memory of the
+                  computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
+--gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
+                  option that changes them. The file names a share as well, and the larger one counts
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
@@ -149,17 +216,17 @@ puts tokens of several sessions into one pass. The C interface is [include/zerod
 
 ## Limits
 
-* Only Llama-type models with a head dimension of 64, tied embeddings and the tokenizer of SmolLM2 were tried: the 135M and 360M versions.
-  The 1.7B version has the right form, but we only measured a file of its shape with meaningless weights.
-* The compact files are not the original model. For 82% to 90% of the positions the 135M file prefers the same token as the
-  original (INT8 export: 80% to 89%). They were made and measured with one model family. The compact 360M file starts from the
-  INT8 export, so it can only be as good as that.
-* These are small models. They are quick and often wrong.
-* All measurements come from one computer without a fan. Speed with a limit is the speed of its SSD, and reading weights again and
-  again keeps the SSD busy. It only reads: the conversations are the only thing that is written.
-* The matrix unit (SME2) is used on Apple M4 and later. Other arm64 processors need the dot product instructions, which all
-  Apple chips and most server chips have. On Linux the tests pass with GCC and Clang, and the results are those of the Mac, bit for
-  bit. The speed there was only measured on a virtual machine ([docs/results.md](docs/results.md)).
+* **Models.** Tried with weights that mean something: SmolLM2 with 135M and 360M parameters, Qwen3-30B-A3B-Instruct-2507 and Qwen3-0.6B.
+  Other models need work.
+* **A compressed model is not the original.** The tables above and in [docs/results.md](docs/results.md) say how far away it is. Small
+  models are quick and often wrong, large ones less often.
+* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 776 MB per
+  token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
+* **Long prompts take time.** The 30B model reads 298 tokens of a prompt per second on the MacBook Air with a limit of 4 GB.
+* **Measured** on one MacBook Air without a fan and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program
+  within 4 GB or less there, but a computer that has only 8 GB was not at hand. The GPU part runs on NVIDIA GPUs only, not on that
+  of a Mac.
+* The matrix unit (SME2) is used on Apple M4 and later.
 
 ## Tests
 
@@ -169,8 +236,9 @@ puts tokens of several sessions into one pass. The C interface is [include/zerod
 
 They need no model: they make small random ones, compare all kernels, thread counts, limits and storages bit for bit, compare the
 results with a NumPy version of the same arithmetic, damage files, interrupt calls, fill the disk, and use the program and the server like
-a client. [docs/results.md](docs/results.md) lists the further checks with the real models.
+a client. The part for GPUs is also tested without one, with an emulation of what it uses. The public tests run on macOS and on Linux, on
+arm64 and x86-64. [docs/results.md](docs/results.md) lists the further checks with the real models.
 
 ## Licence
 
-Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The models keep their own licence; SmolLM2 has the same one.
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The models keep their own licence; SmolLM2 and Qwen3 have the same one.

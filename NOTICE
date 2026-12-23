@@ -4,7 +4,8 @@ Copyright 2026 the ZeroDRAM authors
 This repository contains no model weights and no source code of other projects.
 
 - Weight files made with these tools keep the licence of their model. SmolLM2-135M-Instruct and SmolLM2-360M-Instruct by
-  Hugging Face, used for all measurements, are licensed under Apache-2.0.
+  Hugging Face and Qwen3-30B-A3B-Instruct-2507 by the Qwen team of Alibaba Cloud, used for the measurements, are licensed under
+  Apache-2.0.
 - Exact files with domain="prompt" reproduce the arithmetic of ONNX Runtime (MIT licence, Copyright Microsoft Corporation) for
   INT8 models: order of operations and rounding were reimplemented, not copied.
 - src/unicode.inc was generated from the Unicode Character Database (Unicode License v3), see tools/unicode.py.

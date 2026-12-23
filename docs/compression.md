@@ -3,7 +3,8 @@
 The exact files are 18% (plain) and 30% (coded) smaller than INT8. Little more is possible without changing a weight: the integers of
 the layers have an entropy of 5.4 bits, and repeated groups practically do not occur. The compact files change the integers. The aim is
 to be as close to the original floating point model as the usual INT8 export is, in much less space, and to measure this instead of
-promising it.
+promising it. This page is about the small models. What is different for models with billions of parameters is in
+[large.md](large.md#how-the-file-is-made).
 
 One idea is used everywhere: **a number gets a step in proportion to the harm that its error does to the output of the network.** The
 harm is measured, not guessed. One forward and backward pass over sample texts gives, for every input and every output of every

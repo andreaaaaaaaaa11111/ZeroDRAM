@@ -1,11 +1,54 @@
 # ZeroDRAM
 
-Piccoli modelli linguistici su un Mac, o su un altro computer arm64, con pochissima memoria. *([English](README.md))*
+Modelli linguistici su computer con poca memoria. *([English](README.md))*
 
-ZeroDRAM esegue SmolLM2-135M, un modello di chat con 135 milioni di parametri, con un picco di **6,6 MB di memoria per l'intero
-processo** in una chat breve: pesi, conversazione, tokenizer e programma. Con un testo di partenza di 1.024 token sono 9 MB. In
-questo modo scrive circa 54 token al secondo. Senza limite, e con la forma `-fast` del file, più grande, arriva a circa
-770. Le risposte sono le stesse nei due casi, bit per bit.
+ZeroDRAM esegue **Qwen3-30B-A3B, un modello di chat con 30 miliardi di parametri, in 4 GB di memoria, oppure in 2, o in 1**. Su un
+computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 15,3 token al secondo con un limite di 4 GB per
+l'intero programma, 6,9 con 2 GB e 2,8 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
+per i modelli piccoli: SmolLM2-135M chatta con un picco di **6,6 MB**.
+
+È un programma di 1 MB senza dipendenze, in C++, per i chip Apple, altri processori arm64, i processori x86-64 con AVX2 e le
+GPU NVIDIA.
+
+## 30 miliardi di parametri
+
+| limite | picco di memoria | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| --- | --- | --- | --- | --- |
+| 8 GB | 7,8 GB | 15,8 | 1,8 s | 50 MB |
+| 4 GB | 3,8 GB | 15,3 | 1,7 s | 124 MB |
+| 2 GB | 1,8 GB | 6,9 | 1,7 s | 338 MB |
+| 1 GB | 812 MB | 2,8 | 1,7 s | 776 MB |
+| 400 MB | 285 MB | 1,5 | 2,0 s | 1,369 MB |
+| 200 MB | 142 MB | 1,3 | 2,1 s | 1,535 MB |
+
+MacBook Air con M4 e 16 GB. Risposte intere a otto domande, ognuna in un processo nuovo. Il picco è la memoria massima del
+processo con tutto dentro: pesi, conversazione, tokenizer, programma. Per i pesi il programma non passa dalla cache del
+sistema, quindi lì non c'è niente di nascosto.
+
+Il file occupa 10,7 GB invece di 61. Quanto è vicino all'originale? Ecco il confronto con i file più usati per llama.cpp, sugli
+stessi testi, che non sono serviti a creare nessuno di loro:
+
+| file | dimensione | divergenza | esame |
+| --- | --- | --- | --- |
+| originale | 61,1 GB | 0 | 78,8% |
+| Q4_K_M | 18,6 GB | 0,014 | 78,5% |
+| UD-Q3_K_XL | 13,8 GB | 0,035 | 78,5% |
+| **ZeroDRAM** | **10,7 GB** | **0,055** | **77,5%** |
+| UD-IQ2_M | 10,8 GB | 0,072 | 76,3% |
+| UD-Q2_K_XL | 11,8 GB | 0,073 | 76,7% |
+
+La *divergenza* dice quanto le probabilità previste sono lontane da quelle dell'originale, su sei tipi di testo (0: uguali).
+*Esame* è la quota di risposte giuste a 979 domande di MMLU. I file per llama.cpp devono entrare tutti in memoria per
+girare a velocità normale.
+
+[docs/large.md](docs/large.md) spiega come funziona, [docs/results.md](docs/results.md#large-models) contiene tutti i numeri, anche quelli
+delle GPU e dei processori x86-64 (in inglese).
+
+## Modelli piccoli
+
+SmolLM2-135M, un modello di chat con 135 milioni di parametri, gira con un picco di 6,6 MB per l'intero processo in una chat
+breve. Con un testo di partenza di 1.024 token sono 9 MB. In questo modo scrive circa 54 token al secondo. Senza limite, e con
+la forma `-fast` del file, più grande, arriva a circa 770.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/memory-dark.svg">
@@ -25,45 +68,60 @@ Lo stesso testo di partenza e i token che lo seguono, sullo stesso MacBook Air M
 | llama.cpp, Q4_0 | nessuno | 231 MB | 871 ms | 1,8 ms |
 | llama.cpp, Q8_0, sulla GPU | nessuno | 135 MB | 151 ms | 4,9 ms |
 
-Il picco è la memoria massima del processo. I pesi soltanto mappati dal loro file non sono compresi, per tutti e due i programmi:
-senza limite occupano anche la cache del sistema, che gli altri programmi possono riprendersi. Con un limite lì non resta niente,
-e la velocità la decide il disco. Per llama.cpp vale il migliore fra quattro e otto thread, con la versione compresa in Ollama
-0.32.14; una che usa la libreria Accelerate di Apple ha letto il testo in 469 ms. llama.cpp esegue molti più modelli su molti più
-computer: qui si parla solo di modelli piccoli in poca memoria. Tutti i numeri, le impostazioni e come ripeterli:
-[docs/results.md](docs/results.md) (in inglese).
+I pesi soltanto mappati dal loro file non sono compresi in questi numeri, per tutti e due i programmi: senza limite occupano anche la
+cache del sistema, che gli altri programmi possono riprendersi. Con un limite lì non resta niente, e la velocità la decide il
+disco. Per llama.cpp vale il migliore fra quattro e otto thread, con la versione compresa in Ollama 0.32.14; una che usa la
+libreria Accelerate di Apple ha letto il testo in 469 ms. Tutti i numeri, le impostazioni e come ripeterli:
+[docs/results.md](docs/results.md).
 
 ## Perché basta così poco
 
 * **I pesi compressi si moltiplicano così come sono.** Un blocco di pesi viene decodificato nei registri e usato subito. Non esiste mai una
   copia decompressa, nemmeno di un solo strato.
-* **I pesi possono restare sul disco.** Con `--memory` il programma rilegge a ogni passaggio quello che non entra, a blocchi
-  grandi e in anticipo sui calcoli, senza riempire la cache del sistema.
-* **Anche le conversazioni escono dalla memoria**, in un file temporaneo senza nome, cifrato con una chiave che esiste solo in memoria.
-* **Un passaggio, più token.** Rileggere i pesi per un solo token sarebbe uno spreco. Il programma quindi prova a indovinare i
-  token successivi, dal testo stesso, da una tabella nel file dei pesi o con un modello più piccolo, e li verifica tutti in un
-  passaggio, anche alternative per lo stesso punto. Un'ipotesi sbagliata costa un po' di tempo e non cambia mai la risposta.
-* **File compatti.** Un compressore scritto per questo motore salva il modello da 135M in 67 MB. Nelle nostre misure è più vicino
-  all'originale della solita versione INT8 da 135 MB: nei libri, nelle altre lingue e nelle chat. È vicino all'originale più o
-  meno quanto il Q4_K_M di llama.cpp, che per questo modello occupa 105 MB.
+* **I pesi possono restare sul disco.** Un modello grande interroga per ogni token pochi dei suoi molti esperti. Si leggono quando
+  servono, i prossimi si prevedono, e la memoria va a quelli usati di più. Di un modello piccolo il programma rilegge a ogni
+  passaggio quello che non entra, a blocchi grandi e in anticipo sui calcoli.
+* **Pesi da uno a quattro bit**, scelti blocco per blocco secondo quanto un errore in quel punto cambia le risposte, da un
+  compressore scritto per questo motore.
+* **Le conversazioni sono piccole e possono uscire dalla memoria**: da 2 a 8 bit per numero, oppure senza nessuna perdita. Quello che
+  non trova posto nel limite va in un file temporaneo senza nome, cifrato con una chiave che esiste solo in memoria.
+* **Un passaggio, più token.** Il programma prova a indovinare i token successivi, dal testo stesso, da una tabella nel file dei
+  pesi o con un modello più piccolo, e li verifica tutti in un passaggio. Un'ipotesi sbagliata costa un po' di tempo e non cambia
+  mai la risposta.
 
-[docs/architecture.md](docs/architecture.md) spiega il motore e [docs/compression.md](docs/compression.md) il compressore (in inglese).
+[docs/architecture.md](docs/architecture.md) spiega il motore, [docs/large.md](docs/large.md) che cosa cambia per i modelli grandi e
+[docs/compression.md](docs/compression.md) il compressore.
 
 ## Provalo
 
-Servono un computer arm64, un compilatore C++20 (su Mac: `xcode-select --install`) e, per creare il file dei pesi, Python 3.10 o più
-recente con i pacchetti `numpy` e `onnx`. Il programma da solo non ha bisogno né di Python né di altre librerie.
+Servono macOS o Linux, un compilatore C++20 (su Mac: `xcode-select --install`) e un processore arm64 con le istruzioni per il prodotto
+scalare, come tutti i chip Apple, oppure x86-64 con AVX2. Il programma da solo non ha bisogno né di Python né di altre librerie.
 
 ```bash
 ./build.sh
+```
+
+**Un modello piccolo.** Il file dei pesi si crea con Python 3.10 o più recente e i pacchetti `numpy` e `onnx`:
+
+```bash
 EXACT=1 tools/make.sh 135m
 python/zerodram/zerodram chat models/exact-135m.zdram --memory 20
 ```
 
-La seconda riga scarica da Hugging Face la versione INT8 di SmolLM2-135M (136 MB), la controlla e la converte: finito il download
-bastano pochi secondi. Senza `EXACT=1` lo script crea anche il file compatto, in circa mezz'ora. Questo repository non contiene
-pesi.
+La prima riga scarica da Hugging Face la versione INT8 di SmolLM2-135M (136 MB), la controlla e la converte: finito il download
+bastano pochi secondi. Senza `EXACT=1` lo script crea anche il file compatto, in circa mezz'ora.
 
-## Quale file
+**Il modello da 30 miliardi.** Il suo file dei pesi si fa una volta sola, su un computer con una GPU grande (80 GB di memoria, circa 2,2
+ore, vedi [large/](large/README.md)). Poi lo fa girare qualunque computer con 10,7 GB liberi sul disco:
+
+```bash
+python/zerodram/zerodram chat models/qwen3-30b.zdram --memory 4000
+```
+
+`--memory` è il limite per tutto il programma in MB. Con `--skip 0.1` si lascia fuori qualche esperto in più: con poca memoria è
+circa il 40% più veloce, e un po' meno preciso.
+
+## Quale file per i modelli piccoli
 
 | | esatto | compatto |
 |---|---|---|
@@ -89,6 +147,9 @@ limite, e l'altra se lo metti, perché allora decide il disco. Con risposte inte
 | `exact-360m` | il minimo | 10,8 MB | 0 | 14 |
 | `exact-360m-fast` | nessuno | 14,4 MB | fino a 275 MB | 338 |
 
+Il file compatto da 135M è più vicino all'originale della versione INT8 da 135 MB: nei libri, nelle altre lingue e nelle chat. È vicino
+all'originale più o meno quanto il Q4_K_M di llama.cpp, che per questo modello occupa 105 MB.
+
 ## Il programma
 
 ```
@@ -101,8 +162,15 @@ zerodram version
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
-                  that exists only in memory. Without it the system keeps the weight file in its cache
+                  that exists only in memory. Models with experts use it only when the limit has no more room.
+                  Without a limit the system keeps the weight file in its cache, or half of the memory of the
+                  computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
+--gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
+                  option that changes them. The file names a share as well, and the larger one counts
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
@@ -151,19 +219,18 @@ Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni 
 
 ## Limiti
 
-* Sono stati provati solo modelli di tipo Llama con teste da 64 dimensioni, la stessa tabella di token in ingresso e in uscita e
-  il tokenizer di SmolLM2: le versioni da 135M e 360M. Quella da 1.7B ha la forma giusta, ma abbiamo misurato solo un file con la
-  sua forma e pesi senza significato.
-* I file compatti non sono il modello originale. Nell'82-90% delle posizioni il file da 135M preferisce lo stesso token
-  dell'originale (versione INT8: 80-89%). Sono stati creati e misurati con una sola famiglia di modelli. Il file compatto da 360M
-  parte dalla versione INT8, quindi non può essere migliore di quella.
-* Sono modelli piccoli: veloci, e spesso si sbagliano.
-* Tutte le misure vengono da un solo computer senza ventola. Con un limite la velocità è quella del suo SSD, e rileggere i pesi di
-  continuo tiene l'SSD occupato. Sono solo letture: si scrivono soltanto le conversazioni.
-* L'unità per le matrici (SME2) si usa da Apple M4 in poi. Gli altri processori arm64 devono avere le istruzioni per il prodotto
-  scalare, come tutti i chip Apple e la maggior parte di quelli per server. Su Linux le prove passano con GCC e con Clang e i
-  risultati sono quelli del Mac, bit per bit. La velocità lì è misurata solo su una macchina virtuale
-  ([docs/results.md](docs/results.md)).
+* **Modelli.** Provati con pesi veri: SmolLM2 da 135M e 360M parametri, Qwen3-30B-A3B-Instruct-2507 e Qwen3-0.6B. Per altri modelli serve
+  altro lavoro.
+* **Un modello compresso non è l'originale.** Le tabelle qui sopra e in [docs/results.md](docs/results.md) dicono quanto è lontano. I
+  modelli piccoli sono veloci e si sbagliano spesso, quelli grandi meno.
+* **Con poca memoria la velocità la decide l'SSD**, che resta occupato: con un limite di 1 GB il modello da 30 miliardi legge circa
+  776 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
+* **I testi lunghi richiedono tempo.** Sul MacBook Air, con un limite di 4 GB, il modello da 30 miliardi legge 298 token
+  al secondo di un testo di partenza.
+* **Misurato** su un MacBook Air senza ventola e su macchine virtuali con Linux. Il Mac ha 16 GB. Il limite tiene il programma entro 4 GB o
+  meno anche lì, ma un computer che ne ha solo 8 non era a disposizione. La parte per GPU funziona solo su quelle NVIDIA, non su quella
+  dei Mac.
+* L'unità per le matrici (SME2) si usa da Apple M4 in poi.
 
 ## Prove
 
@@ -173,9 +240,10 @@ Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni 
 
 Non serve nessun modello: ne creano di piccoli a caso, confrontano bit per bit tutti i kernel, i numeri di thread, i limiti e le
 forme dei file, confrontano i risultati con una versione in NumPy della stessa aritmetica, rovinano file, interrompono chiamate,
-riempiono il disco e usano programma e server come farebbe un cliente. [docs/results.md](docs/results.md) elenca le altre
-verifiche con i modelli veri.
+riempiono il disco e usano programma e server come farebbe un cliente. La parte per GPU si prova anche senza GPU, con
+un'emulazione di quello che usa. Le prove pubbliche girano su macOS e su Linux, su arm64 e x86-64.
+[docs/results.md](docs/results.md) elenca le altre verifiche con i modelli veri.
 
 ## Licenza
 
-Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza; SmolLM2 ha la stessa.
+Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza; SmolLM2 e Qwen3 hanno la stessa.

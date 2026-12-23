@@ -1,7 +1,7 @@
 # How it works
 
-The program runs a Llama-type model on the CPU. Three things take memory: the weights, the conversations and the working space.
-Each has its own answer here.
+The program runs language models of the Llama and Qwen type. Three things take memory: the weights, the conversations and the working
+space. Each has its own answer here. Models with experts, and GPUs, have a page of their own: [large.md](large.md).
 
 ## 1. Weights: multiplied while they are packed
 
@@ -11,9 +11,11 @@ prompts and for many conversations at once a pass has more rows. Then every thre
 135M), multiplies it with all rows and forgets it. The working space therefore depends on the number of rows, not on the size of a
 layer: a layer of a model with 1.7 billion parameters would need 58 MB in unpacked form, one panel of it 262 KB.
 
-There are three sets of kernels: scalar, NEON with dot products, and SME2 for the matrix unit of newer Apple chips. All arithmetic
-on activations is integer until a fixed FP32 step at the end of each product, so all three, any number of threads, any split of a
-prompt, and any company in a batch give the same bits.
+There are kernels for several kinds of processors: portable ones, NEON with dot products, SME2 for the matrix unit of newer Apple
+chips, and for x86-64 AVX2, AVX-VNNI and AVX-512. The program takes the best ones that the processor has. All arithmetic on
+activations is integer until a fixed FP32 step at the end of each product, so all of them, any number of threads, any split of a
+prompt, and any company in a batch give the same bits. Everything else is written once, with the vector instructions of 64-bit ARM;
+for x86-64 the header `x86.hpp` makes these from its own.
 
 Without a limit the file is mapped. The system then owns those pages: it shares them between processes and drops them when memory
 is short, because they can be read again from the file.
@@ -133,11 +135,15 @@ the disk decides, and every thread needs its own workspace.
 | `include/zerodram.h` | the C interface |
 | `src/engine.cpp`, `model.hpp`, `session.hpp` | opening and checking files, the pass over the layers, sessions |
 | `src/feed.hpp` | reading pieces of the file ahead |
-| `src/kernels.hpp`, `neon.cpp`, `sme.cpp`, `math.hpp`, `lanes.hpp` | decoding and products, attention, softmax, sigmoid |
+| `src/kernels.hpp`, `neon.cpp`, `sme.cpp`, `avx.cpp`, `math.hpp`, `lanes.hpp` | decoding and products, attention, softmax, sigmoid |
+| `src/port.hpp`, `x86.hpp` | what depends on the processor |
+| `src/grid.cpp`, `experts.cpp`, `uses.hpp` | weight blocks of large models, experts: reading, foreseeing, making room |
+| `src/cuda.cu`, `gpu.hpp`, `card.cpp` | the engine for NVIDIA GPUs, a library that is loaded only when it is needed |
 | `src/exact.cpp` | the cache of exact files |
 | `src/head.cpp` | token selection |
 | `src/cipher.cpp`, `sha.hpp`, `map.hpp`, `pool.hpp` | encryption, checksum, pages, threads |
 | `src/text.cpp`, `unicode.inc` | tokenizer |
 | `src/scheduler.cpp`, `server.cpp`, `json.hpp`, `main.cpp` | shared passes and guesses, HTTP, the program |
 | `src/round.cpp`, `pack.cpp` | used by the converter and the compressor only |
-| `python/zerodram/` | bindings, converter, compressor, table of likely tokens |
+| `python/zerodram/` | bindings, converter, compressor, table of likely tokens, writer of large files |
+| `large/` | the compressor for large models, for a GPU |
