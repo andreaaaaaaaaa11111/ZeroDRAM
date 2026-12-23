@@ -974,7 +974,8 @@ def compress(files, S, train, test, names, o):
                 for t in chunks(len(row), PART):
                     want.index_add_(0, row[t], (gated(zx(row[t]) @ M) @ D * sx[row[t], slot[t], None]).to(small))
                 a, b, mu, my = m.moments()
-                ne, n0 = m.w**2 / max(m.w2, 1e-30), o.prior  # as if n0 more usual tokens agreed with the teacher
+                ne = m.w**2 / max(m.w2, 1e-30)
+                n0 = o.prior + o.broad * ne  # as if n0 more usual tokens agreed with the teacher
                 if L.R is None:
                     n0 = 0
                 a, b = (ne * a + n0 * base) / (ne + n0), (ne * b + n0 * base @ M) / (ne + n0)
@@ -985,7 +986,7 @@ def compress(files, S, train, test, names, o):
 
         for part in parts:
             xx, xy, mx, my = experts_in(part)
-            W, U = fit(xx, xy, L.M[part].float(), o.damp, o.damp)
+            W, U = fit(xx, xy, L.M[part].float(), o.damp, max(o.damp, o.hold))
             ms.append(Matrix(W, U, common, cm[part], o.lam, True).center(mx, my, mean[None]))
             del W, U, xx, xy
         x = torch.cat([m.bits for m in ms])
@@ -1016,7 +1017,8 @@ def compress(files, S, train, test, names, o):
                     m.add(v, torch.cat([gated(zx(r) @ M), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
                 a, b, mu, my = m.moments()
                 b, my = b[:, :h] @ D + b[:, h:], my[:h] @ D + my[h:]
-                ne, n0 = m.w**2 / max(m.w2, 1e-30), o.prior / 4 if L.R is not None else 0
+                ne = m.w**2 / max(m.w2, 1e-30)
+                n0 = (o.prior + o.broad * ne) / 4 if L.R is not None else 0
                 dia = torch.diag(s['hid'][e] + 1e-12)
                 got.append(((ne * a + n0 * dia) / (ne + n0), (ne * b + n0 * dia @ D) / (ne + n0), mu, my))
             xx, xy, mx, my = [torch.stack(v) for v in zip(*got)]
@@ -1057,10 +1059,13 @@ def compress(files, S, train, test, names, o):
             saving = saver.submit(torch.save, kept, f'{o.tune}/{i}.pt')
             kept = None
         del want, got_, left, ms, rows, trows, base, blobs
-        d = [torch.cat([(Y[t].float() - X[t].float()).square().sum(1) / X[t].float().square().sum(1)
-                        for t in CH if (t.start < Nt) == first]).mean().item() for first in (True, False)]
         if i % o.every == 0 or i + 1 == count:
-            log(f'layer {i}: {rate} | error {d[0]:.4f} new text {d[1]:.4f} same experts {agree:.3f} | '
+            d = torch.cat([(Y[t].float() - X[t].float()).square().sum(1) / X[t].float().square().sum(1) for t in CH])
+            d = d.view(-1, T).mean(1)
+            d, new = d[:len(train)], d[len(train):]
+            asks = torch.tensor([x == 'mmlu' for x in names], device=dev)
+            log(f'layer {i}: {rate} | error {d.mean():.4f} new text {new[~asks].mean():.4f} exam '
+                f'{new[asks].mean():.4f} same experts {agree:.3f} | '
                 f'{asked:.2f} per token | {time.time() - tick:.1f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
     bits, weights = rate.total()
     log(f'{bits / 8e9:.3f} GB for {weights / 1e9:.2f} G weights: {bits / weights:.3f} bits, {time.time() - start:.0f} s')
@@ -1160,6 +1165,8 @@ def main():
     p.add_argument('--tests', type=int, default=8)
     p.add_argument('--exam', type=int, default=96, help='rows of questions with four answers, if the data has them')
     p.add_argument('--prior', type=float, default=1024)
+    p.add_argument('--broad', type=float, default=0, help='the prior is at least this share of the tokens of an expert')
+    p.add_argument('--hold', type=float, default=0, help='pull of the gates of the experts to those of the original')
     p.add_argument('--usage', type=float, default=1)
     p.add_argument('--router', type=float, default=.125)
     p.add_argument('--correct', type=float, default=1)
