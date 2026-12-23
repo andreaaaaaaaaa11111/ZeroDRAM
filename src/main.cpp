@@ -406,22 +406,26 @@ int bench(zd_model* m, const Arguments& a, double opening) {
         }
         return b * 1e3;
     };
+    // The model writes. Which experts are in memory depends on what it has written, so they get some tokens before.
+    const int first = m->h.experts ? 100 : 0, count = first + 40;
     const auto step = [&](int at) {
         ok(zd_truncate(s, 0));
         ok(zd_append(s, t.data(), at, ZD_ROW, h.data(), nullptr));
         std::vector<double> d;
         uint32_t id;
         float score;
-        for (int i = 0; i < 40 && at + i < context; i++) {
+        ok(zd_select(m, h.data(), 1, 1, 1, &id, &score));
+        for (int i = 0; i < count && at + i < context && !stopped; i++) {
+            const int64_t token = id;
             const double t0 = now();
-            ok(zd_append(s, &t[size_t(at + i)], 1, ZD_ROW, h.data(), nullptr));
+            ok(zd_append(s, &token, 1, ZD_ROW, h.data(), nullptr));
             ok(zd_select(m, h.data(), 1, 1, 1, &id, &score));
-            d.push_back(now() - t0);
+            if (i >= first) d.push_back(now() - t0);
         }
         std::sort(d.begin(), d.end());
-        return d[d.size() / 2] * 1e3;
+        return d.empty() ? 0. : d[d.size() / 2] * 1e3;
     };
-    const int n = std::min(1024, context - 40);
+    const int n = std::min(1024, context - count);
     const double prompt = best(3, [&] {
         ok(zd_truncate(s, 0));
         ok(zd_append(s, t.data(), n, ZD_ROW, h.data(), nullptr));
