@@ -88,15 +88,15 @@ how often the guesses of that source were right lately in this conversation. The
 pass whose weights come from the disk takes almost the same time with 1 and with 12 tokens, so there are more guesses. With
 weights in the cache of the system there are fewer, or none.
 
-**Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a tree:
-after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most likely ones
-of the whole tree. The chance of a guess is the product of the chances on the way to it, and the table is only asked where its answer
-can still matter. One pass computes the whole tree (`zd_run_tree`). Every row sees the conversation and the guesses on its own way, with the numbers of a pass that has only this way: in
-compact files the integer softmax and the weights of the values skip the other rows, in exact files the additions happen in the
-order of the text. The new keys and values wait outside of the cache. When the tokens are chosen, `zd_keep` appends those of the way that
-was right, without another pass. With the same number of rows this gives about a tenth more tokens per pass than one line.
-SpecInfer and Sequoia check trees of guesses from a draft model in a similar way. Here no second model is needed, and the results are
-those of one pass per token, bit for bit.
+**Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a
+tree: after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most
+likely ones of the whole tree. The chance of a guess is the product of the chances on the way to it, and the table is only asked
+where its answer can still matter. One pass computes the whole tree (`zd_run_tree`). Every row sees the conversation and the
+guesses on its own way, with the numbers of a pass that has only this way: in compact files the integer softmax and the weights of
+the values skip the other rows, in exact files the additions happen in the order of the text. The new keys and values wait outside
+of the cache. When the tokens are chosen, `zd_keep` appends those of the way that was right, without another pass. With the same
+number of rows this gives about a tenth more tokens per pass than one line. SpecInfer and Sequoia check trees of guesses from a
+draft model in a similar way. Here no second model is needed, and the results are those of one pass per token, bit for bit.
 
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
 because it reads its weights once per guessed token and the large model only once per pass.

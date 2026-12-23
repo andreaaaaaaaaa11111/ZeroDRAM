@@ -90,13 +90,17 @@ struct Track {
     std::vector<Candidate> v;
     std::vector<float> low; // min-heap of the k best lower bounds
     size_t k = 0;
+    size_t full = 0;                                     // with so many it is time to look which are still needed
     float bar = -std::numeric_limits<float>::infinity(); // the smallest of them
 
     void reset(size_t n) {
         k = n;
+        full = 2 * n + 64;
         bar = -std::numeric_limits<float>::infinity();
         v.clear();
         low.clear();
+        v.reserve(full + R);
+        low.reserve(n);
     }
 
     void lower(float l) {
@@ -143,7 +147,10 @@ struct Track {
                 v.push_back({u[i], mid[i], s, names ? names->number(i, wide) : s});
                 lower(l[i]);
             }
-        if (v.size() > 8192) trim();
+        if (v.size() > full) {
+            trim();
+            full = std::max(full, 2 * v.size());
+        }
     }
 };
 } // namespace
@@ -234,12 +241,11 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             for (int r = 0; r < c; r++) {
                 Track& all = t[size_t(parts * c)];
                 all.reset(size_t(k));
-                for (int p = 0; p < parts; p++) {
-                    Track& o = t[size_t(p * c + r)];
-                    for (float l : o.low) all.lower(l);
-                    all.v.insert(all.v.end(), o.v.begin(), o.v.end());
-                }
-                all.trim();
+                for (int p = 0; p < parts; p++)
+                    for (float l : t[size_t(p * c + r)].low) all.lower(l);
+                for (int p = 0; p < parts; p++)
+                    for (const Candidate& o : t[size_t(p * c + r)].v)
+                        if (!(o.upper < all.bar)) all.v.push_back(o);
                 if (!strict) {
                     std::partial_sort(all.v.begin(), all.v.begin() + k, all.v.end(), [](auto& a, auto& b) {
                         return a.score != b.score ? a.score > b.score : a.token < b.token;
