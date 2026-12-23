@@ -629,6 +629,9 @@ def fit(xx, xy, W0, damp, pull):
     return W, U if damp == pull else factor(xx.clone(), damp)[0], U
 
 
+exact = careful(torch.matmul)
+
+
 def show(name, y, w, plain, other):
     e = lambda v: (v - y).square().mean(1) / y.square().mean()
     a, b = e(plain), e(other)
@@ -670,13 +673,15 @@ def apart(text, make, mean, U, total, weight, most=1 << 15):
             o[here] = v
             return o
 
-        v = pad(torch.cat([(x - mean) @ U.T * (root / total**.5), root / weight**.5], 1))
-        K, info = torch.linalg.cholesky_ex(torch.eye(c, device=dev) - .9 * careful(torch.matmul)(v, v.transpose(1, 2)))
+        v = pad(torch.cat([exact(x - mean, U.T) * (root / total**.5), root / weight**.5], 1))
+        K, info = torch.linalg.cholesky_ex(torch.eye(c, device=dev) - .9 * exact(v, v.transpose(1, 2)))
         K[info > 0] = torch.eye(c, device=dev)
         K = torch.cholesky_inverse(K)
         t = K.diagonal(dim1=1, dim2=2).sum(1) - c
         size = (t / (K.square().sum((1, 2)) - t - c).clamp(min=1e-9)).clamp(0, 1).sqrt()
-        left = K @ (pad(root * (y - fitted)) + size[:, None, None] * pad(root * (fitted - got)))
+        left = exact(K, pad(root * (y - fitted)) + size[:, None, None] * pad(root * (fitted - got)))
+        if os.environ.get('DEBUG') and K.diagonal(dim1=1, dim2=2).max() > 10.5:
+            log(f'too large: {K.diagonal(dim1=1, dim2=2).max().item():.3f}, {info.sum().item()} failed')
         yield at, y - left[here] / root
         a = b
 
@@ -936,7 +941,7 @@ def compress(files, S, train, test, names, o):
                 if not o.apart or t.start >= Nt:
                     return p(x)
                 y, w = make()
-                pick = lambda at: (x[at], w[at], y[at], (x[at] - mx) @ W + my, p(x[at]))
+                pick = lambda at: (x[at], w[at], y[at], exact(x[at] - mx, W) + my, p(x[at]))
                 out = torch.empty_like(y)
                 for at, v in apart(torch.arange(len(x), device=dev) // T, pick, mx, V, weight, weight):
                     out[at] = v
@@ -1085,7 +1090,7 @@ def compress(files, S, train, test, names, o):
                     def make(at):
                         r = row[at]
                         z = zy(r)
-                        return z, share[r, slot[at]].square(), zx(r) @ M, (z - mx[j]) @ W[j] + my[j], mm(z, j)
+                        return z, share[r, slot[at]].square(), zx(r) @ M, exact(z - mx[j], W[j]) + my[j], mm(z, j)
                     for at, v in apart(row[:known] // T, make, mx[j], V[j], *totals[j]):
                         hidden[at] = gated(v)
                         if e < 3 and os.environ.get('DEBUG'):
@@ -1124,7 +1129,7 @@ def compress(files, S, train, test, names, o):
                         r, v = row[at], hidden[at]
                         g = share[r, slot[at]]
                         return (v, g.square() / rx[r, 0].square() * middle, gated(zx(r) @ M) @ D + left[r] * g[:, None],
-                                (v - mx[j]) @ W[j] + my[j], p(v, j))
+                                exact(v - mx[j], W[j]) + my[j], p(v, j))
                     for at, v in apart(row[:known] // T, make, mx[j], V[j], *totals2[j]):
                         if e < 3 and os.environ.get('DEBUG'):
                             _, q, y, _, plain = make(at)
