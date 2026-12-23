@@ -1,4 +1,6 @@
-// How much the experts of a large model are used. Old uses count less, so the numbers follow the text.
+// How much the experts of a large model are used. Old uses count less, so the numbers follow the text: half after ten
+// tokens when they come one by one, later when a pass has many, since such a pass uses most experts. This keeps the
+// right experts in memory for real texts, see docs/large.md.
 #pragma once
 #include <cmath>
 #include <vector>
@@ -6,15 +8,13 @@
 namespace zd {
 class Uses {
 public:
-    static constexpr float HALF = 256; // tokens after which a use counts half
-
     explicit Uses(size_t experts = 0) : v(experts) {}
 
     void add(int e, float rows) { v[size_t(e)] += unit * rows; }
 
-    // So many tokens have passed. New uses get larger instead of old ones smaller.
+    // A pass with so many tokens begins. New uses get larger instead of old ones smaller.
     void fade(int tokens) {
-        unit *= std::exp2(float(tokens) / HALF);
+        unit *= std::exp2(std::pow(float(tokens), .4f) / 10);
         if (unit < 1e20f) return;
         for (float& x : v) x /= unit;
         unit = 1;
