@@ -1901,10 +1901,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         return t * (R * (2 * K + std::max<int64_t>(4 * h.dim, 1024)) + own + 20 * PAGE) + batch * row + FEW * 3 * K +
                crowd(t, batch);
     };
-    // If weights must be read again, the disk decides the speed, and every thread costs memory.
+    // If all weights must be read again, the disk decides the speed, and every thread costs memory. Of the experts most
+    // stay in memory.
     if (!threads) {
         threads = crew();
-        if (memory && memory < space(threads) + h.bytes) threads = std::min(threads, 4);
+        if (memory && memory < (E ? 8 * space(threads) : space(threads) + h.bytes)) threads = std::min(threads, 4);
     }
     least = space(threads);
     const bool whole = !memory || (memory >= 2 * (h.bytes + least) && !large);
