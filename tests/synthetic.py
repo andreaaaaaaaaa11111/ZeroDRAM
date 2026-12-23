@@ -3,6 +3,7 @@ import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
+from zerodram.large import expert, rotary, write_large
 from zerodram.text import characters, section
 
 
@@ -105,6 +106,57 @@ def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=5
             q, size, bias = parts[-1]['m'][i]
             parts[-1]['m'][i] = 0 * q, size, 0 * bias
     cv.write_compact(path, m, positions, small=small, text=text)
+    return m
+
+
+def grid(rng, k, n, zeros=.1, wide=.02):
+    """Numbers t*(2y+1) in blocks with their own t (2 or 3) and width of y, and the kinds of the blocks."""
+    y = trellis(rng, k, n, 0, wide)
+    most = np.maximum(y, -y - 1).reshape(k // 4, 4, n // 32, 32).max((1, 3))
+    bits = np.maximum(2, np.ceil(np.log2(most + 1)).astype(int) + 1)
+    three = (rng.random(bits.shape) < .4) & (bits < 8)
+    kind = bits | three << 4
+    kind[rng.random(bits.shape) < zeros] = 0
+    full = lambda a: np.repeat(np.repeat(a, 4, 0), 32, 1)
+    return np.where(full(kind) > 0, (2 + full(three)) * (2 * y + 1), 0).astype('i2'), kind.astype('u1')
+
+
+def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512, kv=1, heads=2, head=128, experts=32,
+          top=4, two=True, text=None, theta=1e6, calm=False):
+    """Writes a random large model and returns it. experts 0: ordinary layers. two: another table for the input."""
+    rng = np.random.default_rng(seed)
+    noise = lambda *s: rng.normal(size=s).astype('f')
+    length = lambda q: np.sqrt((q.astype('d')**2).sum(0) + 1)
+    vector = lambda *s: np.exp(.2 * noise(*s)).astype('f2').astype('f')
+    small = lambda n: (.1 * noise(n)).astype('f2').astype('f')
+
+    def matrix(k, n, size):
+        w, kind = grid(rng, k, n, wide=0 if calm else .02)
+        return w, kind, half(size * (.3 if calm else 1) * np.exp(.3 * noise(n)) / length(w)), half(.1 * noise(n))
+
+    def layer():
+        m = [matrix(dim, (heads + 2 * kv) * head, 2), matrix(heads * head, dim, 1)]
+        m += [matrix(dim, experts, 3)] if experts else [matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1)]
+        return dict(m=m, n1=vector(dim), z1=small(dim), n2=vector(dim), z2=small(dim), ao=vector(heads * head),
+                    zo=small(heads * head), nq=vector(kv, head), nk=vector(kv, head),
+                    cache=rng.integers(2, 9, (kv, 2 * head // 64, 16)), **({} if experts else dict(zd=small(hidden))))
+
+    def table():
+        w, kind = grid(rng, dim, vocab)
+        return w, kind, half(np.exp(.3 * noise(vocab)) / length(w)), rng.permutation(vocab)
+
+    m = dict(kv=kv, heads=heads, head=head, hidden=hidden, theta=theta, eps=1e-6, top=top if experts else 0,
+             count=experts, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
+             first=table() if two else None, layers=[layer() for _ in range(layers)])
+    w, kind, scale, _ = m['table']
+    t = vocab // 4  # see ties()
+    w[:dim // 2, 2 * t:3 * t], kind[:dim // 8, t // 16:3 * t // 32] = w[:dim // 2, :t], kind[:dim // 8, :t // 32]
+    w[:, 3 * t:], kind[:, 3 * t // 32:] = w[:, t:2 * t], kind[:, t // 32:t // 16]
+    scale[2 * t:3 * t] = scale[:t]
+    scale[3 * t:] = half(scale[t:2 * t] * 1.002)
+    m['experts'] = [(matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1), small(hidden))
+                    for _ in range(layers * experts)]
+    write_large(path, m, (expert(*e) for e in m['experts']), positions, text)
     return m
 
 
@@ -221,6 +273,77 @@ class Reference:
         q, scale, order = self.m['table']
         out = np.empty(len(order))
         out[order] = (h @ q) * scale
+        return out
+
+
+class LargeReference(Reference):
+    """The same for large models."""
+
+    def __init__(self, m, positions=512):
+        self.m, self.dim, self.heads, self.kv = m, len(m['norm']), m['heads'], m['kv']
+        angle = np.arange(positions)[:, None] * float(m['theta'])**(-np.arange(0, m['head'], 2) / m['head'])
+        self.cos, self.sin = np.cos(angle), np.sin(angle)
+
+    def product(self, x, w):
+        q, _, scale, bias = w
+        return super().product(x, (q, scale, bias))
+
+    def rope(self, x, t):
+        out = x.copy()
+        for i in range(0, len(x), 32):  # 16 pairs
+            a, b, c, s = x[i:i + 16], x[i + 16:i + 32], self.cos[t, i // 2:i // 2 + 16], self.sin[t, i // 2:i // 2 + 16]
+            out[i:i + 16], out[i + 16:i + 32] = a * c - b * s, b * c + a * s
+        return out
+
+    def unit(self, x):
+        return x / np.sqrt((x * x).mean() + self.m['eps'])
+
+    def gated(self, y, mean):
+        y = y.reshape(-1, 2, 16)
+        gate, up = y[:, 0].ravel(), y[:, 1].ravel()
+        return gate / (1 + np.exp(-gate)) * up - mean
+
+    def run(self, ids):
+        m, hd = self.m, self.m['head']
+        w, _, scale, order = m['first'] or m['table']
+        place = np.empty(len(order), int)
+        place[order] = np.arange(len(order))
+        keys, values = [[] for _ in m['layers']], [[] for _ in m['layers']]
+        out, self.routes = [], []
+        for t, token in enumerate(ids):
+            x = w[:, place[token]] * m['input'].astype('d') * scale[place[token]]
+            for l, (f, K, V) in enumerate(zip(m['layers'], keys, values)):
+                a = self.product(self.unit(x) * f['n1'] - f['z1'], f['m'][0]).reshape(-1, hd)
+                bits = f['cache'].reshape(self.kv, 2, -1)
+                K.append([self.store(self.rope(self.unit(a[self.heads + g]) * f['nk'][g], t), bits[g, 0])
+                          for g in range(self.kv)])
+                V.append([self.store(a[self.heads + self.kv + g], bits[g, 1]) for g in range(self.kv)])
+                y = np.empty((self.heads, hd))
+                for h in range(self.heads):
+                    g = h * self.kv // self.heads
+                    u = self.rope(self.unit(a[h]) * f['nq'][g], t)
+                    step = np.abs(u).max() / 8127
+                    u = np.rint(u / step) * step
+                    y[h] = softmax(np.array([row[g] for row in K]) @ u / hd**.5) @ np.array([row[g] for row in V])
+                x = x + self.product(y.ravel() * f['ao'] - f['zo'], f['m'][1])
+                a = self.unit(x) * f['n2'] - f['z2']
+                if not m['top']:
+                    x = x + self.product(self.gated(self.product(a, f['m'][2]), f['zd']), f['m'][3])
+                    continue
+                score = self.product(a, f['m'][2])
+                best = np.sort(np.lexsort((np.arange(len(score)), -score))[:m['top']])
+                self.routes.append(best)
+                share = softmax(score[best])
+                for e, s in zip(best, share):
+                    gate, down, mean = m['experts'][l * len(score) + e]
+                    x = x + s * self.product(self.gated(self.product(a, gate), mean), down)
+            out.append(self.unit(x) * m['norm'])
+        return np.array(out)
+
+    def scores(self, h):
+        w, _, scale, order = self.m['table']
+        out = np.empty(len(order))
+        out[order] = (h @ w) * scale
         return out
 
 

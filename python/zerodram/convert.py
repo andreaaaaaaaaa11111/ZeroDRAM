@@ -37,13 +37,13 @@ def digest(path):
     return h.hexdigest()
 
 
-def seal(path):
-    """Writes the checksum into the header of a finished file."""
+def seal(path, end=None):
+    """Writes the checksum into the header of a finished file. end: of the part that it covers."""
     with open(path, 'r+b') as f:
         top = bytearray(f.read(FIRST))
         top[DIGEST:DIGEST + 32] = bytes(32)
         h = hashlib.sha256(top)
-        while block := f.read(1 << 22):
+        while block := f.read(1 << 22 if end is None else min(1 << 22, end - f.tell())):
             h.update(block)
         f.seek(DIGEST)
         f.write(h.digest())

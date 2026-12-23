@@ -34,9 +34,9 @@ zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);
 
-/* layers, dim, hidden, kv heads, heads, vocab, positions, bytes of the file, kind (0 exact, 1 compact), usual cache
-   bytes of 32 tokens */
-int zd_info(const zd_model*, int64_t out[10]);
+/* layers, dim, hidden, kv heads, heads, vocab, positions, bytes of the file, kind (0 exact, 1 compact, 2 large), usual
+   cache bytes of 32 tokens, dimensions of a head, experts of a layer (0: ordinary layers), experts that a token uses */
+int zd_info(const zd_model*, int64_t out[13]);
 
 /* The kernels in use. */
 const char* zd_tier(const zd_model*);
@@ -123,13 +123,19 @@ int64_t zd_chat(const zd_model*, const char* const* roles, const char* const* te
 int zd_export_kv(const zd_session*, int layer, int value, float* out);
 /* Token and scale of every column of the token table. */
 int zd_names(const zd_model*, uint32_t* token, float* scale);
-/* The integers of a matrix, [panels][inputs/4][32 columns][4 inputs]. matrix: 0 to 3. layer -1: the token table. */
+/* The integers of a matrix, [panels][inputs/4][32 columns][4 inputs]. matrix: 0 to 3, and in layers of experts 4+2*e and
+   5+2*e for expert e. layer -1: the token table, matrix 1 is that of the input if there are two. */
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out);
 /* Used by the compressor, see src/round.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
 /* Used by the converter, see src/pack.cpp. */
 int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_t* lengths, const uint8_t* classes,
                 const uint8_t* side, int lead, int64_t base, uint8_t* out, void* dir, int64_t* counts);
+/* The same for large models, see src/grid.cpp. */
+int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n, const uint8_t* side, int lead, int64_t from,
+                  uint8_t* out, uint32_t* at);
+/* CRC-32C. */
+uint32_t zd_checksum(const void*, int64_t bytes);
 
 #ifdef __cplusplus
 }

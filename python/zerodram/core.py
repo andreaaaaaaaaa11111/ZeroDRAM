@@ -30,8 +30,8 @@ FUNCTIONS = dict(
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippp', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
-    unfold='ipiip', pack='lpiiiipppilppp', round='-piipppip')
-KINDS = {'p': C.c_void_p, 'i': C.c_int, 'l': C.c_int64, 's': C.c_char_p, '-': None}
+    unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', checksum='upl', round='-piipppip')
+KINDS = {'p': C.c_void_p, 'i': C.c_int, 'u': C.c_uint32, 'l': C.c_int64, 's': C.c_char_p, '-': None}
 
 _library = None
 
@@ -84,11 +84,11 @@ class Model:
         self.h = self.dll.zd_open(str(path).encode(), threads or 0, flags, int(memory))
         if not self.h:
             raise Error(last_error())
-        a = np.zeros(10, 'i8')
+        a = np.zeros(13, 'i8')
         self.dll.zd_info(self.h, a.ctypes.data)
         (self.layers, self.dim, self.hidden, self.kv_heads, self.heads, self.vocab, self.positions, self.bytes, kind,
-         cache) = a.tolist()
-        self.kind = ('exact', 'compact')[kind]
+         cache, self.head, self.experts, self.top) = a.tolist()
+        self.kind = ('exact', 'compact', 'large')[kind]
         self.cache_bytes = cache / 32  # of one token of a conversation
         self.tier = self.dll.zd_tier(self.h).decode()
 
@@ -253,10 +253,10 @@ class Session:
             return Session(self.model, self.capacity, self.domain, h)
 
     def kv(self):
-        """All keys and values [layers, 2, heads, tokens, 64] as floating point numbers."""
+        """All keys and values [layers, 2, heads, tokens, dimensions of a head] as floating point numbers."""
         m = self.model
         with self.lock:
-            out = np.empty((m.layers, 2, m.kv_heads, len(self), 64), 'f')
+            out = np.empty((m.layers, 2, m.kv_heads, len(self), m.head), 'f')
             for layer in range(m.layers):
                 for values in (0, 1):
                     check(self.dll.zd_export_kv(self.h, layer, values, out[layer, values].ctypes.data))

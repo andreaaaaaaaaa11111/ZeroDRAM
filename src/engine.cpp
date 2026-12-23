@@ -2209,8 +2209,11 @@ int zd_info(const zd_model* m, int64_t* o) {
         h.bytes,
         h.kind,
         int64_t(m->compact ? m->segment
-                           : size_t(h.layers) * (Exact::head(int(h.kv)) + size_t(2 * h.kv) * (16 + 16 * 16 * 15)))};
-    std::copy_n(v, 10, o);
+                           : size_t(h.layers) * (Exact::head(int(h.kv)) + size_t(2 * h.kv) * (16 + 16 * 16 * 15))),
+        m->hd,
+        h.experts,
+        h.top};
+    std::copy(std::begin(v), std::end(v), o);
     return 0;
 }
 

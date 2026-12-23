@@ -283,15 +283,18 @@ using namespace zd;
 
 // w [k][n]: the numbers t*(2y+1), or 0. kind [k/4][n/32]: b and 16*(t-2) of every block, 0 for a block of zeros. side
 // [n/32][lead]: bytes before every panel. at [n/32] receives the places of the panels after these bytes, in units of 16
-// bytes, if the first one starts at `from`. Returns the size, or -1 if a number does not fit. out may be NULL.
+// bytes, if the first one starts at `from`. out needs room for 192 bytes per block and lead+64*(k/1024+1) per panel.
+// Every panel is read back with the kernel of the engine. Returns the size, or -1 if a number does not fit.
 extern "C" int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n, const uint8_t* side, int lead,
                              int64_t from, uint8_t* out, uint32_t* at) {
     if (k % 4 || n % R || lead % 16 || from % 16) return -1;
     size_t size = 0;
     const auto put = [&](const void* x, size_t bytes) {
-        if (out) std::memcpy(out + size, x, bytes);
+        std::memcpy(out + size, x, bytes);
         size += bytes;
     };
+    std::vector<int8_t> unfolded(size_t(k) * R), second(size_t(k) * R);
+    std::vector<uint16_t> twice(size_t(k / 4));
     const int panels = n / R;
     for (int p = 0; p < panels; p++) {
         if (lead) put(side + size_t(p) * size_t(lead), size_t(lead));
@@ -352,6 +355,26 @@ extern "C" int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n
         }
         for (int64_t m : most)
             if (m * 255 > INT32_MAX) return -1;
+        Tree t;
+        t.base = out - from;
+        t.grid = at;
+        t.k = k;
+        t.panels = panels;
+        alignas(16) int32_t sum[R], own[R] = {};
+        if (!grid_check(t, p, from, from + int64_t(size))) return -1;
+        const int two = grid_unfold(t, p, unfolded.data(), sum, twice.data(), second.data());
+        std::vector<int> digit(size_t(k / 4), -1);
+        for (int i = 0; i < two; i++) digit[twice[size_t(i)]] = i;
+        for (int g = 0; g < k / 4; g++)
+            for (int c = 0; c < R; c++)
+                for (int j = 0; j < 4; j++) {
+                    const size_t o = size_t(c * 4 + j);
+                    int v = unfolded[size_t(g) * 128 + o];
+                    if (const int i = digit[size_t(g)]; i >= 0) v += 128 * second[size_t(i) * 128 + o];
+                    own[c] += v;
+                    if (v != w[size_t(4 * g + j) * size_t(n) + size_t(p * R + c)]) return -1;
+                }
+        if (std::memcmp(sum, own, sizeof sum)) return -1;
     }
     return int64_t(size);
 }

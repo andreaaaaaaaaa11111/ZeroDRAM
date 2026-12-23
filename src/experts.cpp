@@ -210,3 +210,7 @@ void Store::read() {
     }
 }
 } // namespace zd
+
+extern "C" uint32_t zd_checksum(const void* p, int64_t bytes) {
+    return zd::checksum(static_cast<const uint8_t*>(p), size_t(bytes));
+}

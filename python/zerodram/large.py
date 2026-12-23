@@ -1,0 +1,194 @@
+"""Files of large models (kind 2, format 6). Their weights are in blocks of whole numbers with a step of their own
+(src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
+experts, which stay in the file until a token needs them. See docs/format.md."""
+import json
+import os
+import struct
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, seal, side
+from .core import Error, last_error, library
+
+VERSION = 6
+MORE = '4q' + 'q2f' + '2q'  # what the header has after that of format 5
+PAGE = 16384  # experts start at multiples of this
+VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
+
+
+def checksum(b):
+    """CRC-32C."""
+    b = np.ascontiguousarray(b).view('u1')
+    return library().zd_checksum(b.ctypes.data, b.size)
+
+
+def blocks(w, kind, numbers, start=0):
+    """Packs a matrix [inputs, columns] of numbers t*(2y+1), 0 in blocks of zeros. kind [inputs/4, columns/32]: the
+    bits of y, plus 16 if t is 3. numbers [panels, bytes]: what lies before every panel. start: where the bytes will
+    be. Returns them, and the places of the panels in units of 16 bytes."""
+    w, kind, numbers = (np.ascontiguousarray(a, t) for a, t in ((w, '<i2'), (kind, 'u1'), (numbers, 'u1')))
+    k, n = w.shape
+    need(kind.shape == (k // 4, n // 32) and len(numbers) == n // 32, 'wrong shape')
+    lead = numbers.shape[1]
+    out = np.empty(int((kind > 0).sum()) * 192 + n // 32 * (lead + 64 * (k // 1024 + 1)), 'u1')
+    at = np.empty(n // 32, '<u4')
+    size = library().zd_blocks(w.ctypes.data, kind.ctypes.data, k, n, numbers.ctypes.data, lead, start, out.ctypes.data,
+                               at.ctypes.data)
+    need(size >= 0, 'weights out of range')
+    return out[:size], at
+
+
+def expert(gate, down, mean):
+    """The bytes of an expert. gate, down: (numbers, kind, scale, bias) as for `blocks`, with a scale and a bias per
+    column. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
+    units."""
+    units, parts, places = [], [], []
+    at = top = (16 + 2 * len(mean) + 4 * ((gate[0].shape[1] + down[0].shape[1]) // 32) + 15) // 16 * 16
+    for w, kind, scale, bias in (gate, down):
+        (c, u), (b, v) = halves(scale), halves(bias)
+        units.append((u, v))
+        data, place = blocks(w, kind, side(c, b), at)
+        parts.append(data)
+        places.append(place)
+        at += len(data)
+    head = struct.pack('<4f', units[0][0], units[1][0], units[0][1], units[1][1]) + \
+        np.asarray(mean, '<f2').tobytes() + b''.join(p.tobytes() for p in places)
+    return b''.join([head.ljust(top, b'\0'), *(p.tobytes() for p in parts)])
+
+
+def rotary(positions, theta, dimensions):
+    """Cosine and sine [2, positions, dimensions/2]."""
+    speed = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
+    angle = np.arange(positions)[:, None] * speed
+    return np.stack([np.cos(angle), np.sin(angle)]).astype('<f4')
+
+
+def names(tokens, scale, norm=None):
+    """What lies before the panels of a token table, and the unit of the scales."""
+    c, unit = halves(scale)
+    norm = np.zeros(len(c), '<f2') if norm is None else norm
+    return side(norm, c, tokens.astype('<u2'), (tokens >> 16).astype('<u2')), unit
+
+
+def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs=4):
+    """Writes the file of a large model.
+
+    m: kv, heads, head (dimensions of a head), hidden, theta, eps, top (experts per token, 0 for ordinary layers) and
+    norm: vector of the last normalisation. input: vector of the token table.
+    table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
+    first: the same for the input, or None if both are the same table.
+    layers: dicts with m, the matrices (numbers, kind, scale, bias), VECTORS (nq and nk [kv heads, head], zd only in
+    ordinary layers) and cache [kv heads, streams, 16].
+    experts: results of `expert` for all experts of the first layer, then those of the next one."""
+    path = Path(path)
+    temporary = path.with_suffix('.tmp')
+    w, kind, scale, tokens = m['table']
+    dim, vocab = w.shape
+    layers, wide = m['layers'], vocab > 65536
+    need(vocab % 32 == 0 and dim % 32 == 0, 'unsupported geometry')
+
+    def places(tokens):
+        a = np.empty(vocab, '<u4')
+        a[tokens] = np.arange(vocab)
+        return a if wide else a.astype('<u2')
+
+    def packed(matrix):
+        w, kind, scale, bias = matrix
+        (c, u), (b, v) = halves(scale), halves(bias)
+        return *blocks(w, kind, side(c, b)), u, v
+
+    with File(temporary) as f, ThreadPoolExecutor(jobs) as pool:
+        numbers, unit = names(tokens, scale, norms(w))
+        data, at = blocks(w, kind, numbers if wide else numbers[:, :192])
+        table = at + f.put(data, 16) // 16, unit
+        records, directories = [], []
+        for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
+            front = f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
+            directories.append([(at + f.put(data, 16) // 16, u, v) for data, at, u, v in parts])
+            records.append(front)
+        f.at = f.small = (f.at + 63) // 64 * 64
+        head = dict(table=(f.put(table[0].view('u1')), table[1], 1.), place=f.put(places(tokens)),
+                    norm=f.put(m['norm'].astype('<f4')), input=f.put(m['input'].astype('<f4')))
+        # the turn of a position is the sum of two turns
+        t = rotary(128 * ((positions + 127) // 128), m['theta'], m['head'])[:, np.r_[:128, :positions:128]]
+        head.update(cos=f.put(t[0]), sin=f.put(t[1]))
+        b = b''
+        for l, front, parts in zip(layers, records, directories):
+            matrices = [(f.put(at.view('u1')), u, v) for at, u, v in parts] + [(0, 1., 1.)] * (4 - len(parts))
+            cache = f.put(l['cache'].astype('u1'))
+            b += struct.pack(LAYER, *(x for y in matrices for x in y), front, cache, *[1.] * 7, 0)
+        head['layer'] = f.put(b)
+        if text:
+            head['text'] = f.put(text)
+        if note:
+            b = json.dumps(note, ensure_ascii=False).encode()
+            head['note'] = f.put(struct.pack('<I', len(b)) + b)
+        # The places of what comes later get their room now.
+        first, seat, directory, count = (0, 1., 1.), 0, 0, 0
+        if m.get('first'):
+            w, kind, scale, order = m['first']
+            seat = f.put(places(order))
+            first = f.put(np.zeros(vocab // 32, '<u4').view('u1'))
+        if m['top']:
+            experts = iter(experts)
+            count = m['count']
+            directory = f.put(np.zeros((len(layers) * count, 2), '<i8'))
+        far = (f.at + 1024 + FIRST - 1) // FIRST * FIRST  # reads can go beyond the last item
+        f.f.truncate(far)
+        f.at = far
+        if m.get('first'):
+            numbers, unit = names(order, scale)
+            data, at = blocks(w, kind, numbers)
+            end = f.at + len(data)
+            end = (end + PAGE - 1) // PAGE * PAGE if m['top'] else (end + 1024 + FIRST - 1) // FIRST * FIRST
+            data = np.concatenate([data, np.zeros(end - f.at - len(data), 'u1')])
+            starts = at.astype('i8') * 16 - 256
+            for a, e in zip(starts, np.append(starts[1:], len(data))):  # every part is checked when it is read
+                data[a:a + 4] = np.frombuffer(struct.pack('<I', checksum(data[a + 64:e])), 'u1')
+            f.f.seek(first)
+            f.f.write((at + far // 16).astype('<u4').tobytes())
+            first = first, unit, 1.
+            f.at = f.put(data, 1) + len(data)
+        if m['top']:
+            entries = np.zeros(len(layers) * count, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
+            for i in range(len(entries)):
+                b = np.frombuffer(next(experts), 'u1')
+                entries[i] = f.put(b, PAGE), len(b), checksum(b)
+            need(next(experts, None) is None, 'too many experts')
+            f.f.seek(directory)
+            f.f.write(entries.tobytes())
+        size = max(far, (f.at + 1024 + PAGE - 1) // PAGE * PAGE if m['top'] else f.at)
+        f.f.truncate(size)
+        items = 'codes', 'place', 'norm', 'input', 'cos', 'sin', 'turn', 'layer', 'text', 'note'
+        f.f.seek(0)
+        f.f.write(struct.pack(HEADER, MAGIC, VERSION, 2, 0, len(layers), dim, m['hidden'], m['kv'], m['heads'], vocab,
+                              positions, size, f.small, *head['table'], *(head.get(k, 0) for k in items), 1., m['eps'], 0,
+                              0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
+                                                          directory))
+        f.f.flush()
+        seal(temporary, far)
+    verify(temporary, m)
+    os.replace(temporary, path)
+    return size
+
+
+def verify(path, m):
+    """Opens a file, which checks all numbers, and compares its matrices, except those of the experts, with the source.
+    The packer has read back every matrix already."""
+    dll = library()
+    h = dll.zd_open(str(path).encode(), 0, 0, 0)
+    if not h:
+        raise Error('verification: ' + last_error())
+    try:
+        jobs = [(-1, 0, m['table'][0])] + ([(-1, 1, m['first'][0])] if m.get('first') else [])
+        for layer, i, w in jobs + [(l, i, x[0]) for l, y in enumerate(m['layers']) for i, x in enumerate(y['m'])]:
+            k, n = w.shape
+            o = np.empty((n // 32, k // 4, 32, 4), 'i2')
+            need(not dll.zd_unfold(h, layer, i, o.ctypes.data), 'verification')
+            for p in range(n // 32):
+                same = np.array_equal(o[p].transpose(0, 2, 1).reshape(k, 32), w[:, 32 * p:32 * p + 32])
+                need(same, f'verification of layer {layer}, matrix {i}')
+    finally:
+        dll.zd_close(h)

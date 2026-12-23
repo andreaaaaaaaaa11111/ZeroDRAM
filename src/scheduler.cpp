@@ -101,7 +101,7 @@ double Scheduler::Seat::chance(int kind, double p) const { return 1 / (1 + std::
 double Scheduler::Seat::expected(int kind, double p) const { return 1 / (1 + std::exp(ease[kind] - odds(p))); }
 
 Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), limits(l), draft(small) {
-    int64_t v[10];
+    int64_t v[13];
     zd_info(m, v);
     unit = v[9];
     limits.context = l.context > 0 ? int(std::min<int64_t>(l.context, v[6])) : int(v[6]);

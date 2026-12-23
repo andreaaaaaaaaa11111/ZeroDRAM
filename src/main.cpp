@@ -306,28 +306,34 @@ int server(zd_model* m, zd_model* d, Arguments& a) {
     return 0;
 }
 
+constexpr const char* KIND_NAME[] = {"exact", "compact", "large"};
+
 int info(zd_model* m, const Arguments& a) {
     const auto& h = m->h;
     if (a.json) {
         std::printf(
             "{\"file\":%s,\"kind\":\"%s\",\"storage\":\"%s\",\"bytes\":%lld,\"layers\":%lld,\"dim\":%lld,\"vocab\":%"
             "lld,\"positions\":%lld,\"tokenizer\":%s,\"guesses\":%u,\"note\":%s}\n",
-            quote(a.model).c_str(), h.kind ? "compact" : "exact", h.storage ? "coded" : "plain", (long long)h.bytes,
+            quote(a.model).c_str(), KIND_NAME[h.kind], h.storage ? "coded" : "plain", (long long)h.bytes,
             (long long)h.layers, (long long)h.dim, (long long)h.vocab, (long long)h.positions,
             m->text.ready() ? "true" : "false", m->guesses.entries, m->note.empty() ? "null" : m->note.c_str());
         return 0;
     }
-    const double weights = double(h.dim) * double(h.vocab) +
-                           double(h.layers) * (double(h.dim) * double(2 * h.dim + 2 * h.kv * HD) +
-                                               3 * double(h.dim) * double(h.hidden));
-    int64_t v[10];
+    const double heads = double((h.heads + h.kv) * m->hd), E = double(h.experts),
+                 weights = double(h.dim) * double(h.vocab) * (h.first.tree ? 2 : 1) +
+                           double(h.layers) * double(h.dim) *
+                               (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
+    int64_t v[13];
     zd_info(m, v);
     std::printf(
         "%s\n%s weights, %s storage: %s, %.2f bits per weight (%.1f million weights)\n%lld layers of %lld dimensions, "
         "%lld tokens, up to %lld positions\none conversation: %s%.0f bytes per token\nkernels: %s. checksum verified\n",
-        a.model.c_str(), h.kind ? "compact" : "exact INT8", h.storage ? "coded" : "plain", size(h.bytes).c_str(),
+        a.model.c_str(), h.kind ? KIND_NAME[h.kind] : "exact INT8", h.storage ? "coded" : "plain", size(h.bytes).c_str(),
         double(h.bytes) * 8 / weights, weights / 1e6, (long long)h.layers, (long long)h.dim, (long long)h.vocab,
         (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32, m->isa->name);
+    if (h.experts)
+        std::printf("%lld experts in every layer, a token uses %lld of them\n", (long long)h.experts,
+                    (long long)h.top);
     if (m->guesses.pages)
         std::printf("table of likely next tokens: %u entries, %s of the file\n", m->guesses.entries,
                     size(h.bytes - int64_t(h.guess) * GuessFile::PAGE).c_str());
