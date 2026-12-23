@@ -1039,7 +1039,7 @@ def compress(files, S, train, test, names, o):
                 j = e - part.start
                 for t, v in zip(chunks(len(row), PART), hs[j]):
                     r, g = row[t], share[row[t], slot[t]]
-                    v = mm(zy(r), j) if v is None else v
+                    v = gated(mm(zy(r), j)) if v is None else v
                     got_.index_add_(0, r, (p(v, j) * g[:, None]).to(small))
                 if out:
                     up = torch.ones(w, device=dev).view(-1, 2, 16)
