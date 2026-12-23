@@ -11,7 +11,8 @@ synthetic.large('/content/syn/dense.zdram', seed=6, layers=3, experts=0)
 synthetic.large('/content/syn/one.zdram', seed=7, layers=2, two=False)
 PY
 fi
-for f in ${@:-/content/syn/{moe,dense,one}.zdram /content/q06.zdram /content/m2b.zdram}; do
+[ $# -gt 0 ] || set -- /content/syn/{moe,dense,one}.zdram /content/q06.zdram /content/m2b.zdram
+for f in "$@"; do
   /content/bits $f
   /content/bits $f 2 0 0 0
 done
