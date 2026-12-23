@@ -227,3 +227,17 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * n-gram table (error = part of the energy): .3 -> KL .147, .1 -> .095, .03 -> .067; loss 2.0618 -> 2.0753 with .3, right .764 -> .785 (242 questions).
   Without the table 1.83, loss 3.25. So 1 to 1.5 bits per number are enough.
 * The original: loss 2.06 on the first 24 texts (more characters per token than the 30B), right answers .764 of 242.
+* 42 texts (loss 2.0869, right .764 of 242): experts below a share of .07 left out (7.66 of 8 stay) KL .060, loss 2.0916, right .752; experts with 5 % error
+  .247, **loss 2.0598**, right .789; 10 % .405, **2.0510**, .764. Everything else with 1 % error .186, 2.0940, .731; 3 % .470, 2.2483, .723. So the
+  experts take 5 to 10 % (about 2 bits) without harm, the weights that every token uses need less than 1 % (4.5 to 6 bits).
+
+## Dec 23, from 22:15 UTC: the final file of the 30B (C, tuned)
+
+* qwen3-30b.zdram, 10,718,756,864 bytes, SHA-256 5d4b427219d60009fd7b51024a218a1a7b9cf24f99b1ad18ab411d99000b1de1.
+* By the engine on the unused texts (--after 4): KL chat .0606 world .0649 code .0283 math .0375 web .0417 wiki .0962 mmlu .0816, all .0549, loss 1.4667 ->
+  1.4657, same first choice .914 (.906 .903 .955 .953 .905 .864 .901), right answers .788 -> .775 of 979.
+* The files of others by kind (chat world code math web wiki mmlu): Q4_K_M .0172 .0166 .0097 .0091 .0103 .0195 .0194; UD-Q3_K_XL .0363 .0516 .0214 .0186
+  .0265 .0530 .0428; UD-Q2_K_XL .0842 .1145 .0360 .0393 .0522 .1129 .0866; UD-IQ2_M .0773 .1026 .0396 .0435 .0545 .1133 .0946. So ours is closer than
+  both files of about its size in every kind.
+* Digest of the results (bits.cpp) edacbd5107602ae4 on the A100 (all in its memory), with 3 GB + 2 GB and 1 GB + 1 GB, on the Xeon (AVX-512) without a limit and
+  with 3 GB, on the Mac (SME2) with 4 GB.
