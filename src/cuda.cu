@@ -804,14 +804,14 @@ public:
 
     const char* open(int positions, int* cache) override {
         return guard([&] {
-            size_t i = 0;
-            while (i < session.size() && session[i].length) i++;
-            if (i == session.size()) session.emplace_back();
-            Session& s = session[i];
+            Session s;
             s.length = (positions + SEG - 1) / SEG;
             s.table.assign(size_t(s.length) * size_t(m.layers), NONE);
             s.there = Memory(s.table.size() * 4);
-            s.have = 0;
+            size_t i = 0;
+            while (i < session.size() && session[i].length) i++;
+            if (i == session.size()) session.emplace_back();
+            session[i] = std::move(s);
             *cache = int(i);
         });
     }
