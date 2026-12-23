@@ -3,13 +3,14 @@ Usage: quality.py TEACHER(.gguf|.onnx) TOKENS.npz MODEL.zdram ...   TOKENS: name
 import json,struct,sys
 import numpy as np
 import zerodram as zd
-from zerodram.convert import HEADER
+from zerodram.convert import HEADER,need
 from zerodram.teacher import Net,load,logprob
 def table(m):
     """Scores per unit of the hidden state, [vocab, dim], in the order of token numbers."""
-    o=np.empty((m.vocab//32,m.dim//4,32,4),'i2');m.dll.zd_unfold(m.h,-1,0,o.ctypes.data);q=o.transpose(0,2,1,3).reshape(m.vocab,m.dim).astype('f');f=struct.unpack(HEADER,open(m.path,'rb').read(struct.calcsize(HEADER)))
-    if m.kind=='exact':return (q+128-f[32])*np.float32(f[30])
-    at=lambda o,t:np.fromfile(m.path,t,m.vocab,offset=o);e=np.empty_like(q);e[at(f[20],'<u2' if m.vocab<=65536 else '<u4')]=q*(at(f[14],'<f2').astype('f')*np.float32(f[16]))[:,None];return e
+    o=np.empty((m.vocab//32,m.dim//4,32,4),'i2');token,scale=np.empty(m.vocab,'<u4'),np.empty(m.vocab,'f');need(not m.dll.zd_unfold(m.h,-1,0,o.ctypes.data) and not m.dll.zd_names(m.h,token.ctypes.data,scale.ctypes.data),'cannot read the table')
+    q=o.transpose(0,2,1,3).reshape(m.vocab,m.dim).astype('f')
+    if m.kind=='exact':q+=128-struct.unpack(HEADER,open(m.path,'rb').read(struct.calcsize(HEADER)))[28] # the zero point
+    e=np.empty_like(q);e[token]=q*scale[:,None];return e
 def states(m,ids,step=256):
     with m.session(len(ids)) as s:return np.concatenate([zd.run([(s,ids[i:i+step])])[0] for i in range(0,len(ids),step)])
 def main(teacher,tokens,paths):

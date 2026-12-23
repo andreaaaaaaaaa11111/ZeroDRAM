@@ -2,6 +2,7 @@
 import os,subprocess,sys,tempfile,threading,unittest
 import numpy as np
 import synthetic as sy,zerodram as zd
+from zerodram.convert import read_compact,write_compact
 VOCAB=1024
 def results(m,ids):
     """Hidden states, cache and selections through all entry points. Also checks that splits do not matter."""
@@ -38,6 +39,18 @@ class Engine(unittest.TestCase):
                 for i,(q,_,_) in enumerate(self.source['layers'][l]['m']):k,n=q.shape;o=np.empty((n//32,k//4,32,4),'i2');self.assertFalse(m.dll.zd_unfold(m.h,l,i,o.ctypes.data));self.assertTrue(np.array_equal(o.transpose(1,3,0,2).reshape(k,n),q))
             with m.session(100) as s:h=zd.run([(s,ids)])[0]
             r=sy.Reference(self.source);e=r.run(ids);self.assertLess(np.median(np.abs(h-e).max(1)/np.abs(e).max(1)),.02);z=r.scores(h[-1].astype('d'));self.assertLess(np.abs(m.scores(h[-1])-z).max(),1e-4*np.abs(z).max())
+    def test_exact_against_numpy(self):
+        p=self.model('exact',seed=8,dim=192,kv=3,layers=2);ids=np.random.default_rng(8).integers(0,VOCAB,70)
+        for flags,memory in ((0,0),(zd.DISK,1)):
+            with zd.Model(p,2,flags,memory) as m,m.session(100) as s:
+                h=np.concatenate([zd.run([(s,ids[:50])])[0],*(s.append([i])[None] for i in ids[50:])]);r=sy.ExactReference(self.source);e=r.run(ids);self.assertLess(np.median(np.abs(h-e).max(1)/np.abs(e).max(1)),.02)
+                for value in (0,1):o=np.empty((3,70,64),'f');self.assertFalse(m.dll.zd_export_kv(s.h,0,value,o.ctypes.data));self.assertLess(np.abs(o-r.cache[value][0]).max(),1e-5*np.abs(o).max()) # the first layer has no earlier roundings that could differ
+                i,v=m.select(h,1);z=np.stack([r.scores(x.astype('d')) for x in h]);self.assertLess(np.abs(np.take_along_axis(z,i.astype('i8'),1)[:,0]-z.max(1)).max(),1e-5*np.abs(z).max());self.assertLess(np.abs(v[:,0]-z.max(1)).max(),1e-5*np.abs(z).max())
+    def test_large_vocabulary(self):
+        """Numbers of tokens that do not fit into 16 bits, also after a change of the storage."""
+        a=self.model(seed=9,vocab=65664,layers=1,calm=True);b=self.dir.name+'/b.zdram';m,positions,text,note=read_compact(a);write_compact(b,m,positions,small=False,text=text,note=note);ids=np.array([65663,0,65536,65535,7]);r=sy.Reference(self.source);e=r.run(ids)
+        for p in (a,b):
+            with zd.Model(p,2) as m,m.session(9) as s:h=zd.run([(s,ids)])[0];self.assertLess(np.median(np.abs(h-e).max(1)/np.abs(e).max(1)),.02);z=np.stack([r.scores(x.astype('d')) for x in h]);i,v=m.select(h,3);self.assertLess(np.abs(np.take_along_axis(z,i.astype('i8'),1)-np.sort(z,1)[:,:-4:-1]).max(),1e-4*np.abs(z).max())
     def test_sessions(self):
         for kind in ('compact','exact'):
             p=self.model(kind,seed=5);ids=np.random.default_rng(5).integers(0,VOCAB,120)

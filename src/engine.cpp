@@ -515,6 +515,8 @@ int zd_export_kv(const zd_session* s,int l,int value,float* o){
             if(value)exact_values(part,sc,x);else exact_keys(part,sc,m.at<float>(m.h.turn)+size_t(p)*2048,x);
             for(int t=0;t<k;t++,o+=HD)for(int d=0;d<HD;d++)o[d]=value?x[t*HD+d]:x[t/16*1024+d*16+t%16];}});
 }
+int zd_names(const zd_model* m,uint32_t* token,float* scale){
+    return guard([&]{need(!m->feed,"needs a model without a memory limit");for(int i=0;i<int(m->h.vocab);i++){const Names& o=*m->table.side<Names>(i/R);token[i]=m->compact?o.number(i%R,m->where.wide):uint32_t(i);scale[i]=m->compact?float(o.scale[i%R])*m->table.unit:m->h.scale;}});}
 int zd_unfold(const zd_model* m,int l,int i,int16_t* o){
     return guard([&]{need(l>=-1&&l<m->h.layers&&i>=0&&i<4&&!m->feed,"invalid matrix, or a model with a memory limit");const Matrix& w=l<0?m->table:m->l[size_t(l)].m[i];const size_t n=size_t(w.t.k)*R;std::vector<int8_t> a(n),b(n);std::vector<uint16_t> list(size_t(w.t.k/4));alignas(16) int32_t sum[R];
         for(int p=0;p<w.t.panels;p++,o+=n){

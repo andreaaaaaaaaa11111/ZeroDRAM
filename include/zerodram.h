@@ -49,6 +49,7 @@ int64_t zd_decode(const zd_model*, const int64_t* ids, int64_t n, char* text, in
 int64_t zd_chat(const zd_model*, const char* const* roles, const char* const* texts, int n, int64_t* ids, int64_t capacity);
 const char* zd_note(const zd_model*); /* JSON: origin and licence of the weights */
 int zd_export_kv(const zd_session*, int layer, int value, float* out); /* [kv heads][length][64] */
+int zd_names(const zd_model*, uint32_t* token, float* scale); /* of the columns of the token table */
 int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out); /* matrix 0..3, layer -1: token table */
 /* Used by the converter and the compressor only, see src/round.cpp and src/pack.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);

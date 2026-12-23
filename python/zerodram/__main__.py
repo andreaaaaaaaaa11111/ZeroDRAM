@@ -2,7 +2,8 @@
 
   convert  SOURCE.onnx OUT.zdram               INT8 model of Hugging Face, every integer unchanged
   samples  MODEL.zdram OUT.npy TEXT [TEXT ..]  rows of tokens for compress, from text files and from the model itself
-  compress SOURCE OUT.zdram --samples ROWS.npy smaller, not identical; SOURCE is a .gguf (Q8_0, F16, F32) or an .onnx file"""
+  compress SOURCE OUT.zdram --samples ROWS.npy smaller, not identical; SOURCE is a .gguf (Q8_0, F16, F32) or an .onnx file
+  repack   MODEL.zdram OUT.zdram [--plain]     the same compact file in the other storage, every number unchanged"""
 import argparse,json,sys,time
 from pathlib import Path
 import numpy as np
@@ -41,15 +42,20 @@ def compress(args):
     t=time.time();log=lambda *x:print(f'{time.time()-t:6.0f} s',*x,file=sys.stderr,flush=True);text=tokenizer(args);m=load(args.source);ids=np.load(args.samples);ids=ids[:,:-1]
     if ids.ndim!=2 or len(ids)<64:raise SystemExit('at least 64 rows of samples are needed, 1000 and more are better')
     size=c.build(args.out,m,ids,args.layers,args.table,args.cache,small=not args.plain,positions=args.positions,text=text,note=dict(kind='compact',**note(args)),log=log);print(json.dumps(dict(bytes=size)))
+def repack(args):
+    from .convert import read_compact,write_compact
+    m,positions,text,info=read_compact(args.model);print(json.dumps(dict(bytes=write_compact(args.out,m,positions,args.theta,not args.plain,text,info))))
 def main():
     p=argparse.ArgumentParser('python -m zerodram',description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter);sub=p.add_subparsers(required=True,metavar='COMMAND')
     def command(name,f,help):q=sub.add_parser(name,help=help,formatter_class=argparse.ArgumentDefaultsHelpFormatter);q.set_defaults(run=f);return q
     a=command('convert',convert,'exact file from an INT8 .onnx');b=command('compress',compress,'compact file');s=command('samples',samples,'token rows for compress')
     for q in (a,b):
-        q.add_argument('source');q.add_argument('out');q.add_argument('--plain',action='store_true',help='larger and faster storage instead of the coded one');q.add_argument('--tokenizer',help='tokenizer.json');q.add_argument('--tokenizer-config',help='tokenizer_config.json');q.add_argument('--positions',type=int,default=8192)
+        q.add_argument('source');q.add_argument('out');q.add_argument('--tokenizer',help='tokenizer.json');q.add_argument('--tokenizer-config',help='tokenizer_config.json');q.add_argument('--positions',type=int,default=8192)
         q.add_argument('--name',help='name of the model, for `zerodram info`');q.add_argument('--license');q.add_argument('--origin')
-    a.add_argument('--theta',type=float,default=1e5,help='base of the rotary embedding')
     b.add_argument('--samples',required=True,help='rows of tokens [N, 257], .npy');b.add_argument('--layers',type=float,default=1.114e-4,help='step of the layer weights: four times larger is one bit less');b.add_argument('--table',type=float,default=1.83e-4,help='step of the token table');b.add_argument('--cache',type=float,default=5.25,help='bits per number of the conversation cache')
     s.add_argument('model');s.add_argument('out');s.add_argument('text',nargs='*');s.add_argument('--windows',type=int,default=24,help='rows from one text');s.add_argument('--prompts',help='file with one question per line');s.add_argument('--chats',type=int,default=0,help='rows written by the model');s.add_argument('--length',type=int,default=256);s.add_argument('--seed',type=int,default=0)
+    r=command('repack',repack,'other storage of a compact file');r.add_argument('model');r.add_argument('out')
+    for q in (a,b,r):q.add_argument('--plain',action='store_true',help='larger and faster storage instead of the coded one')
+    for q in (a,r):q.add_argument('--theta',type=float,default=1e5,help='base of the rotary embedding')
     x=p.parse_args();x.run(x)
 if __name__=='__main__':main()

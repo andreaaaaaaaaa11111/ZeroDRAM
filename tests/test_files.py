@@ -18,6 +18,11 @@ class Files(unittest.TestCase):
             self.write(good+b'x');self.refused(memory);self.write(good);zd.Model(self.path,1,memory=memory).close()
         with self.assertRaises(zd.Error):zd.Model(self.path+'.none')
         with self.assertRaises(zd.Error):zd.Model(self.dir.name)
+    def test_storages(self):
+        """The two storages of a compact file can be made from each other without a trace."""
+        text=sy.tokenizer(np.random.default_rng(5))[0]
+        for small in (True,False):
+            q=self.path+'.other';sy.compact(self.path,seed=5,small=small,text=text);sy.compact(q,seed=5,small=not small,text=text);r=self.path+'.again';m,positions,section,note=cv.read_compact(self.path);cv.write_compact(r,m,positions,small=not small,text=section,note=note or None);self.assertEqual(Path(r).read_bytes(),Path(q).read_bytes())
     def test_wrong_structure(self):
         """Changed bytes under a correct checksum: refused, or used without harm. Meant to run with the address sanitizer too."""
         rng=np.random.default_rng(1);opened=0;ids=rng.integers(0,1024,40)

@@ -1,4 +1,4 @@
-"""Small random models of both kinds, and an independent evaluation of compact files in NumPy."""
+"""Small random models of both kinds, and an independent evaluation of them in NumPy."""
 from pathlib import Path
 import numpy as np
 from zerodram import convert as cv
@@ -70,3 +70,19 @@ class Reference:
             out.append(norm(x)*m['norm'])
         return np.array(out)
     def scores(self,h):q,scale,order=self.m['table'];o=np.empty(len(order));o[order]=(h@q)*scale;return o
+class ExactReference(Reference):
+    """The same for exact files: INT8 weights with one scale per matrix, keys and values that are not rounded."""
+    def __init__(self,m,positions=512,theta=1e5):self.m=m;self.D=len(m['norm']);self.c,self.s=cv.rotary(positions,theta).astype('d');self.kv=m['layers'][0]['k_proj'][0].shape[1]//64;self.H=self.D//64
+    def rope(self,x,t):a,b=x[:32],x[32:];c,s=self.c[t],self.s[t];return np.concatenate([a*c-b*s,b*c+a*s])
+    def run(self,ids):
+        m=self.m;K=[[] for _ in m['layers']];V=[[] for _ in m['layers']];out=[];norm=lambda x:x/np.sqrt((x*x).mean()+1e-5)
+        for t,i in enumerate(ids):
+            x=(m['table'][i].astype('d')-m['zero'])*float(m['scale'])
+            for l,w in enumerate(m['layers']):
+                by=lambda x,k:self.product(x,(w[k][0],float(w[k][1]),0.));a=norm(x)*w['n1'];q,k,v=(by(a,j+'_proj').reshape(-1,64) for j in 'qkv');y=np.empty((self.H,64))
+                K[l].append([self.rope(u,t) for u in k]);V[l].append(v)
+                for h in range(self.H):g=h*self.kv//self.H;z=np.array([k[g] for k in K[l]])@self.rope(q[h],t)*.125;p=np.exp(z-z.max());p/=p.sum();y[h]=p@np.array([v[g] for v in V[l]])
+                x=x+by(y.ravel(),'o_proj');a=norm(x)*w['n2'];g,u=by(a,'gate_proj'),by(a,'up_proj');x=x+by(g/(1+np.exp(-g))*u,'down_proj')
+            out.append(norm(x)*m['norm'])
+        self.cache=[np.array(K).transpose(0,2,1,3),np.array(V).transpose(0,2,1,3)];return np.array(out) # [layers, heads, positions, 64]
+    def scores(self,h):return ((self.m['table'].astype('d')-self.m['zero'])@h)*float(self.m['scale'])

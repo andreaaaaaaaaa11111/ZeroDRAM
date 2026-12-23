@@ -5,7 +5,7 @@ import hashlib,json,os,struct
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
-from .tree import Coder,pack
+from .tree import PANEL,Coder,pack
 HEAD=4096;NAMES=('q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')
 def need(ok,message):
     if not ok:raise ValueError(message)
@@ -46,7 +46,7 @@ def interleave(a,b):
 def norms(q):
     """Lengths of the columns in half precision, never too small."""
     x=np.sqrt((q.astype('i8')**2).sum(0).astype('d'))*(1+2**-50);n=x.astype('<f2');return np.where(n.astype('d')<x,np.nextafter(n,np.float16(np.inf)),n).astype('<f2')
-HEADER='<8s12q'+'q2f'+'10q2f2i32s';DIGEST=struct.calcsize(HEADER)-32
+HEADER='<8s12q'+'q2f'+'10q2f2i32s';DIGEST=struct.calcsize(HEADER)-32;LAYER='<'+'q2f'*4+'2q7fi';VECTORS=('n1','z1','n2','z2','ao','zo','zd')
 class File:
     """Writes one .zdram file, format 5. The layout is described in src/model.hpp."""
     def __init__(self,path):self.path=path;self.f=open(path,'wb');self.at=HEAD;self.small=0
@@ -70,7 +70,7 @@ class File:
     def finish(self,kind,small,dim,hidden,kv,heads,vocab,positions,theta,head,layers,text=None,note=None):
         head=dict(head);n=(positions+15)//16*16
         if kind:t=rotary(128*(positions+127)//128,theta)[:,np.r_[:128,:positions:128]];head.update(cos=self.put(t[0]),sin=self.put(t[1]))
-        rec=[struct.pack('<'+'q2f'*4+'2q7fi',*[x for y in l['m'] for x in y],l['front'],l.get('cache',0),*l.get('scales',[1]*7),0) for l in layers];head['layer']=self.put(b''.join(rec))
+        rec=[struct.pack(LAYER,*[x for y in l['m'] for x in y],l['front'],l.get('cache',0),*l.get('scales',[1]*7),0) for l in layers];head['layer']=self.put(b''.join(rec))
         if text:head['text']=self.put(text)
         if note:b=json.dumps(note,ensure_ascii=False).encode();head['note']=self.put(struct.pack('<I',len(b))+b)
         if not kind:head['turn']=self.put(rotary(n,theta).reshape(2,n//16,16,32).transpose(1,0,3,2),16384) # the last item: with a memory limit only the beginning is read
@@ -92,11 +92,29 @@ def write_compact(path,m,positions=8192,theta=1e5,small=True,text=None,note=None
     q,scale,order=m['table'];place=np.empty(V,'<u4');place[order]=np.arange(V);c,unit=halves(scale);trees=[(q,True,0,side(norms(q),c,order.astype('<u2'),*([(order>>16).astype('<u2')] if V>65536 else [])))];units=[(unit,1.)]
     for w,scale,bias in every[1:]:c,u=halves(scale);b,v=halves(bias);trees.append((w,True,0,side(c,b)));units.append((u,v))
     with File(tmp) as f:
-        at,codes,front=f.trees(trees,[np.concatenate([np.asarray(l[k],'<f2') for k in ('n1','z1','n2','z2','ao','zo','zd')]) for l in m['layers']],'compact',small);at=[(t,*u) for t,u in zip(at,units)]
+        at,codes,front=f.trees(trees,[np.concatenate([np.asarray(l[k],'<f2') for k in VECTORS]) for l in m['layers']],'compact',small);at=[(t,*u) for t,u in zip(at,units)]
         head=dict(table=at[0],codes=codes,place=f.put(place.astype('<u2' if V<=65536 else '<u4')),norm=f.put(m['norm'].astype('f')),input=f.put(m['input'].astype('f')))
         rec=[dict(m=at[4*i+1:4*i+5],front=front[i],cache=f.put(l['cache'].astype('u1'))) for i,l in enumerate(m['layers'])]
         l=m['layers'][0];kv=len(l['cache']);size=f.finish(1,small,D,l['m'][3][0].shape[0],kv,D//64,V,positions,theta,head,rec,text,note)
     verify(tmp,q,[[x[0] for x in l['m']] for l in m['layers']]);os.replace(tmp,path);return size
+def read_compact(path):
+    """The arguments of write_compact from a compact file, number by number."""
+    from .core import Model
+    raw=np.memmap(path,'u1','r');h=struct.unpack(HEADER,raw[:struct.calcsize(HEADER)].tobytes());need(h[1:3]==(5,1),'not a compact file of this version')
+    L,D,M,G,H,V,positions=h[4:11];place,norm,inputs=h[17:20];layer,text,note=h[23:26];get=lambda at,n,kind:np.frombuffer(raw[at:at+n*np.dtype(kind).itemsize].tobytes(),kind)
+    with Model(path,1) as m:
+        def ints(l,i,k,n):x=np.empty((n//32,k//4,32,4),'i2');need(not m.dll.zd_unfold(m.h,l,i,x.ctypes.data),'cannot read the weights');return x.transpose(1,3,0,2).reshape(k,n)
+        def numbers(tree,n,lead): # what lies before the panels
+            step=8 if h[3] else PANEL.itemsize;at=raw[tree:tree+n//32*step].reshape(-1,step)[:,:8].copy().view('<i8')[:,0]-lead;return np.stack([get(a,lead//2,'<f2') for a in at])
+        t=h[13];wide=V>65536;x=numbers(t,V,256 if wide else 192);order=x[:,64:].copy().view('<u2').astype('i8');order=order[:,:32]+(order[:,32:]<<16 if wide else 0);out=dict(table=(ints(-1,0,D,V),x[:,32:64].reshape(-1).astype('d')*h[14],order.reshape(-1)),norm=get(norm,D,'<f4'),input=get(inputs,D,'<f4'),layers=[])
+        size=struct.calcsize(LAYER)
+        for l in range(L):
+            y=struct.unpack(LAYER,raw[layer+l*size:layer+(l+1)*size].tobytes());o=dict(m=[],cache=get(y[13],G*32,'u1').reshape(G,2,16));v=get(y[12],6*D+M,'<f2')
+            for i,(k,n) in enumerate(((D,(H+2*G)*64),(D,D),(D,2*M),(M,D))):q=y[3*i:3*i+3];x=numbers(q[0],n,128);o['m'].append((ints(l,i,k,n),x[:,:32].reshape(-1).astype('d')*q[1],x[:,32:].reshape(-1).astype('d')*q[2]))
+            for i,k in enumerate(VECTORS):o[k]=v[i*D:(i+1)*D] if i<6 else v[6*D:]
+            out['layers'].append(o)
+        info=m.note()
+    n=struct.unpack('<6i',raw[text:text+24].tobytes())[5] if text else 0;return out,positions,raw[text:text+n].tobytes() if text else None,info
 def convert(path,dest,positions=8192,theta=1e5,small=False,text=None,note=None):
     """small: coded storage, smaller and slower. text: see text.py. note: what `info` shows, for example the licence of the model."""
     path,dest=Path(path),Path(dest);m=source(path);D=m['table'].shape[1];V=len(m['table']);first=m['layers'][0]
