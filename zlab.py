@@ -438,11 +438,10 @@ def codes(x):
 class Matrix:
     """A rounded matrix or, for experts, a stack of them: weights are q/4 * a[input] * c[output], plus b."""
 
-    def __init__(self, W, U, a, c, lam):
-        most = (W.abs() / c[:, None]).amax(2)
-        if len(a) == 1:
-            most = most.amax(0, keepdim=True)
-        self.a = a = torch.maximum(a, most / 3800)  # [1 or E, k]
+    def __init__(self, W, U, a, c, lam, fixed=False):
+        if not fixed:
+            a = torch.maximum(a, (W.abs() / c[:, None]).amax(2) / 3800)
+        self.a = a  # [1 or E, k]
         self.c = c  # [E, n]
         self.q, self.kind = rounded(W, U, a, c, lam)
         self.bits = size(self.kind, W.shape[2])
@@ -630,8 +629,10 @@ def compress(files, S, train, test, names, o):
             W, U = fit(xx, xy, L.M[part].float(), o.damp, o.damp)
             if common is None:  # one scale for the inputs of all experts, from the first group
                 u = uses[part] + 1
-                common = step * ((U.diagonal(dim1=1, dim2=2).log() * u[:, None]).sum(0) / u.sum()).exp()[None]
-            ms.append(Matrix(W, U, common, cm[part], o.lam).center(mx, my, mean[None]))
+                common = step * ((U.diagonal(dim1=1, dim2=2).log() * u[:, None]).sum(0) / u.sum()).exp()
+                most = torch.stack([(L.m(e).abs() / cm[e]).amax(1) for e in range(E)]).amax(0)
+                common = torch.maximum(common, most / 3000)[None]
+            ms.append(Matrix(W, U, common, cm[part], o.lam, True).center(mx, my, mean[None]))
             del W, U, xx, xy
         bits = torch.cat([m.bits for m in ms])
         rate.add('m', bits.sum(), L.M.numel())
