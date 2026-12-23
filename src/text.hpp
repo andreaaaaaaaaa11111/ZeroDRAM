@@ -1,4 +1,4 @@
-// Text to tokens and back: byte-level BPE as used by SmolLM2, read from the weight file.
+// Text to tokens and back: byte-level BPE as used by SmolLM2 and Qwen, read from the weight file.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -55,24 +55,39 @@ struct TextFile {
     int32_t bytes;      // of the section
 };
 
+// The same for other models. Token numbers: single bytes, the merges, then from `named` on tokens with a name. The bytes
+// of the single byte tokens and the parts of the merges follow (32 bits, 4-byte aligned), then the names and the
+// default system message. The highest bit of the length of a name: the token is ordinary text. split 1: the text is cut
+// as for Qwen 2, after its characters have been composed.
+struct NamedFile {
+    int32_t mark; // -1. An older section has a positive number here
+    int32_t singles, merges, named, names;
+    int32_t start, end;
+    int32_t split;
+    int32_t bytes;
+};
+
+// The characters that belong together become one, where there is one (the normalisation form C of Unicode).
+std::string composed(std::string_view);
+
 class Text {
 public:
     void open(const uint8_t* section, int64_t bytes, int64_t vocab); // throws if the section is damaged
 
-    bool ready() const { return file != nullptr; }
+    bool ready() const { return singles != nullptr; }
 
     bool same(const Text&) const; // both have the same tokens
     // special: strings of special tokens in the text become these tokens. Leave it off for text that is not trusted.
     void encode(std::string_view text, bool special, std::vector<int64_t>& out) const;
     void decode(int64_t token, std::string& out) const; // special tokens are left out
     void message(std::string_view role, std::string_view text, std::vector<int64_t>& out) const;
+    void begin(std::vector<int64_t>& out) const;  // the default system message, if there is one
     void answer(std::vector<int64_t>& out) const; // the start of the next message of the model
 
-    bool special(int64_t token) const { return token < file->specials; }
-
-    int64_t end() const { return file->end; }
-
-    const std::string& system() const { return prompt; }
+    // Tokens that are not text. All but the first `names` tokens after the merges are unused.
+    bool special(int64_t t) const {
+        return t >= named && (t < named + int64_t(names.size()) ? !spoken[size_t(t - named)] : t >= first + merges);
+    }
 
 private:
     uint32_t part(int64_t token, int side) const {
@@ -82,10 +97,11 @@ private:
 
     uint32_t join(uint32_t a, uint32_t b) const; // token of a pair, 0 if there is none
     void word(std::string_view, std::vector<int64_t>& out) const;
-    const TextFile* file = nullptr;
+    template <class Cut> void split(std::string_view, Cut&&) const;
     const uint8_t *singles = nullptr, *pairs = nullptr;
-    int64_t first = 0; // token of the first merge
-    bool wide = false;
+    // Tokens: with names, single bytes from `lowest` on, merges from `first` on, those around a message.
+    int64_t named = 0, lowest = 0, first = 0, merges = 0, start = 0, end = 0;
+    bool wide = false, modern = false; // modern: as for Qwen 2
 
     // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.
@@ -97,8 +113,9 @@ private:
 
     std::vector<uint16_t> table;
     std::vector<uint8_t> high;
-    uint32_t byte[256] = {};
+    uint32_t byte[256] = {}; // 1 + token of a byte, 0 if there is none
     std::vector<std::string> names;
+    std::vector<bool> spoken; // the token with this name is ordinary text
     std::string prompt;
 };
 } // namespace zd

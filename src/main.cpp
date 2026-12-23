@@ -155,7 +155,10 @@ struct Message {
 
 std::vector<int64_t> prompt(const zd_model* m, const std::string& system, const std::vector<Message>& v) {
     std::vector<int64_t> t;
-    m->text.message("system", system.empty() ? m->text.system() : system, t);
+    if (system.empty())
+        m->text.begin(t);
+    else
+        m->text.message("system", system, t);
     for (auto& x : v) m->text.message(x.role, x.text, t);
     m->text.answer(t);
     return t;

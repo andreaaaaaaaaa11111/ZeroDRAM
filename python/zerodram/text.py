@@ -1,5 +1,6 @@
 """The tokenizer as a section of the weight file, see src/text.hpp. Supported: byte-level BPE with single digits and the
-chat format of SmolLM2, whose tokens are numbered as special tokens, single bytes, then merges by rank."""
+chat format of SmolLM2, whose tokens are numbered as special tokens, single bytes, then merges by rank, and that of Qwen
+2 and 3, with special tokens at the end."""
 import json
 import re
 import struct
@@ -44,12 +45,51 @@ def section(tokens, merges, special, start, end, template):
     return struct.pack('<6i', specials, singles, joins, start, end, 24 + len(body)) + body
 
 
+QWEN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|"
+        r"\s+(?!\S)|\s+")
+
+
+def named(tokens, merges, names, start, end, system=''):
+    """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
+    first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers. system: the message
+    in front of a chat without one."""
+    byte, number = characters(), {t: i for i, t in enumerate(tokens)}
+    singles = len(tokens) - len(merges)
+    need(0 < singles <= 256 and all(len(t) == 1 and t in byte for t in tokens[:singles]), 'single bytes must come first')
+    need(all(a + b == t for (a, b), t in zip(merges, tokens[singles:])), 'merges must be numbered by rank')
+    pairs = np.array([[number[a], number[b]] for a, b in merges], '<u4').reshape(-1, 2)
+    need((pairs.max(1) < np.arange(singles, len(tokens))).all(), 'a merge uses later tokens')
+    first = names[0][0]
+    need(first >= len(tokens) and [n for n, *_ in names] == list(range(first, first + len(names))),
+         'names must follow each other')
+
+    def string(s, spoken=False):
+        return struct.pack('<H', len(s.encode()) | spoken << 15) + s.encode()
+
+    body = bytes(byte[t] for t in tokens[:singles]) + bytes(-singles % 4) + pairs.tobytes()
+    body += b''.join(string(name, not special) for _, name, special in names) + string(system)
+    return struct.pack('<9i', -1, singles, len(merges), first, len(names), start, end, 1, 36 + len(body)) + body
+
+
 def from_json(path, config=None):
     """tokenizer.json and tokenizer_config.json of the Hugging Face release."""
     path = Path(path)
     data = json.loads(path.read_text())
     config = json.loads(Path(config or path.with_name('tokenizer_config.json')).read_text())
     model, steps = data['model'], (data.get('pre_tokenizer') or {}).get('pretokenizers', [])
+    if (data.get('normalizer') or {}).get('type') == 'NFC':
+        need(model['type'] == 'BPE' and len(steps) == 2 and steps[0].get('pattern') == {'Regex': QWEN} and
+             steps[1]['type'] == 'ByteLevel' and not steps[1]['add_prefix_space'], 'expected the pattern of Qwen 2')
+        merges = [tuple(x) if isinstance(x, list) else tuple(x.split(' ')) for x in model['merges']]
+        tokens = [None] * len(model['vocab'])
+        for s, i in model['vocab'].items():
+            tokens[i] = s
+        names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
+        number = {name: i for i, name, _ in names}
+        template = config.get('chat_template') or ''
+        chat = re.search(r"<\|im_start\|>system\\n(You are .*?)<\|im_end\|>", template)
+        need('im_start' in template, 'only the chat format of Qwen is known')
+        return named(tokens, merges, names, number['<|im_start|>'], number['<|im_end|>'], chat[1] if chat else '')
     need(model['type'] == 'BPE' and not data.get('normalizer') and [s['type'] for s in steps] == ['Digits', 'ByteLevel']
          and steps[0]['individual_digits'] and not steps[1]['add_prefix_space'],
          'expected byte-level BPE with single digits')

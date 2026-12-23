@@ -1869,8 +1869,9 @@ void zd_model::open(const char* path, int64_t memory) {
         }
     }
     if (h.text) {
-        inside(h.text, sizeof(TextFile), 8);
-        const int64_t n = at<TextFile>(h.text)->bytes;
+        inside(h.text, sizeof(NamedFile), 8);
+        const int64_t n = at<NamedFile>(h.text)->mark == -1 ? at<NamedFile>(h.text)->bytes
+                                                             : at<TextFile>(h.text)->bytes;
         inside(h.text, n, 8);
         text.open(at<uint8_t>(h.text), n, h.vocab);
     }
@@ -2490,7 +2491,7 @@ int64_t zd_chat(const zd_model* m, const char* const* roles, const char* const* 
         need(m && n > 0, "no messages");
         need(m->text.ready(), "the weight file has no tokenizer");
         std::vector<int64_t> v;
-        if (std::strcmp(roles[0], "system")) m->text.message("system", m->text.system(), v);
+        if (std::strcmp(roles[0], "system")) m->text.begin(v);
         for (int i = 0; i < n; i++) m->text.message(roles[i], texts[i], v);
         m->text.answer(v);
         c = int64_t(v.size());

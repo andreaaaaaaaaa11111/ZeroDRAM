@@ -49,64 +49,209 @@ size_t whole(std::string_view s) {
     return s.size();
 }
 
-void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
-    const auto need = [](bool v) {
-        if (!v) throw std::runtime_error("damaged tokenizer in the weight file");
+// Finds a character in a sorted table of pairs or runs.
+template <size_t N, size_t M> const uint32_t* find(const uint32_t (&t)[N][M], uint32_t c) {
+    const auto* p = std::upper_bound(t, t + N, c, [](uint32_t x, const uint32_t (&row)[M]) { return x < row[0]; });
+    return p == t ? nullptr : p[-1];
+}
+
+// Combining class of a character.
+uint32_t rank(uint32_t c) {
+    const uint32_t* p = c < 0x300 ? nullptr : find(CLASSES, c);
+    return p && c < p[1] ? p[2] : 0;
+}
+
+constexpr uint32_t SYLLABLE = 0xAC00, L = 0x1100, V = 0x1161, T = 0x11A7; // Hangul
+
+void divide(uint32_t c, std::vector<uint32_t>& out) {
+    if (c - SYLLABLE < 11172) {
+        const uint32_t s = c - SYLLABLE;
+        out.push_back(L + s / 588);
+        out.push_back(V + s % 588 / 28);
+        if (s % 28) out.push_back(T + s % 28);
+        return;
+    }
+    if (const uint32_t* p = find(PAIRS, c); p && p[0] == c) {
+        divide(p[1], out);
+        if (p[2]) divide(p[2], out);
+    } else
+        out.push_back(c);
+}
+
+// The character that two others form, or 0.
+uint32_t unite(uint32_t a, uint32_t b) {
+    if (a - L < 19 && b - V < 21) return SYLLABLE + ((a - L) * 21 + b - V) * 28;
+    if (a - SYLLABLE < 11172 && (a - SYLLABLE) % 28 == 0 && b - T - 1 < 27) return a + b - T;
+
+    struct Pair {
+        uint32_t a, b, c;
+
+        bool operator<(const Pair& o) const { return a != o.a ? a < o.a : b < o.b; }
     };
-    need(bytes >= int64_t(sizeof(TextFile)));
-    const TextFile* f = reinterpret_cast<const TextFile*>(p);
-    wide = vocab > 65536;
-    const int64_t one = wide ? 8 : 4;
-    need(f->bytes == bytes && f->specials > 0 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
-         int64_t(f->specials) + f->singles + f->merges == vocab && f->start >= 0 && f->start < f->specials &&
-         f->end >= 0 && f->end < f->specials);
-    int64_t at = sizeof(TextFile);
-    singles = p + at;
-    at += (f->singles + 3) / 4 * 4;
+
+    static const std::vector<Pair> all = [] {
+        std::vector<Pair> v;
+        for (const auto& p : PAIRS)
+            if (p[3]) v.push_back({p[1], p[2], p[0]});
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    const auto p = std::lower_bound(all.begin(), all.end(), Pair{a, b, 0});
+    return p != all.end() && p->a == a && p->b == b ? p->c : 0;
+}
+
+void need(bool v) {
+    if (!v) throw std::runtime_error("damaged tokenizer in the weight file");
+}
+
+std::string composed(std::string_view s) {
+    constexpr uint32_t BYTE = 0x110000; // numbers for bytes that belong to no character
+    bool plain = true;                  // characters below U+0300 stay as they are
+    for (size_t i = 0; i < s.size() && plain;) {
+        const uint32_t c = character(s, i);
+        plain = c < 0x300 || c == BROKEN;
+    }
+    if (plain) return std::string(s);
+    std::vector<uint32_t> v, o;
+    for (size_t i = 0; i < s.size();) {
+        const size_t from = i;
+        const uint32_t c = character(s, i);
+        if (c == BROKEN)
+            v.push_back(BYTE + uint8_t(s[from]));
+        else
+            divide(c, v);
+    }
+    // Marks by their class.
+    for (size_t i = 1; i < v.size(); i++)
+        if (const uint32_t k = rank(v[i]))
+            for (size_t j = i; j && rank(v[j - 1]) > k; j--) std::swap(v[j], v[j - 1]);
+    size_t base = 0;
+    int last = 0; // class of the character before this one, -1 if that is the base
+    bool open = false;
+    for (const uint32_t c : v) {
+        const int k = int(rank(c));
+        if (open && last < k)
+            if (const uint32_t both = unite(o[base], c)) {
+                o[base] = both;
+                continue;
+            }
+        if (!k) {
+            base = o.size();
+            open = true;
+        }
+        last = k ? k : -1;
+        o.push_back(c);
+    }
+    std::string out;
+    out.reserve(s.size());
+    for (const uint32_t c : o) {
+        const auto put = [&](uint32_t b) { out.push_back(char(b)); };
+        if (c >= BYTE)
+            put(c - BYTE);
+        else if (c < 0x80)
+            put(c);
+        else if (c < 0x800) {
+            put(0xC0 | c >> 6);
+            put(0x80 | (c & 63));
+        } else if (c < 0x10000) {
+            put(0xE0 | c >> 12);
+            put(0x80 | (c >> 6 & 63));
+            put(0x80 | (c & 63));
+        } else {
+            put(0xF0 | c >> 18);
+            put(0x80 | (c >> 12 & 63));
+            put(0x80 | (c >> 6 & 63));
+            put(0x80 | (c & 63));
+        }
+    }
+    return out;
+}
+
+void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
+    need(bytes >= int64_t(sizeof(NamedFile)));
+    int64_t count, single, at; // names, single bytes, position
+    modern = reinterpret_cast<const NamedFile*>(p)->mark == -1;
+    if (modern) {
+        const NamedFile* f = reinterpret_cast<const NamedFile*>(p);
+        need(f->bytes == bytes && f->split == 1 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
+             f->names > 0 && int64_t(f->singles) + f->merges <= f->named && int64_t(f->named) + f->names <= vocab);
+        wide = true;
+        count = f->names;
+        single = f->singles;
+        merges = f->merges;
+        named = f->named;
+        lowest = 0;
+        start = f->start - named;
+        end = f->end - named;
+        at = sizeof(NamedFile);
+    } else {
+        const TextFile* f = reinterpret_cast<const TextFile*>(p);
+        need(f->bytes == bytes && f->specials > 0 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
+             int64_t(f->specials) + f->singles + f->merges == vocab);
+        wide = vocab > 65536;
+        count = f->specials;
+        single = f->singles;
+        merges = f->merges;
+        named = 0;
+        lowest = count;
+        start = f->start;
+        end = f->end;
+        at = sizeof(TextFile);
+    }
+    need(start >= 0 && start < count && end >= 0 && end < count);
+    start += named;
+    end += named;
+    const uint8_t* bytes_of = p + at;
+    at += (single + 3) / 4 * 4;
     pairs = p + at;
-    at += f->merges * one;
+    at += merges * (wide ? 8 : 4);
     need(at <= bytes);
-    first = int64_t(f->specials) + f->singles;
-    file = f;
+    first = lowest + single;
     std::fill_n(byte, 256, 0u);
-    for (int i = 0; i < f->singles; i++) byte[singles[i]] = uint32_t(f->specials + i);
+    for (int64_t i = 0; i < single; i++) byte[bytes_of[i]] = uint32_t(lowest + i + 1);
+    bool mark = false;
     const auto text = [&] {
         need(at + 2 <= bytes);
         uint16_t n;
         std::memcpy(&n, p + at, 2);
+        mark = modern && n >> 15;
+        if (modern) n &= 0x7FFF;
         at += 2;
         need(at + n <= bytes);
         at += n;
         return std::string(reinterpret_cast<const char*>(p) + at - n, n);
     };
     names.clear();
-    for (int i = 0; i < f->specials; i++) {
+    spoken.clear();
+    for (int64_t i = 0; i < count; i++) {
         names.push_back(text());
+        spoken.push_back(mark);
         need(!names.back().empty());
     }
     prompt = text();
     need(at == bytes);
     size_t size = 1024;
-    while (size / 4 * 3 < size_t(f->merges)) size *= 2;
-    need(f->merges < 1 << 24);
+    while (size / 4 * 3 < size_t(merges)) size *= 2;
+    need(merges < 1 << 24);
     table.assign(size, 0);
-    high.assign(f->merges < 65535 ? 0 : size, 0);
-    for (int64_t t = first; t < vocab; t++) {
+    high.assign(merges < 65535 ? 0 : size, 0);
+    for (int64_t t = first; t < first + merges; t++) {
         const uint32_t a = part(t, 0), b = part(t, 1);
-        need(a >= uint32_t(f->specials) && b >= uint32_t(f->specials) && a < t && b < t);
+        need(a >= lowest && b >= lowest && a < t && b < t);
         size_t h = slot(a, b);
         while (entry(h)) h = (h + 1) & (size - 1);
         const uint32_t v = uint32_t(t - first) + 1;
         table[h] = uint16_t(v);
         if (!high.empty()) high[h] = uint8_t(v >> 16);
     }
+    singles = bytes_of;
 }
 
 bool Text::same(const Text& o) const {
-    return file && o.file && file->specials == o.file->specials && file->singles == o.file->singles &&
-           file->merges == o.file->merges && file->start == o.file->start && file->end == o.file->end &&
-           wide == o.wide && names == o.names && !std::memcmp(singles, o.singles, size_t(file->singles)) &&
-           !std::memcmp(pairs, o.pairs, size_t(file->merges) * (wide ? 8 : 4));
+    return singles && o.singles && named == o.named && lowest == o.lowest && first == o.first && merges == o.merges &&
+           start == o.start && end == o.end && wide == o.wide && modern == o.modern && names == o.names &&
+           spoken == o.spoken && !std::memcmp(singles, o.singles, size_t(first - lowest)) &&
+           !std::memcmp(pairs, o.pairs, size_t(merges) * (wide ? 8 : 4));
 }
 
 uint32_t Text::join(uint32_t a, uint32_t b) const {
@@ -136,7 +281,7 @@ void Text::word(std::string_view s, std::vector<int64_t>& out) const {
     std::vector<Part> v;
     v.reserve(s.size());
     for (char c : s)
-        if (const uint32_t t = byte[uint8_t(c)]) v.push_back({t, int(v.size()) - 1, int(v.size()) + 1});
+        if (const uint32_t t = byte[uint8_t(c)]) v.push_back({t - 1, int(v.size()) - 1, int(v.size()) + 1});
     if (v.empty()) return;
     v.back().next = -1;
     std::vector<Pair> store;
@@ -157,7 +302,7 @@ void Text::word(std::string_view s, std::vector<int64_t>& out) const {
         if (a.token != p.a || a.next < 0 || v[size_t(a.next)].token != p.b) continue;
         Part& b = v[size_t(a.next)];
         a.token = p.token;
-        b.token = 0;
+        b.token = BROKEN;
         a.next = b.next;
         if (b.next >= 0) v[size_t(b.next)].prev = p.at;
         look(a.prev);
@@ -166,7 +311,62 @@ void Text::word(std::string_view s, std::vector<int64_t>& out) const {
     for (int i = 0; i >= 0; i = v[size_t(i)].next) out.push_back(v[size_t(i)].token);
 }
 
-// Numbers stand alone. The rest is cut by the pattern of GPT-2: 's|'t|'re|'ve|'m|'ll|'d| ?letters| ?others|spaces.
+// Calls cut(first, last) for the characters of every word.
+template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
+    const std::vector<Char> c = characters(text);
+    const size_t n = c.size() - 1;
+    const auto is = [&](size_t i, char x) { return text[c[i].at] == x; };
+    // 's 't 're 've 'm 'll 'd: how many characters?
+    const auto short_form = [&](size_t i) -> size_t {
+        if (!is(i, '\'')) return 0;
+        static constexpr std::string_view tail[] = {"s", "t", "re", "ve", "m", "ll", "d"};
+        for (auto t : tail) {
+            const std::string_view x = text.substr(c[i].at + 1, t.size());
+            if (x == t || (modern && x.size() == t.size() &&
+                           std::equal(x.begin(), x.end(), t.begin(), [](char a, char b) { return (a | 32) == b; })))
+                return 1 + t.size();
+        }
+        return modern && text.substr(c[i].at + 1, 2) == "\u017F" ? 2 : 0; // the long s is an s, too
+    };
+    const auto line = [&](size_t i) { return is(i, '\r') || is(i, '\n'); };
+    for (size_t i = 0, e; i < n; i = e) {
+        const Kind k = c[i].kind;
+        e = i + 1;
+        const auto run = [&](Kind r) {
+            while (e < n && c[e].kind == r) e++;
+        };
+        if (const size_t m = k == OTHER ? short_form(i) : 0) {
+            e = i + m;
+        } else if (k == NUMBER_) { // stands alone
+        } else if (modern) {
+            // One other character and letters, a space and others with the ends of lines after them, spaces up to the
+            // last end of a line, spaces.
+            const Kind next = e < n ? c[e].kind : SPACE_;
+            if (k == LETTER_ || (next == LETTER_ && !line(i)))
+                run(LETTER_);
+            else if (k == OTHER || (is(i, ' ') && next == OTHER)) {
+                run(OTHER);
+                while (e < n && line(e)) e++;
+            } else {
+                run(SPACE_);
+                size_t last = e;
+                while (last > i && !line(last - 1)) last--;
+                if (last > i)
+                    e = last;
+                else if (e < n && e - i > 1) // the last one belongs to the next word
+                    e--;
+            }
+        } else {
+            // The pattern of GPT-2: ?letters| ?others|spaces.
+            const bool space = is(i, ' ') && e < n && (c[e].kind == LETTER_ || c[e].kind == OTHER);
+            run(space ? c[e].kind : k);
+            // The last space belongs to the next word. A number starts a new text.
+            if (!space && k == SPACE_ && e < n && c[e].kind != NUMBER_ && e - i > 1) e--;
+        }
+        cut(c[i].at, c[e].at);
+    }
+}
+
 void Text::encode(std::string_view text, bool special, std::vector<int64_t>& out) const {
     if (special) {
         for (size_t from = 0; from <= text.size();) {
@@ -181,46 +381,22 @@ void Text::encode(std::string_view text, bool special, std::vector<int64_t>& out
             }
             encode(text.substr(from, best - from), false, out);
             if (which < 0) return;
-            out.push_back(which);
+            out.push_back(named + which);
             from = best + names[size_t(which)].size();
         }
         return;
     }
-    const std::vector<Char> c = characters(text);
-    const size_t n = c.size() - 1;
-    const auto cut = [&](size_t a, size_t b) { word(text.substr(c[a].at, c[b].at - c[a].at), out); };
-    for (size_t i = 0, e; i < n; i = e) {
-        const Kind k = c[i].kind;
-        e = i + 1;
-        if (k == NUMBER_) {
-            cut(i, e);
-            continue;
-        }
-        if (text[c[i].at] == '\'') {
-            static constexpr std::string_view tail[] = {"s", "t", "re", "ve", "m", "ll", "d"};
-            size_t m = 0;
-            for (auto t : tail)
-                if (text.substr(c[i].at + 1, t.size()) == t) {
-                    m = t.size();
-                    break;
-                }
-            if (m) {
-                e = i + 1 + m;
-                cut(i, e);
-                continue;
-            }
-        }
-        const bool space = text[c[i].at] == ' ' && i + 1 < n && (c[i + 1].kind == LETTER_ || c[i + 1].kind == OTHER);
-        const Kind r = space ? c[i + 1].kind : k;
-        while (e < n && c[e].kind == r) e++;
-        // The last space belongs to the next word. A number starts a new text.
-        if (!space && k == SPACE_ && e < n && c[e].kind != NUMBER_ && e - i > 1) e--;
-        cut(i, e);
-    }
+    const std::string whole = modern ? composed(text) : std::string();
+    if (modern) text = whole;
+    split(text, [&](size_t a, size_t b) { word(text.substr(a, b - a), out); });
 }
 
 void Text::decode(int64_t t, std::string& out) const {
-    if (t < file->specials || t >= first + file->merges) return;
+    if (t >= named && t < named + int64_t(names.size())) {
+        if (spoken[size_t(t - named)]) out += names[size_t(t - named)];
+        return;
+    }
+    if (t < lowest || t >= first + merges) return;
     // The parts of a merge have lower numbers.
     uint32_t stack[512];
     int n = 0;
@@ -228,7 +404,7 @@ void Text::decode(int64_t t, std::string& out) const {
     while (n) {
         const uint32_t a = stack[--n];
         if (a < first) {
-            out.push_back(char(singles[a - uint32_t(file->specials)]));
+            out.push_back(char(singles[int64_t(a) - lowest]));
             continue;
         }
         if (n > 510) return;
@@ -238,14 +414,18 @@ void Text::decode(int64_t t, std::string& out) const {
 }
 
 void Text::message(std::string_view role, std::string_view text, std::vector<int64_t>& out) const {
-    out.push_back(file->start);
+    out.push_back(start);
     encode(std::string(role) + "\n" + std::string(text), false, out);
-    out.push_back(file->end);
+    out.push_back(end);
     encode("\n", false, out);
 }
 
+void Text::begin(std::vector<int64_t>& out) const {
+    if (!prompt.empty()) message("system", prompt, out);
+}
+
 void Text::answer(std::vector<int64_t>& out) const {
-    out.push_back(file->start);
+    out.push_back(start);
     encode("assistant\n", false, out);
 }
 } // namespace zd

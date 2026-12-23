@@ -345,7 +345,7 @@ private:
                 if (role == "developer") role = "system";
                 if (role != "system" && role != "user" && role != "assistant")
                     throw Refusal{400, "the role must be system, user or assistant"};
-                if (!i && role != "system") m->text.message("system", m->text.system(), prompt);
+                if (!i && role != "system") m->text.begin(prompt);
                 m->text.message(role, content(v->list[i].get("content")), prompt);
             }
             m->text.answer(prompt);
