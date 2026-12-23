@@ -1019,7 +1019,7 @@ def compress(files, S, train, test, names, o):
                     r, g = row[t], share[row[t], slot[t]]
                     v, k = mm(zy(r), e - part.start), r < Nt
                     y, v = zx(r[k]) @ M, gated(v)
-                    hs[-1].append(v)
+                    hs[-1].append(v if L.R is not None else None)  # those of an ordinary layer are too many
                     r, g, v = r[k], g[k], v[k]
                     m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
                 a, b, mu, my = m.moments()
@@ -1039,6 +1039,7 @@ def compress(files, S, train, test, names, o):
                 j = e - part.start
                 for t, v in zip(chunks(len(row), PART), hs[j]):
                     r, g = row[t], share[row[t], slot[t]]
+                    v = mm(zy(r), j) if v is None else v
                     got_.index_add_(0, r, (p(v, j) * g[:, None]).to(small))
                 if out:
                     up = torch.ones(w, device=dev).view(-1, 2, 16)
