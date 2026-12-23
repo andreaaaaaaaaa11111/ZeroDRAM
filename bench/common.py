@@ -30,6 +30,12 @@ def machine():
                    memory=int(output('sysctl', '-n', 'hw.memsize')),
                    low_power=output('sh', '-c', "pmset -g | awk '/lowpowermode/{print $2}'"),
                    power=output('sh', '-c', 'pmset -g batt | head -1'))
+    else:
+        with open('/proc/cpuinfo') as f:
+            names = [x.split(':')[1].strip() for x in f if x.startswith('model name')]
+        out.update(cpu=names[0] if names else platform.machine(), threads=os.cpu_count(),
+                   memory=os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'),
+                   gpu=output('sh', '-c', 'nvidia-smi --query-gpu=name --format=csv,noheader 2>&1'))
     return out
 
 
@@ -58,7 +64,7 @@ def usage(pid):
 
 def call(program, *args):
     """Runs a program and returns its JSON with some counters of the system. A pause of the same length follows, because a
-    computer without a fan gets slower when it is hot."""
+    computer without a fan gets slower when it is hot. For others: ZERODRAM_PAUSE=0."""
     start = time.perf_counter()
     with tempfile.TemporaryFile('w+') as errors:
         p = subprocess.Popen([program or PROGRAM, *args, '--json'], stdout=subprocess.PIPE, stderr=errors, text=True)
@@ -69,7 +75,8 @@ def call(program, *args):
         if p.wait():
             errors.seek(0)
             raise SystemExit(' '.join(args) + ': ' + errors.read())
-    time.sleep(max(1, time.perf_counter() - start))
+    if os.environ.get('ZERODRAM_PAUSE') != '0':
+        time.sleep(max(1, time.perf_counter() - start))
     return dict(json.loads(text), **{k: counted[k] for k in ('disk_read', 'energy_mj') if k in counted})
 
 

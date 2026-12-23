@@ -1,4 +1,4 @@
-/* ZeroDRAM: small language models on arm64 CPUs with very little memory. C interface.
+/* ZeroDRAM: language models in very little memory. C interface.
 
    A function that can fail returns a number other than 0, or NULL, and leaves a message in zd_error() for the calling
    thread. A call that fails or is cancelled never changes a session. All functions may be called from several threads.
@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define ZD_VERSION "1.1.0"
+#define ZD_VERSION "2.0.0"
 
 typedef struct zd_model zd_model;
 typedef struct zd_session zd_session;
