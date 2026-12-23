@@ -167,6 +167,7 @@ template <int N> ARM __m128i arm_insert_left8(__m128i a, __m128i b) {
 template <int N> ARM __m128i arm_insert_right8(__m128i a, __m128i b) {
     return _mm_or_si128(_mm_and_si128(a, _mm_set1_epi8(int8_t(~(255 >> N)))), arm_right8<N>(b));
 }
+template <int N> ARM __m128i arm_join(__m128i a, __m128i b) { return _mm_alignr_epi8(b, a, N); }
 template <int N> ARM __m128i arm_narrow(__m128i a) { // 16 to 8 bits
     const __m128i v = _mm_and_si128(_mm_srli_epi16(a, N), _mm_set1_epi16(255));
     return _mm_packus_epi16(v, v);
@@ -183,7 +184,7 @@ template <int N> ARM __m128i arm_narrow(__m128i a) { // 16 to 8 bits
 #define vrshrq_n_s16(a, n) _mm_srai_epi16(_mm_add_epi16(a, _mm_set1_epi16(1 << ((n) - 1))), n) // far from the limits
 #define vshrn_n_s16(a, n) arm_narrow<n>(a)
 #define vshrn_high_n_s16(r, a, n) _mm_unpacklo_epi64(r, arm_narrow<n>(a))
-#define vextq_u8(a, b, n) _mm_alignr_epi8(b, a, n)
+#define vextq_u8(a, b, n) arm_join<n>(a, b)
 #define vdupq_lane_u32(a, n) _mm_shuffle_epi32(a, (n) * 0x55)
 #define vld1_lane_u32(p, a, n) _mm_insert_epi32(a, int32_t(arm_word(p)), n)
 #define vst1_lane_u32(p, a, n) arm_word(p, uint32_t(_mm_extract_epi32(a, n)))
@@ -200,6 +201,20 @@ ARM __m128i vqshlq_s8(__m128i a, __m128i n) {
     const __m256i p = _mm256_mullo_epi16(_mm256_cvtepi8_epi16(a), _mm256_cvtepu8_epi16(f));
     return _mm_packs_epi16(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
 }
+
+// Two vectors side by side.
+ARM __m256i vandq_u8(__m256i a, __m256i b) { return _mm256_and_si256(a, b); }
+ARM __m256i veorq_u8(__m256i a, __m256i b) { return _mm256_xor_si256(a, b); }
+template <int N> ARM __m256i arm_left8(__m256i a) {
+    return _mm256_and_si256(_mm256_slli_epi16(a, N), _mm256_set1_epi8(int8_t(255 << N)));
+}
+template <int N> ARM __m256i arm_right8(__m256i a) {
+    return _mm256_and_si256(_mm256_srli_epi16(a, N), _mm256_set1_epi8(int8_t(255 >> N)));
+}
+template <int N> ARM __m256i arm_insert_right8(__m256i a, __m256i b) {
+    return _mm256_or_si256(_mm256_and_si256(a, _mm256_set1_epi8(int8_t(~(255 >> N)))), arm_right8<N>(b));
+}
+template <int N> ARM __m256i arm_join(__m256i a, __m256i b) { return _mm256_alignr_epi8(b, a, N); }
 
 // Wider and narrower lanes.
 ARM __m128i vmovl_u8(__m128i a) { return _mm_cvtepu8_epi16(a); }

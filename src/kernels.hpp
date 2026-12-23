@@ -91,7 +91,7 @@ struct Isa {
     void (*pack)(const uint8_t* x, int rows, size_t k, uint8_t* xp);
     // Products of rows, packed 32 by 32, with panels: acc [panels][rows, a multiple of 32][32].
     void (*tiles)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
-    // The same for signed codes.
+    // The same for signed codes, but never -128.
     void (*scores)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
     // Every two of up to 32 rows are the digits of one: 128*first+second, into acc [panels][16][32].
     void (*pairs)(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panels, int32_t* acc);
@@ -117,6 +117,7 @@ void neon_floats(const int32_t* acc, int rows, Columns, const int32_t* shift, co
 void neon_whole(const int32_t* acc, int rows, const int32_t* sum, const int32_t* shift, int32_t* out, size_t stride);
 const Isa* scalar_isa();
 const Isa* neon_isa();
+const Isa* fast_isa(const Isa& other); // x86-64: AVX2, and the rest from the other one
 const Isa* sme_isa(); // nullptr without SME2 and 512-bit streaming vectors
 
 // One query, and three queries [3][64] at once with s: [3][stride].

@@ -27,4 +27,40 @@ void grid_dot(const Tree&, int panel, int rows, const Row*, int32_t* acc);
 int grid_unfold(const Tree&, int panel, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second);
 void grid_row(const Tree&, int panel, int column, int16_t* out);
 bool grid_check(const Tree&, int panel, int64_t from, int64_t to);
+
+// f.operator()<bits, t>(first group, group numbers, blocks, data) for all blocks of a panel, sorted by kind.
+template <class Fn> inline void blocks(const Tree& t, int panel, Fn&& f) {
+    const uint8_t* p = t.base + size_t(t.grid[panel]) * 16;
+    for (int first = 0; first < t.k / 4; first += SECTION) {
+        const uint16_t* count = reinterpret_cast<const uint16_t*>(p);
+        const uint8_t* group = p + 2 * KINDS;
+        int n = 0;
+        for (int i = 0; i < KINDS; i++) n += count[i];
+        p = group + (n + 15) / 16 * 16;
+        const auto run = [&]<int I>() {
+            constexpr Kind K = KIND[I];
+            const int c = count[I];
+            if (!c) return;
+            f.template operator()<K.bits, K.by>(first, group, c, p);
+            group += c;
+            p += size_t(c) * 16 * (K.bits - 1);
+        };
+        run.template operator()<0>();
+        run.template operator()<1>();
+        run.template operator()<2>();
+        run.template operator()<3>();
+        run.template operator()<4>();
+        run.template operator()<5>();
+        run.template operator()<6>();
+        run.template operator()<7>();
+        run.template operator()<8>();
+        run.template operator()<9>();
+        run.template operator()<10>();
+        run.template operator()<11>();
+        run.template operator()<12>();
+        run.template operator()<13>();
+        run.template operator()<14>();
+        run.template operator()<15>();
+    }
+}
 } // namespace zd

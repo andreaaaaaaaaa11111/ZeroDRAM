@@ -488,7 +488,10 @@ void pv(const float* p, size_t stride, int rows, const float* v, size_t n, float
 
 const Isa fast{"neon", 128, turn, tiles<false>, tiles<true>, tiles<true, true>, qk, pv},
     ref{"scalar", 0, turn, slow<false>, slow<true>, slow_pairs, qk, pv};
+} // namespace
 
+#if defined(__aarch64__)
+namespace {
 template <int N> void score(const int8_t* x, size_t k, size_t next, const int8_t* w, int32_t* acc, size_t stride) {
     // 16 columns at a time keep every sum in a register.
     for (int h = 0; h < 2; h++) {
@@ -521,6 +524,7 @@ void neon_scores(const int8_t* x, int rows, size_t k, size_t next, const int8_t*
                  : score<3>)(x + size_t(r) * next, k, next, w + p * step, acc + size_t(r) * stride + p * R, stride);
         }
 }
+#endif
 
 void cache_read(const Stream& s, const uint8_t* record, int8_t* out, Strides d) {
     for (int g = 0; g < 16; g++) {
@@ -773,7 +777,11 @@ void neon_qk3(const float* q, const float* keys, size_t panels, float* s, size_t
     }
 }
 
+#if defined(__aarch64__)
 const Isa* neon_isa() { return &fast; }
+#else
+const Isa* neon_isa() { return fast_isa(fast); }
+#endif
 
 const Isa* scalar_isa() { return &ref; }
 } // namespace zd

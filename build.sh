@@ -46,7 +46,7 @@ compile() { # NAME FLAGS
     "$cxx" "${flags[@]}" "${@:2}" -c "src/$1.cpp" -o "$obj/$1.o" &
     jobs+=($!)
 }
-for f in engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
+for f in avx2 engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 bad=0

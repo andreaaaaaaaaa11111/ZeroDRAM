@@ -11,6 +11,8 @@
 
 namespace zd {
 #if defined(__aarch64__)
+template <class V> inline V same(uint8_t x) { return vdupq_n_u8(x); }
+
 // Does the CPU round to the nearest number, and keep the smallest ones?
 inline bool plain_floats() {
     uint64_t v;
@@ -43,6 +45,13 @@ inline uint32_t crc32c(const uint8_t* p, size_t n) {
     return ~c;
 }
 #else
+template <class V> inline V same(uint8_t x) {
+    if constexpr (sizeof(V) == 32)
+        return _mm256_set1_epi8(int8_t(x));
+    else
+        return vdupq_n_u8(x);
+}
+
 inline bool plain_floats() { return !(_mm_getcsr() & 0xe040); }
 
 inline void relax() { _mm_pause(); }

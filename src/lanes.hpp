@@ -4,11 +4,10 @@
 #include <cstdint>
 
 namespace zd {
-// A b-bit block is b vectors: vector i keeps lane i in its low bits, the spare high bits hold the other lanes.
-template <int B> inline void unpack(const uint8_t* p, uint8x16_t* o) {
-    uint8x16_t v[B];
-    for (int i = 0; i < B; i++) v[i] = vld1q_u8(p + 16 * i);
-    const uint8x16_t m = vdupq_n_u8(uint8_t((1 << B) - 1));
+// A b-bit block is b vectors: vector i keeps lane i in its low bits, the spare high bits hold the other lanes. V: one
+// vector, or more side by side, each with a block of its own.
+template <int B, class V> inline __attribute__((always_inline)) void spread(const V* v, V* o) {
+    const V m = same<V>(uint8_t((1 << B) - 1));
     if constexpr (B == 8) {
         for (int i = 0; i < 8; i++) o[i] = v[i];
     } else if constexpr (B == 1) {
@@ -24,7 +23,7 @@ template <int B> inline void unpack(const uint8_t* p, uint8x16_t* o) {
         for (int i = 0; i < B; i++) o[i] = vandq_u8(v[i], m);
         // The spare lanes are split, most significant part first. Each SRI inserts the next part, a final shift aligns.
         if constexpr (B == 7) {
-            uint8x16_t x = vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(v[0], v[1], 1), v[2], 2), v[3], 3);
+            V x = vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(v[0], v[1], 1), v[2], 2), v[3], 3);
             x = vsriq_n_u8(vsriq_n_u8(vsriq_n_u8(x, v[4], 4), v[5], 5), v[6], 6);
             o[7] = vshrq_n_u8(x, 1);
         } else if constexpr (B == 6)
@@ -47,6 +46,12 @@ template <int B> inline void unpack(const uint8_t* p, uint8x16_t* o) {
                 o[6 + i] = vshrq_n_u8(v[i], 6);
             }
     }
+}
+
+template <int B> inline void unpack(const uint8_t* p, uint8x16_t* o) {
+    uint8x16_t v[B];
+    for (int i = 0; i < B; i++) v[i] = vld1q_u8(p + 16 * i);
+    spread<B>(v, o);
 }
 
 // The inverse.

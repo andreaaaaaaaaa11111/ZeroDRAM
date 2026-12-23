@@ -9,42 +9,6 @@
 
 namespace zd {
 namespace {
-// f.operator()<bits, t>(first group, group numbers, blocks, data) for all blocks of a panel, sorted by kind.
-template <class Fn> inline void visit(const Tree& t, int panel, Fn&& f) {
-    const uint8_t* p = t.base + size_t(t.grid[panel]) * 16;
-    for (int first = 0; first < t.k / 4; first += SECTION) {
-        const uint16_t* count = reinterpret_cast<const uint16_t*>(p);
-        const uint8_t* group = p + 2 * KINDS;
-        int n = 0;
-        for (int i = 0; i < KINDS; i++) n += count[i];
-        p = group + (n + 15) / 16 * 16;
-        const auto run = [&]<int I>() {
-            constexpr Kind K = KIND[I];
-            const int c = count[I];
-            if (!c) return;
-            f.template operator()<K.bits, K.by>(first, group, c, p);
-            group += c;
-            p += size_t(c) * 16 * (K.bits - 1);
-        };
-        run.template operator()<0>();
-        run.template operator()<1>();
-        run.template operator()<2>();
-        run.template operator()<3>();
-        run.template operator()<4>();
-        run.template operator()<5>();
-        run.template operator()<6>();
-        run.template operator()<7>();
-        run.template operator()<8>();
-        run.template operator()<9>();
-        run.template operator()<10>();
-        run.template operator()<11>();
-        run.template operator()<12>();
-        run.template operator()<13>();
-        run.template operator()<14>();
-        run.template operator()<15>();
-    }
-}
-
 // y+2^(b-1) of a block. 8 bits: minus 128. More bits: o has the lowest 7, h the others.
 template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t* p, uint8x16_t* o, uint8x16_t* h) {
     constexpr int L = B > 8 ? 6 : B - 1;
@@ -77,6 +41,10 @@ template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t*
     if constexpr (B > 8) unpack<B - 7>(p + 16 * L, h);
 }
 
+} // namespace
+
+#if defined(__aarch64__)
+namespace {
 // The sum of x*t*(2y+1) is 4 (t = 2) or 6 (t = 3) times that of x*v, for v as in lanes(), plus this times the sum of x.
 template <int B, int T> constexpr int64_t REST = B == 8 ? 2 * T - T : -T * ((int64_t(1) << B) - 1);
 
@@ -93,7 +61,7 @@ inline int8x16_t four(const int8_t* x) { return vreinterpretq_s8_s32(vld1q_dup_s
 void one(const Tree& t, int panel, const Row& x, int32_t* acc) {
     int32x4_t sum[3][8] = {};
     int64_t fix = 0;
-    visit(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
+    blocks(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
         int32x4_t a[8];
         std::memcpy(a, sum[T - 2], sizeof a);
         const int8_t *y = x.x + 4 * first, *z = x.rest + 4 * first;
@@ -160,7 +128,7 @@ void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
     int32x4_t sum[3][FEW][8];
     int64_t fix[FEW] = {};
     for (auto& s : sum) std::memset(s, 0, size_t(rows) * sizeof s[0]);
-    visit(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
+    blocks(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
         for (int b = 0; b < n; b += SOME) {
             alignas(64) uint8_t w[2][SOME * 128];
             const int c = std::min(SOME, n - b);
@@ -187,13 +155,14 @@ void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
         close(own, fix[r], acc + R * r);
     }
 }
+#endif
 
 int grid_unfold(const Tree& t, int panel, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second) {
     std::memset(first, 0, size_t(t.k) * R);
     int32x4_t s[2][8] = {};
     const int8x16_t unit = vdupq_n_s8(1);
     int count = 0;
-    visit(t, panel, [&]<int B, int T>(int from, const uint8_t* group, int n, const uint8_t* p) {
+    blocks(t, panel, [&]<int B, int T>(int from, const uint8_t* group, int n, const uint8_t* p) {
         constexpr int M = (1 << B) - 1;
         for (int i = 0; i < n; i++, p += 16 * (B - 1)) {
             const int g = from + group[i];
@@ -236,7 +205,7 @@ int grid_unfold(const Tree& t, int panel, int8_t* first, int32_t* sum, uint16_t*
 
 void grid_row(const Tree& t, int panel, int column, int16_t* out) {
     std::memset(out, 0, size_t(t.k) * 2);
-    visit(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
+    blocks(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
         for (int i = 0; i < n; i++, p += 16 * (B - 1)) {
             uint8x16_t o[8], h[8];
             lanes<B>(p, o, h);
