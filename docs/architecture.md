@@ -23,8 +23,8 @@ is short, because they can be read again from the file.
 With `--memory`, as many pieces of the file as the limit allows are held in memory. The rest is read again for every pass. A pass
 uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into
 three slots (four if the limit leaves room), and a slot is free again as soon as its last block was multiplied. The reads bypass the
-cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured,
-pieces of 256 KB made the disk five times slower.
+cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured, a
+pass took a quarter longer with pieces of 256 KB, and the disk was not faster with larger ones.
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
 pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
