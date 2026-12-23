@@ -468,7 +468,7 @@ int64_t footprint_peak(const zd_model* m) { return m->feed ? memory("VmHWM:") : 
 #endif
 
 std::string report(zd_model* m, Scheduler& s) {
-    int64_t v[8], d[8] = {};
+    int64_t v[12], d[12] = {};
     zd_stats(m, v);
     if (s.helper()) zd_stats(s.helper(), d);
     const auto t = s.totals();

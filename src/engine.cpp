@@ -1,4 +1,5 @@
 // The forward pass, opening of weight files, sessions, and the C interface.
+#include "card.hpp"
 #include "experts.hpp"
 #include "session.hpp"
 #include "sha.hpp"
@@ -102,6 +103,12 @@ zd_model::zd_model() = default;
 zd_model::~zd_model() = default;
 
 zd_session::zd_session(zd_model* model, int c) : m(model), limit(c), cap((c + R - 1) / R * R) {
+    if (m->card) {
+        std::lock_guard<std::mutex> g(m->pass);
+        sure((*m->card)->open(cap, &cache));
+        m->refs.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     kv = Map(m->spill ? open_size() : m->compact ? size_t(cap / R) * m->segment : size_t(region(int(m->h.layers))));
     if (!m->compact) start.resize(size_t(m->h.layers) * size_t(cap / R + 1));
     if (m->spill) {
@@ -118,7 +125,17 @@ zd_session::zd_session(zd_model* model, int c) : m(model), limit(c), cap((c + R 
     m->refs.fetch_add(1, std::memory_order_relaxed);
 }
 
+zd_session::~zd_session() {
+    if (file >= 0) close(file);
+    if (cache >= 0) {
+        std::lock_guard<std::mutex> g(m->pass);
+        (*m->card)->close(cache);
+    }
+    zd_close(m);
+}
+
 size_t zd_session::bytes() const {
+    if (m->card) return size_t((*m->card)->bytes(n));
     const int panels = (n + R - 1) / R;
     if (m->compact) return size_t(panels) * m->segment;
     size_t sum = 0;
@@ -357,29 +374,34 @@ struct Decoder {
                     out, size_t(stride), add);
     }
 
+    // The row of the input table for a token, compact files.
+    void token(int64_t id, float* y) {
+        alignas(16) int16_t e[8192];
+        const F u = vdupq_n_f32(m.first.t.panels ? m.column(m.first, int(m.seat[id]), e)
+                                                 : m.column(m.table, int(m.where[id]), e));
+        const float* in = m.at<float>(m.h.input);
+        for (int d = 0; d < D; d += 4)
+            vst1q_f32(y + d, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(e + d))), vmulq_f32(vld1q_f32(in + d), u)));
+    }
+
     void embed(int first, int c, float* out, Range* v) {
         const F sc = vdupq_n_f32(m.h.scale);
-        const float *n1 = m.l[0].n1, *in = m.at<float>(m.h.input);
+        const float* n1 = m.l[0].n1;
         alignas(16) int16_t e[8192];
         for (int r = 0; r < c; r++) {
             const int64_t id = line[size_t(first + r)].token;
-            float unit;
-            try {
-                unit = m.first.t.panels ? m.column(m.first, int(m.seat[id]), e)
-                                        : m.column(m.table, int(m.compact ? m.where[id] : id), e);
-            } catch (...) {
-                broken = true;
-                return;
-            }
             float *y = x + size_t(first + r) * size_t(D), *b = out + size_t(r) * size_t(D);
             if (m.compact) {
-                const F u = vdupq_n_f32(unit);
-                for (int d = 0; d < D; d += 4)
-                    vst1q_f32(y + d,
-                              vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(e + d))), vmulq_f32(vld1q_f32(in + d), u)));
+                try {
+                    token(id, y);
+                } catch (...) {
+                    broken = true;
+                    return;
+                }
                 norm(y, m.l[0].h1, m.l[0].z1, b, 1, D, m.h.eps, v + r);
                 continue;
             }
+            m.column(m.table, int(id), e);
             // Squares in the order of the reference.
             const int16x8_t off = vdupq_n_s16(int16_t(m.table.t.top));
             F s[2] = {vdupq_n_f32(0), vdupq_n_f32(0)};
@@ -1416,8 +1438,43 @@ struct Decoder {
             }
     }
 
+    // The pass on a GPU. The table of the input tokens stays in the file, so its rows come from here.
+    void graphics(const int32_t* cancel) {
+        Gpu& gpu = *m.card->operator->();
+        n = int(line.size());
+        const size_t wide = size_t(D), all = 2 * size_t(n) * wide * 4;
+        if (z.work.n < all) z.work = Map(all);
+        x = reinterpret_cast<float*>(z.work.p);
+        float* last = x + size_t(n) * wide;
+        z.pool.run((n + 15) / 16, [&](int i, int) {
+            try {
+                for (int r = 16 * i; r < std::min(n, 16 * i + 16); r++)
+                    token(line[size_t(r)].token, x + size_t(r) * wide);
+            } catch (...) {
+                broken = true;
+            }
+        });
+        need(!broken, "the weight file is damaged or cannot be read");
+        if (m.store) m.store->clear();
+        std::vector<GpuRow> row;
+        for (int r = 0; r < n; r++) {
+            const Line& q = line[size_t(r)];
+            row.push_back({q.s->cache, q.pos, q.place, q.way ? q.s->n : q.pos, q.way,
+                           q.hidden ? last + size_t(r) * wide : nullptr});
+        }
+        for (int at = 0, c; at < n; at += c) {
+            c = std::min(gpu.rows(), n - at);
+            sure(gpu.pass(row.data() + at, c, x + size_t(at) * wide, cancel));
+        }
+        Range v;
+        for (int r = 0; r < n; r++)
+            if (float* o = line[size_t(r)].hidden)
+                norm(last + size_t(r) * wide, m.at<float>(m.h.norm), o, 1, D, m.h.eps, &v);
+    }
+
     // Runs the pass for the rows in line. Rows of a session follow each other.
     void go(const int32_t* cancel) {
+        if (m.card) return graphics(cancel);
         int far = 0;
         for (auto& i : line) far = std::max(far, i.pos + 1);
         m.reach(far);
@@ -1712,7 +1769,7 @@ void zd_model::reach(int positions) {
 // memory: limit for weights and working space in bytes, 0 for none. Without a limit the file is mapped, so its pages
 // belong to the system and all processes share them. Otherwise some weights stay in memory and the others are read in
 // every pass.
-void zd_model::open(const char* path, int64_t memory) {
+void zd_model::open(const char* path, int64_t memory, bool graphics) {
     struct Handle {
         int n;
 
@@ -2014,7 +2071,7 @@ void zd_model::open(const char* path, int64_t memory) {
             batch *= 2;
             slots = 4;
         }
-        const double share = std::max(0., double(memory - least) / sum);
+        const double share = graphics ? 0 : std::max(0., double(memory - least) / sum);
         // Evenly spread, so reading overlaps with computing.
         for (size_t i = 0; i < piece.size(); i++) {
             const size_t n = room(piece[i]);
@@ -2139,17 +2196,24 @@ extern "C" {
 const char* zd_error(void) { return message.c_str(); }
 }
 
-zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks) {
+zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks, int gpu, int64_t gpu_memory) {
     zd_model* out = nullptr;
     guard([&] {
-        need(path && threads >= 0 && threads <= 64 && !(flags & ~15) && memory >= 0, "invalid arguments");
+        need(path && threads >= 0 && threads <= 64 && !(flags & ~15) && memory >= 0 && gpu_memory >= 0,
+             "invalid arguments");
+        need(gpu < 0 || !(flags & ZD_DISK), "conversations cannot be on the disk and on a GPU");
         std::unique_ptr<zd_model> m(new zd_model);
         m->threads = threads;
         m->flags = flags;
         m->talks = talks;
         m->fault = flags & ZD_FAULT;
         m->isa = flags & ZD_SCALAR ? scalar_isa() : flags & ZD_NEON || !sme_isa() ? neon_isa() : sme_isa();
-        m->open(path, memory);
+        m->open(path, memory, gpu >= 0);
+        if (gpu >= 0) {
+            need(m->h.kind == 2, "only files of large models can use a GPU");
+            m->card.reset(new Card(*m, gpu, gpu_memory));
+            m->batch = (*m->card)->rows();
+        }
         if (flags & ZD_DISK) {
             need(Cipher::usable(), "conversations on the disk need a CPU with AES instructions");
             m->spill.reset(new Spill(*m));
@@ -2176,6 +2240,10 @@ int64_t least_memory(const char* path, int threads, int flags, int talks) {
 extern "C" {
 zd_model* zd_open(const char* path, int threads, int flags, int64_t memory) {
     return open_model(path, threads, flags, memory, 1);
+}
+
+zd_model* zd_open_gpu(const char* path, int threads, int flags, int64_t memory, int gpu, int64_t gpu_memory) {
+    return open_model(path, threads, flags, memory, 1, gpu, gpu_memory);
 }
 
 void zd_close(zd_model* m) {
@@ -2222,7 +2290,7 @@ int zd_info(const zd_model* m, int64_t* o) {
     return 0;
 }
 
-const char* zd_tier(const zd_model* m) { return m->isa->name; }
+const char* zd_tier(const zd_model* m) { return m->card ? (*m->card)->name() : m->isa->name; }
 
 zd_session* zd_session_open(zd_model* m, int cap) {
     zd_session* s = nullptr;
@@ -2325,7 +2393,10 @@ int zd_keep(zd_session* s, const int32_t* lane, int count) {
             need(lane[i] >= 0 && lane[i] < int(s->parent.size()) &&
                      s->parent[size_t(lane[i])] == (i ? lane[i - 1] : -1),
                  "the session has no such branch");
-        {
+        if (s->m->card) {
+            std::lock_guard<std::mutex> g(s->m->pass);
+            sure((*s->m->card)->keep(s->cache, s->n, lane, count));
+        } else {
             Lease z(s->m);
             Decoder d(*s->m, *z);
             d.keep(*s, lane, count);
@@ -2342,6 +2413,13 @@ zd_session* zd_fork(const zd_session* s) {
         b.take(const_cast<zd_session*>(s));
         std::unique_ptr<zd_session> o(new zd_session(s->m, s->limit));
         o->start = s->start;
+        if (s->m->card) {
+            std::lock_guard<std::mutex> g(s->m->pass);
+            sure((*s->m->card)->copy(s->cache, o->cache, s->n));
+            o->n = s->n;
+            c = o.release();
+            return;
+        }
         if (s->file >= 0) {
             std::vector<uint8_t> part(size_t(1) << 20);
             o->stamp = s->stamp;
@@ -2388,6 +2466,16 @@ int zd_export_kv(const zd_session* s, int l, int value, float* o) {
         const zd_model& m = *s->m;
         need(l >= 0 && l < m.h.layers, "invalid layer");
         const int G = int(m.h.kv);
+        if (m.card) {
+            std::lock_guard<std::mutex> pass(s->m->pass);
+            std::vector<int8_t> b(size_t(s->n) * size_t(m.hd));
+            std::vector<float> scale(static_cast<size_t>(s->n));
+            for (int g = 0; g < G; g++) {
+                sure((*m.card)->read(s->cache, l, g, value, s->n, b.data(), scale.data()));
+                for (size_t i = 0; i < b.size(); i++) *o++ = scale[i / size_t(m.hd)] * float(b[i]);
+            }
+            return;
+        }
         std::vector<uint8_t> raw(m.most);
         const Layer& f = m.l[size_t(l)];
         for (int g = 0; g < G; g++)
@@ -2507,7 +2595,19 @@ int64_t zd_chat(const zd_model* m, const char* const* roles, const char* const* 
 const char* zd_note(const zd_model* m) { return m->note.c_str(); }
 
 int zd_stats(zd_model* m, int64_t* o) {
-    std::fill_n(o, 8, 0);
+    std::fill_n(o, 12, 0);
+    if (m->store) {
+        o[8] = m->store->uses;
+        o[9] = m->store->reads;
+    }
+    if (m->card) {
+        std::lock_guard<std::mutex> g(m->pass);
+        int64_t v[4];
+        (*m->card)->stats(v);
+        o[8] = v[2];
+        o[10] = v[0];
+        o[11] = v[3];
+    }
     std::lock_guard<std::mutex> g(m->lock);
     o[0] = m->h.bytes;
     for (auto& s : m->idle) {

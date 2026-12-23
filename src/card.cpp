@@ -1,0 +1,95 @@
+// See card.hpp.
+#include "card.hpp"
+#include "experts.hpp"
+#include <cstdlib>
+#include <dlfcn.h>
+using namespace zd;
+
+namespace {
+// The library for NVIDIA GPUs lies beside this one. It is another file, because it needs the driver of the GPU.
+void* driver() {
+    std::string path;
+    if (const char* p = std::getenv("ZERODRAM_CUDA"))
+        path = p;
+    else {
+        Dl_info here;
+        need(dladdr(reinterpret_cast<void*>(driver), &here) && here.dli_fname, "cannot find the library for the GPU");
+        path = here.dli_fname;
+        const size_t end = path.rfind('/');
+        path = (end == std::string::npos ? "./" : path.substr(0, end + 1)) + "libzerodram_cuda.so";
+    }
+    void* p = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!p) fail(("cannot use a GPU: " + std::string(dlerror())).c_str());
+    return p;
+}
+} // namespace
+
+Card::Card(zd_model& m, int number, int64_t memory) : library(driver()) {
+    const Header& h = m.h;
+    const auto start = reinterpret_cast<decltype(&zd_gpu)>(dlsym(library, "zd_gpu"));
+    need(start, "this library for the GPU is another version");
+    const int G = int(h.kv), S = m.hd / 4;
+    const auto matrix = [](const Matrix& w) {
+        return GpuMatrix{w.t.grid, w.t.k, w.t.panels, w.unit, w.base};
+    };
+    GpuModel o{};
+    o.layers = int(h.layers);
+    o.dim = int(h.dim);
+    o.hidden = int(h.hidden);
+    o.kv = G;
+    o.heads = int(h.heads);
+    o.head = m.hd;
+    o.vocab = int(h.vocab);
+    o.experts = int(h.experts);
+    o.top = int(h.top);
+    o.eps = h.eps;
+    o.from = HEAD;
+    o.to = h.small;
+    std::vector<GpuLayer> layer(m.l.size());
+    std::vector<float> vectors(m.l.size() * (m.vectors / 2)), limit, fine;
+    std::vector<int32_t> up;
+    std::vector<float16_t> front(m.vectors / 2);
+    for (size_t l = 0; l < layer.size(); l++) {
+        const Layer& y = m.l[l];
+        for (int i = 0; i < 4; i++) layer[l].m[i] = matrix(y.m[i]);
+        m.read(y.front, m.vectors, front.data());
+        float* v = vectors.data() + l * front.size();
+        for (size_t i = 0; i < front.size(); i++) v[i] = float(front[i]);
+        layer[l].vectors = v;
+        for (const Slot& s : y.slot)
+            for (const Stream* c : {s.k, s.v})
+                for (int i = 0; i < S; i++) {
+                    limit.push_back(c[i / 16].limit[i % 16]);
+                    fine.push_back(c[i / 16].fine[i % 16]);
+                    up.push_back(8 - c[i / 16].bits[i % 16]);
+                }
+    }
+    for (size_t l = 0, n = size_t(2 * G * S); l < layer.size(); l++) {
+        layer[l].limit = limit.data() + l * n;
+        layer[l].fine = fine.data() + l * n;
+        layer[l].up = up.data() + l * n;
+    }
+    o.layer = layer.data();
+    o.table = matrix(m.table);
+    o.names = m.table.lead;
+    o.cos = m.at<float>(h.cos);
+    o.sin = m.at<float>(h.sin);
+    o.turns = int(128 + (h.positions + 127) / 128);
+    if (h.experts) {
+        const ExpertFile* e = m.at<ExpertFile>(h.expert);
+        for (int64_t i = 0; i < h.layers * h.experts; i++) bytes.push_back(e[i].bytes);
+        o.bytes = bytes.data();
+    }
+    o.memory = memory;
+    o.positions = int(std::min<int64_t>(m.talks * h.positions, 1 << 17));
+    o.self = &m;
+    o.read = [](void* self, int64_t at, size_t n, uint8_t* to) { static_cast<zd_model*>(self)->read(at, n, to); };
+    o.take = [](void* self, int e) { return static_cast<zd_model*>(self)->store->take(e); };
+    o.drop = [](void* self, int e) { static_cast<zd_model*>(self)->store->drop(e); };
+    o.plan = [](void* self, const int* e, int n) { static_cast<zd_model*>(self)->store->plan(e, n, true); };
+    sure(start(&o, number, &gpu));
+    tokens.resize(size_t(h.vocab));
+    for (int64_t i = 0; i < h.vocab; i++) tokens[m.where[i]] = uint32_t(i);
+}
+
+Card::~Card() { delete gpu; } // The library stays, because it cannot be unloaded safely.

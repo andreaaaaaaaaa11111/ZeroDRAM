@@ -31,6 +31,12 @@ enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
    the smallest possible one, see zd_stats. No option changes a result. */
 zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 
+/* The same on an NVIDIA GPU, for files of large models. gpu: its number, the first one is 0. gpu_memory: limit in bytes for
+   what is there: the weights that every token needs, the working space, the conversations, and as many experts as fit. The
+   others are copied when they are needed, from the file or from the part of `memory`. 0: most of what is free. States and
+   tokens have the same bits as those of zd_open. */
+zd_model* zd_open_gpu(const char* file, int threads, int flags, int64_t memory, int gpu, int64_t gpu_memory);
+
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);
 
@@ -44,9 +50,10 @@ const char* zd_tier(const zd_model*);
 /* JSON: origin and licence of the weights. */
 const char* zd_note(const zd_model*);
 
-/* bytes of the file, reserved scratch bytes, scratch sets, selections, scores that were evaluated in full, and with a
-   memory limit: weights in memory, working space for ZD_DISK, the smallest possible limit */
-int zd_stats(zd_model*, int64_t out[8]);
+/* bytes of the file, reserved scratch bytes, scratch sets, selections, scores that were evaluated in full; with a memory
+   limit: weights in memory, working space for ZD_DISK, the smallest possible limit; experts that were used, and those that
+   were read from the file for it; on a GPU: bytes there, experts that were copied to it */
+int zd_stats(zd_model*, int64_t out[12]);
 
 /* Sessions: the history of one conversation */
 

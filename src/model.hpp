@@ -106,6 +106,7 @@ static_assert(sizeof(Header) == 312 && sizeof(LayerFile) == 112 && sizeof(Side) 
               sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16);
 class Spill;
 class Store;
+class Card;
 
 // Panels of a matrix that lie in one piece of the file.
 struct Part {
@@ -269,7 +270,8 @@ struct zd_model {
 
     std::unique_ptr<zd::Feed> feed;   // with a memory limit
     std::unique_ptr<zd::Spill> spill; // with conversations in files
-    std::mutex pass;                  // with one of them a single pass runs at a time
+    std::unique_ptr<zd::Card> card;   // on a GPU
+    std::mutex pass;                  // with one of them, or experts, a single pass runs at a time
     zd::Text text;
     std::string note;
     const zd::Isa* isa = nullptr;
@@ -287,6 +289,14 @@ struct zd_model {
 
     template <class T> const T* at(int64_t o) const { return o ? reinterpret_cast<const T*>(base + o) : nullptr; }
 
+    // Copies a part of the file.
+    void read(int64_t from, size_t bytes, void* to) const {
+        if (feed)
+            zd::transfer(feed->fd(), false, static_cast<uint8_t*>(to), bytes, from, "cannot read the weight file");
+        else
+            std::memcpy(to, base + from, bytes);
+    }
+
     // The reference score of a token.
     float score(const int16_t* row, const float* x, float scale) const;
     // The weights of the token at a place of a table. Returns its scale.
@@ -299,13 +309,15 @@ struct zd_model {
     void enter(int layer);
     // Makes the sines and cosines of these positions available.
     void reach(int positions);
-    void open(const char* path, int64_t memory);
+    // graphics: the weights will be on a GPU, so only experts stay in memory.
+    void open(const char* path, int64_t memory, bool graphics = false);
     zd_model();
     ~zd_model();
 };
 
-// zd_open is this for one conversation at a time.
-zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks);
+// zd_open_gpu is this for one conversation at a time. gpu -1: none.
+zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks, int gpu = -1,
+                     int64_t gpu_memory = 0);
 // The smallest possible limit, without reading the weights.
 int64_t least_memory(const char* path, int threads, int flags, int talks);
 
@@ -318,7 +330,7 @@ class Lease {
 
 public:
     explicit Lease(zd_model* model) : m(model) {
-        if (m->feed || m->spill || m->store) turn = std::unique_lock<std::mutex>(m->pass);
+        if (m->feed || m->spill || m->store || m->card) turn = std::unique_lock<std::mutex>(m->pass);
         {
             std::lock_guard<std::mutex> g(m->lock);
             if (!m->idle.empty()) {

@@ -26,7 +26,7 @@ class Lane(C.Structure):
 # The functions of include/zerodram.h without zd_: result, then arguments.
 # p pointer, i int, l int64, s string, - nothing
 FUNCTIONS = dict(
-    error='s', open='psiil', close='-p', info='ipp', tier='sp', names='ippp', note='sp', stats='ipp',
+    error='s', open='psiil', open_gpu='psiilil', close='-p', info='ipp', tier='sp', names='ippp', note='sp', stats='ipp',
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippp', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
@@ -76,12 +76,14 @@ class Model:
 
     threads: used by one call, by default a good number for the computer. The result never depends on it.
     memory: 0, or a limit in bytes for weights and working space. The other weights are read from the file in every
-    pass. flags=DISK: conversations stay in an encrypted temporary file."""
+    pass. flags=DISK: conversations stay in an encrypted temporary file. gpu: number of an NVIDIA GPU, for large models.
+    gpu_memory: 0, or a limit in bytes for what is there."""
 
-    def __init__(self, path, threads=None, flags=0, memory=0):
+    def __init__(self, path, threads=None, flags=0, memory=0, gpu=None, gpu_memory=0):
         self.path = Path(path)
         self.dll = library()
-        self.h = self.dll.zd_open(str(path).encode(), threads or 0, flags, int(memory))
+        self.h = self.dll.zd_open_gpu(str(path).encode(), threads or 0, flags, int(memory), -1 if gpu is None else gpu,
+                                      int(gpu_memory))
         if not self.h:
             raise Error(last_error())
         a = np.zeros(13, 'i8')
@@ -159,10 +161,10 @@ class Model:
         return json.loads(self.dll.zd_note(self.h) or b'{}')
 
     def stats(self):
-        a = np.zeros(8, 'i8')
+        a = np.zeros(12, 'i8')
         self.dll.zd_stats(self.h, a.ctypes.data)
         names = ('file', 'scratch', 'scratch_sets', 'selections', 'exact_scores', 'weights_held', 'disk_workspace',
-                 'least')
+                 'least', 'experts', 'experts_read', 'gpu', 'experts_copied')
         return dict(zip(names, a.tolist()))
 
     def close(self):

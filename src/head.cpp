@@ -1,7 +1,7 @@
 // Certified token selection. One integer pass over the token table bounds every score; only rows whose upper bound
 // reaches the k-th best lower bound are evaluated in FP32. The result equals a full evaluation. Proof:
 // docs/selection.md.
-#include "model.hpp"
+#include "card.hpp"
 #include <cfenv>
 #if defined(__FAST_MATH__)
 #error "Certified selection needs strict floating point semantics"
@@ -151,6 +151,69 @@ struct Track {
         }
     }
 };
+// The k best of the candidates for the state v. strict: by their exact scores.
+void choose(zd_model* m, std::vector<Candidate>& all, const float* v, double unit, int k, bool strict, uint32_t* id,
+            float* best) {
+    if (!strict) {
+        std::partial_sort(all.begin(), all.begin() + k, all.end(), [](auto& a, auto& b) {
+            return a.score != b.score ? a.score > b.score : a.token < b.token;
+        });
+        for (int i = 0; i < k; i++) {
+            id[i] = all[size_t(i)].token;
+            best[i] = float(double(all[size_t(i)].score) * unit);
+        }
+        return;
+    }
+    alignas(16) int16_t row[8192];
+    std::sort(all.begin(), all.end(), [](auto& a, auto& b) { return a.upper > b.upper; });
+    int got = 0;
+    for (const auto& o : all) {
+        const double u = double(o.upper) * unit;
+        if (got == k && u + std::fabs(u) * 0x1p-50 < double(best[k - 1])) break;
+        const float scale = m->column(m->table, int(o.spot), row), f = m->score(row, v, scale);
+        m->exact++;
+        const uint32_t token = o.token;
+        int i = got < k ? got++ : f > best[k - 1] || (f == best[k - 1] && token < id[k - 1]) ? k - 1 : -1;
+        if (i < 0) continue;
+        for (; i && (f > best[i - 1] || (f == best[i - 1] && token < id[i - 1])); i--) {
+            best[i] = best[i - 1];
+            id[i] = id[i - 1];
+        }
+        best[i] = f;
+        id[i] = token;
+    }
+}
+
+// The same bounds from a GPU.
+void graphics(zd_model* m, const float* x, int rows, int k, bool strict, uint32_t* ids, float* scores) {
+    const size_t D = size_t(m->h.dim);
+    std::lock_guard<std::mutex> g(m->pass);
+    std::vector<int8_t> digit(size_t(rows) * 2 * D);
+    std::vector<GpuQuery> q;
+    std::vector<double> unit;
+    for (size_t r = 0; r < size_t(rows); r++) {
+        const Query y = split(x + r * D, int(D), 1.f, &digit[2 * r * D], &digit[(2 * r + 1) * D]);
+        q.push_back({y.e, y.ratio, y.base});
+        unit.push_back(y.unit);
+    }
+    size_t room = size_t(std::min<int64_t>(m->h.vocab, 2 * k + 64));
+    std::vector<GpuPick> found(room * size_t(rows)), more;
+    std::vector<int> count(static_cast<size_t>(rows));
+    sure((*m->card)->select(digit.data(), q.data(), rows, k, found.data(), int(room), count.data()));
+    std::vector<Candidate> all;
+    for (size_t r = 0; r < size_t(rows); r++) {
+        const GpuPick* p = found.data() + r * room;
+        if (size_t(count[r]) > room) { // rare
+            more.resize(size_t(count[r]));
+            sure((*m->card)->select(&digit[2 * r * D], &q[r], 1, k, more.data(), count[r], &count[r]));
+            p = more.data();
+        }
+        all.clear();
+        for (int i = 0; i < count[r]; i++) all.push_back({p[i].upper, p[i].score, p[i].spot, m->card->token(p[i].spot)});
+        choose(m, all, x + r * D, unit[r], k, strict, ids + r * size_t(k), scores + r * size_t(k));
+    }
+    m->selections += rows;
+}
 } // namespace
 
 float zd_model::score(const int16_t* row, const float* x, float scale) const {
@@ -164,6 +227,10 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
         const int D = int(h.dim), V = int(h.vocab), top = m->table.t.top;
         need(x && ids && scores && rows > 0 && rows <= 256 && k > 0 && k <= 1024 && k <= V, "invalid selection");
         need(strict_environment(), "unexpected floating point mode");
+        if (m->card) {
+            graphics(m, x, rows, k, strict, ids, scores);
+            return 0;
+        }
         Lease z(m);
         const Matrix& w = m->table;
         const int T = z->pool.size();
@@ -234,8 +301,6 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                 });
                 if (m->feed) m->feed->drop(area.piece);
             }
-            alignas(16) int16_t row[8192];
-            int64_t exact = 0;
             for (int r = 0; r < c; r++) {
                 Track& all = t[size_t(T * c)];
                 all.reset(size_t(k));
@@ -244,39 +309,10 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                 for (int i = 0; i < T; i++)
                     for (const Candidate& o : t[size_t(i * c + r)].v)
                         if (!(o.upper < all.bar)) all.v.push_back(o);
-                if (!strict) {
-                    std::partial_sort(all.v.begin(), all.v.begin() + k, all.v.end(), [](auto& a, auto& b) {
-                        return a.score != b.score ? a.score > b.score : a.token < b.token;
-                    });
-                    for (int i = 0; i < k; i++) {
-                        ids[size_t(at + r) * k + i] = all.v[size_t(i)].token;
-                        scores[size_t(at + r) * k + i] = float(double(all.v[size_t(i)].score) * q[size_t(r)].unit);
-                    }
-                    continue;
-                }
-                std::sort(all.v.begin(), all.v.end(), [](auto& a, auto& b) { return a.upper > b.upper; });
-                uint32_t* id = ids + size_t(at + r) * k;
-                float* best = scores + size_t(at + r) * k;
-                int got = 0;
-                const float* v = x + size_t(at + r) * D;
-                for (const auto& o : all.v) {
-                    const double u = double(o.upper) * q[size_t(r)].unit;
-                    if (got == k && u + std::fabs(u) * 0x1p-50 < double(best[k - 1])) break;
-                    const float scale = m->column(m->table, int(o.spot), row), f = m->score(row, v, scale);
-                    exact++;
-                    const uint32_t token = o.token;
-                    int i = got < k ? got++ : f > best[k - 1] || (f == best[k - 1] && token < id[k - 1]) ? k - 1 : -1;
-                    if (i < 0) continue;
-                    for (; i && (f > best[i - 1] || (f == best[i - 1] && token < id[i - 1])); i--) {
-                        best[i] = best[i - 1];
-                        id[i] = id[i - 1];
-                    }
-                    best[i] = f;
-                    id[i] = token;
-                }
+                choose(m, all.v, x + size_t(at + r) * D, q[size_t(r)].unit, k, strict, ids + size_t(at + r) * k,
+                       scores + size_t(at + r) * k);
             }
             m->selections += c;
-            m->exact += exact;
         }
         return 0;
     } catch (const std::exception& e) {

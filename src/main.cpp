@@ -178,7 +178,7 @@ Answer::State write(Answer& a, std::string* all) {
 }
 
 void memory(zd_model* m, Scheduler& s, FILE* f) {
-    int64_t v[8];
+    int64_t v[12];
     zd_stats(m, v);
     const auto t = s.totals();
     const int64_t most = footprint_peak(m);
@@ -394,7 +394,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
         ok(zd_append(s, t.data(), n, ZD_ROW, h.data(), nullptr));
     });
     const double early = step(32), late = step(n);
-    int64_t v[8];
+    int64_t v[12];
     zd_stats(m, v);
     const int64_t cache = zd_size(s);
     if (a.json)

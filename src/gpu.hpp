@@ -1,0 +1,87 @@
+// Large models on a GPU. The code for NVIDIA GPUs (cuda.cu) is a library of its own, which is loaded only when somebody
+// asks for it, so this interface has plain types. Its functions return null or a message.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+namespace zd {
+// Panels of 32 columns. The blocks of a panel start at 16*tree[panel], counted from the start of the file. What belongs
+// to a panel lies before them: scales and biases of the columns, or for the token table a struct Names.
+struct GpuMatrix {
+    const uint32_t* tree;
+    int inputs, panels;
+    float unit, base; // of the scales and of the biases
+};
+
+struct GpuLayer {
+    GpuMatrix m[4];       // as in struct Layer
+    const float* vectors; // n1, z1, n2, z2 [dim], ao, zo [heads*head], zd [hidden, ordinary layers], nq, nk [kv*head]
+    // Of the cache, [kv][keys, values][head/4]: 1/largest byte, 2^(bits-8), 8-bits.
+    const float *limit, *fine;
+    const int32_t* up;
+};
+
+struct GpuModel {
+    int layers, dim, hidden, kv, heads, head, vocab, experts, top;
+    float eps;
+    int64_t from, to; // the part of the file with the weights that stay on the GPU
+    const GpuLayer* layer;
+    GpuMatrix table;
+    int names;              // bytes before a panel of the table
+    const float *cos, *sin; // [turns][head/2], for the positions 0..127, then for 0, 128, 256, ..
+    int turns;
+    const uint32_t* bytes; // of every expert. Stays there
+    int64_t memory;        // limit for the memory of the GPU. 0: most of what is free
+    int positions;         // of all conversations together, for which there should be room besides the experts
+    // The computer's side. take waits for the weights of an expert, which stay where they are until drop.
+    void* self;
+    void (*read)(void* self, int64_t at, size_t bytes, uint8_t* to);
+    const uint8_t* (*take)(void* self, int expert);
+    void (*drop)(void* self, int expert);
+    void (*plan)(void* self, const int* expert, int count);
+};
+
+// A row of a pass.
+struct GpuRow {
+    int cache;      // of its session
+    int pos, place; // in the text, and in the cache
+    int seen;       // it sees the places before this one,
+    const int* way; // and these, up to its own one. Null: all before its own
+    float* out;     // receives its last state [dim]. May be null
+};
+
+// Bounds for the score of a token at a place of the table, see head.cpp.
+struct GpuPick {
+    float upper, score;
+    uint32_t spot;
+};
+
+struct GpuQuery {
+    float e, ratio, base;
+};
+
+struct Gpu {
+    virtual ~Gpu() = default;
+    virtual const char* name() = 0;
+    virtual int rows() = 0; // most rows of a pass
+    // Caches of sessions have numbers.
+    virtual const char* open(int positions, int* cache) = 0;
+    virtual void close(int cache) = 0;
+    virtual int64_t bytes(int positions) = 0; // of a cache
+    virtual const char* copy(int from, int to, int positions) = 0;
+    // x [n][dim]: the rows of the input table.
+    virtual const char* pass(const GpuRow* row, int n, const float* x, const int32_t* cancel) = 0;
+    // Moves the rows at seen+row[i] to the places seen+i.
+    virtual const char* keep(int cache, int seen, const int32_t* row, int rows) = 0;
+    // Keys or values of a layer, [positions][head] bytes and [positions] scales.
+    virtual const char* read(int cache, int layer, int head, bool value, int positions, int8_t* out, float* scale) = 0;
+    // digits [rows][2][dim]. For every row: the tokens that can be among the k best, at out+room*row. count: how many
+    // there are. If they are more than room, only some are there.
+    virtual const char* select(const int8_t* digits, const GpuQuery* query, int rows, int k, GpuPick* out, int room,
+                               int* count) = 0;
+    // Bytes in use, experts on the GPU, experts that were used, those that had to be copied for it.
+    virtual void stats(int64_t out[4]) = 0;
+};
+} // namespace zd
+
+extern "C" const char* zd_gpu(const zd::GpuModel*, int device, zd::Gpu** out);

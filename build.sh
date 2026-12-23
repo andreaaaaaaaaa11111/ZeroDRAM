@@ -21,7 +21,7 @@ x86_64)
     ;;
 esac
 
-cxx=${CXX:-c++}
+cxx=${CXX:-c++} link=()
 flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC "${base[@]}" "$@")
 if [[ $(uname) = Darwin ]]; then
     kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
@@ -32,7 +32,7 @@ if [[ $(uname) = Darwin ]]; then
         wide=("${base[@]}") matrix=("${base[@]}")
     fi
 else
-    kind=(-shared -Wl,-soname,libzerodram.so) ext=so
+    kind=(-shared -Wl,-soname,libzerodram.so) ext=so link=(-ldl)
     wide=("${base[@]}")
     matrix=("${wide[@]}") # sme.cpp is empty without these instructions
 fi
@@ -40,20 +40,28 @@ fi
 obj=$(mktemp -d)
 trap 'rm -rf "$obj"' EXIT
 mkdir -p "$out"
-rm -f "$out"/libzerodram.* "$out"/zerodram
+rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram
 jobs=()
 compile() { # NAME FLAGS
     "$cxx" "${flags[@]}" "${@:2}" -c "src/$1.cpp" -o "$obj/$1.o" &
     jobs+=($!)
 }
-for f in avx2 engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
+for f in avx2 card engine experts grid head neon exact round pack text scheduler server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 bad=0
 for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 [[ $bad = 0 ]] || exit 1
 
-"$cxx" "${flags[@]}" "$obj"/*.o -pthread -o "$out/zerodram"
+"$cxx" "${flags[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/zerodram"
 rm "$obj"/{scheduler,server,main}.o
-"$cxx" "${flags[@]}" "${kind[@]}" "$obj"/*.o -pthread -o "$out/libzerodram.$ext"
+"$cxx" "${flags[@]}" "${kind[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/libzerodram.$ext"
 echo "$out/zerodram $out/libzerodram.$ext"
+
+# Large models on NVIDIA GPUs: a library that is loaded only for them.
+if nvcc=$(command -v "${NVCC:-nvcc}"); then
+    # No contraction, exact division and square root, subnormal numbers: as on the CPU.
+    "$nvcc" -O3 -std=c++17 -arch=sm_75 -fmad=false -prec-div=true -prec-sqrt=true -ftz=false -shared -Xcompiler -fPIC,-ffp-contract=off \
+        src/cuda.cu -o "$out/libzerodram_cuda.so"
+    echo "$out/libzerodram_cuda.so"
+fi

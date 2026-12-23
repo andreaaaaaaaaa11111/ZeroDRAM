@@ -11,7 +11,8 @@
 struct zd_session {
     zd_model* m;
     int limit, cap, n = 0;
-    zd::Map kv; // the cache. With a file: only the records that are being filled
+    int cache = -1; // its number on the GPU, which then has the cache
+    zd::Map kv;     // the cache. With a file: only the records that are being filled
     std::atomic<bool> busy{false};
     std::vector<uint32_t> start; // exact files: [layers][panels+1], places in the region in units of 16 bytes
     // Finished records in a temporary file, a region for every layer.
@@ -36,11 +37,7 @@ struct zd_session {
     }
 
     zd_session(zd_model* model, int c);
-
-    ~zd_session() {
-        if (file >= 0) close(file);
-        zd_close(m);
-    }
+    ~zd_session();
 
     zd_session(const zd_session&) = delete;
     zd_session& operator=(const zd_session&) = delete;
