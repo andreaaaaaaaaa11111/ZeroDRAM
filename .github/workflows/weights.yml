@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install numpy onnx
+      - run: lscpu || sysctl machdep.cpu.brand_string hw.ncpu
       - run: ./build.sh
       - run: EXACT=1 PYTHON=python tools/make.sh 135m
       - name: the same files as on every computer
