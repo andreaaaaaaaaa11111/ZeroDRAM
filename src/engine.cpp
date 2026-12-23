@@ -16,8 +16,15 @@ namespace {
 thread_local std::string message;
 constexpr float ALPHA = 0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
 // Most rows of a prompt in one pass, fewer with a memory limit. This bounds the workspace and cannot change a result.
-constexpr int SEGMENT = 512;
+constexpr int SEGMENT = 1024;
 constexpr int ROWS = 256; // most rows of zd_run
+constexpr int PARTS = 8;  // most parts of the attention with one head of the cache, see Look
+
+// Threads for a pass, if the caller has no wish. Two cores stay free for other programs.
+int crew() {
+    const int all = int(std::thread::hardware_concurrency());
+    return std::max({1, std::min(all, 4), std::min(all - 2, 8)});
+}
 
 template <class Fn> int guard(Fn&& f) noexcept {
     try {
@@ -54,8 +61,8 @@ Arena::Arena(const Header& h) {
                         take(Q * R * HD * 4), take(16 * (P + 32) * 4), take(K / 2),
                         take(h.kind ? 0 : Exact::most(int(h.kv))),
                         // Four rows with all heads, see prepare().
-                        take(4 * size_t(h.kv) *
-                             (P * (6 * size_t(h.heads / h.kv) + 4) + size_t(h.heads / h.kv) * 4 * 2 * HD * 4 + 256))};
+                        take(4 * size_t(h.kv) * (P * (6 * size_t(h.heads / h.kv) + 4) + 256) +
+                             4 * size_t(h.heads * PARTS * 2 * HD * 4))};
     raw = Map(n);
     uint8_t* p = raw.p;
     auto b = [&](int i) { return reinterpret_cast<int8_t*>(p + o[i]); };
@@ -270,7 +277,7 @@ struct Decoder {
                 Arena& to = direct ? z.arena[0] : a;
                 const size_t at = size_t(direct ? r + i : i);
                 uint8_t* o = to.codes + at * size_t(k);
-                zd::encode(v + size_t(i) * size_t(stride), o, size_t(k), q);
+                (m.compact ? zd::encode<false> : zd::encode<true>)(v + size_t(i) * size_t(stride), o, size_t(k), q);
                 if (!direct) continue;
                 int8_t* rest = to.rest + at * size_t(k);
                 int32_t* sum = to.xs + at * size_t(k / 4);
@@ -381,7 +388,7 @@ struct Decoder {
             else if (m.compact)
                 norm(i, second ? f.h2 : f.h1, second ? f.z2 : f.z1, a.row, c, D, m.h.eps, v);
             else
-                norm<float>(i, second ? f.n2 : f.n1, nullptr, a.row, c, D, m.h.eps, v);
+                norm(i, second ? f.n2 : f.n1, a.row, c, D, m.h.eps, v);
             return a.row;
         });
     }
@@ -658,8 +665,12 @@ struct Decoder {
                 cache_read(t.k, b + Slot::scales, open + i * R * HD, {8 * 4 * R, 4 * R, 16});
             }
             neon_scores(q, 2 * Q, HD, HD, open, R * HD, size_t(u), a.acc, C * R);
-            for (int h = 0; h < Q; h++)
-                rescale(a.acc + h * C * R, a.acc + (Q + h) * C * R, ks, o.score + size_t(h) * o.stride + p * R, u * R);
+            for (int h = 0; h < Q; h++) {
+                int32_t *hi = a.acc + h * C * R, *lo = hi + Q * C * R;
+                for (int i = 0; i < u * R; i += 4)
+                    vst1q_s32(lo + i, vmlaq_n_s32(vld1q_s32(lo + i), vld1q_s32(hi + i), 128));
+                rescale(lo, ks, o.score + size_t(h) * o.stride + p * R, u * R);
+            }
         }
     }
 
@@ -668,18 +679,19 @@ struct Decoder {
         for (int h = 0; h < Q; h++) {
             float* v = o.score + size_t(h) * o.stride;
             const int t = o.last(h / group);
-            softmax(v, t, t, m.compact ? o.unit[h] * .125f : ALPHA);
-            if (m.compact)
-                o.unit[h] = digits(v, o.scale, t, (o.end + 3) & ~3, o.digit + size_t(h) * o.stride,
-                                   o.digit + size_t(Q + h) * o.stride);
-            else
-                std::memset(head(o.r + h / group, o.j * group + h % group), 0, HD * 4);
+            if (m.compact) {
+                o.unit[h] = weigh(v, o.scale, t, (o.end + 3) & ~3, o.unit[h] * .125f, o.digit + size_t(h) * o.stride,
+                                  o.digit + size_t(Q + h) * o.stride);
+                continue;
+            }
+            softmax(v, t, t, ALPHA);
+            std::memset(head(o.r + h / group, o.j * group + h % group), 0, HD * 4);
         }
     }
 
     void sums(Look& o, int part) const {
         const int c = o.e - o.r, Q = c * group;
-        if (!m.compact) {
+        if (!m.compact) { // at most four parts
             alignas(16) uint8_t room[Exact::PART];
             float sc[R];
             Want want[Look::MOST];
@@ -843,10 +855,10 @@ struct Decoder {
                 m.isa->pack(a.codes, 2 * u, HD, a.packed);
                 for (int p = 0; p < panels; p += 8) {
                     const int v = std::min(8, panels - p);
-                    m.isa->scores(a.packed, 2 * u, HD, key + size_t(p) * R * HD, size_t(v), a.acc);
+                    m.isa->pairs(a.packed, 2 * u, HD, key + size_t(p) * R * HD, size_t(v), a.acc);
                     for (int g = 0; g < v; g++)
                         for (int b = 0; b < u; b++)
-                            rescale(a.acc + (g * R + 2 * b) * R, a.acc + (g * R + 2 * b + 1) * R, ks + (p + g) * R,
+                            rescale(a.acc + (g * (R / 2) + b) * R, ks + (p + g) * R,
                                     a.score + size_t(b) * stride + (p + g) * R, R);
                 }
                 for (int b = 0; b < u; b++) {
@@ -855,8 +867,7 @@ struct Decoder {
                     const int t = last(i + b);
                     int8_t *hi = digit + size_t(2 * b) * L, *lo = hi + L;
                     if (!q.way) {
-                        softmax(p, t, t, qs[b] * .125f);
-                        qs[b] = digits(p, vs, t, len, hi, lo);
+                        qs[b] = weigh(p, vs, t, len, qs[b] * .125f, hi, lo);
                         continue;
                     }
                     // As if the other rows were not there. Then the weights go to the places of the values.
@@ -864,8 +875,7 @@ struct Decoder {
                     std::copy(vs + s.n, vs + end, own);
                     gather(q, p + s.n, p + s.n);
                     gather(q, own, vs + s.n);
-                    softmax(p, t, t, qs[b] * .125f);
-                    qs[b] = digits(p, vs, t, len, hi, lo);
+                    qs[b] = weigh(p, vs, t, len, qs[b] * .125f, hi, lo);
                     std::copy_n(own, end - s.n, vs + s.n);
                     for (int8_t* to : {hi, lo}) {
                         int8_t moved[ROWS];
@@ -893,23 +903,24 @@ struct Decoder {
             });
             return;
         }
-        const int parts = looks * 2 % T ? 4 : 2;
+        // Enough parts for all threads, and small ones if there are slow cores.
+        const int parts = looks * 2 < T ? PARTS : T > 2 ? 4 : 2, less = m.compact ? parts : std::min(parts, 4);
         if (!look) look.reset(new Look[size_t(looks)]);
         uint8_t* room = z.arena[0].share;
         for (int i = 0; i < looks; i++)
             room += prepare(look[i], l, run[size_t(i / G)], run[size_t(i / G + 1)], i % G, parts, room);
-        const auto share = [&](auto&& f, auto&& end) {
-            z.pool.run(looks * parts, [&](int i, int id) {
-                Look& o = look[i / parts];
-                f(o, i % parts, z.arena[size_t(id)]);
+        const auto share = [&](int count, auto&& f, auto&& end) {
+            z.pool.run(looks * count, [&](int i, int id) {
+                Look& o = look[i / count];
+                f(o, i % count, z.arena[size_t(id)]);
                 if (o.left.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    o.left = parts;
+                    o.left = o.parts = less;
                     end(o);
                 }
             });
         };
-        share([&](Look& o, int part, Arena& a) { scores(o, part, a); }, [&](Look& o) { weights(o); });
-        share([&](Look& o, int part, Arena&) { sums(o, part); }, [&](Look& o) { finish(o); });
+        share(parts, [&](Look& o, int part, Arena& a) { scores(o, part, a); }, [&](Look& o) { weights(o); });
+        share(less, [&](Look& o, int part, Arena&) { sums(o, part); }, [&](Look& o) { finish(o); });
     }
 
     // Room for the rows. Called after every change of them.
@@ -1052,7 +1063,7 @@ struct Decoder {
         for (int r = 0; r < n; r++)
             if (float* o = line[size_t(r)].hidden) {
                 Range v;
-                norm<float>(x + size_t(r) * size_t(D), m.at<float>(m.h.norm), nullptr, o, 1, D, m.h.eps, &v);
+                norm(x + size_t(r) * size_t(D), m.at<float>(m.h.norm), o, 1, D, m.h.eps, &v);
             }
     }
 
@@ -1369,8 +1380,16 @@ void zd_model::open(const char* path, int64_t memory) {
                   row = 4 * (h.dim + std::max(W, h.hidden)) + K,
                   own = compact ? longest * 272
                                 : longest * (128 * h.heads / G + 64) + CHUNK * HD * 4 + h.heads / G * R * HD * 8;
-    batch = SEGMENT / 4;
-    least = threads * (R * (2 * K + std::max<int64_t>(4 * h.dim, 1024)) + own + 20 * PAGE) + batch * row + FEW * 3 * K;
+    batch = SEGMENT / 8;
+    const auto space = [&](int64_t t) {
+        return t * (R * (2 * K + std::max<int64_t>(4 * h.dim, 1024)) + own + 20 * PAGE) + batch * row + FEW * 3 * K;
+    };
+    // If weights must be read again, the disk decides the speed, and every thread costs memory.
+    if (!threads) {
+        threads = crew();
+        if (memory && memory < space(threads) + h.bytes) threads = std::min(threads, 4);
+    }
+    least = space(threads);
     const bool whole = !memory || memory >= 2 * (h.bytes + least);
     if (whole) batch = SEGMENT;
     if (whole) {
@@ -1661,7 +1680,7 @@ const char* zd_error(void) { return message.c_str(); }
 zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks) {
     zd_model* out = nullptr;
     guard([&] {
-        need(path && threads > 0 && threads <= 64 && !(flags & ~15) && memory >= 0, "invalid arguments");
+        need(path && threads >= 0 && threads <= 64 && !(flags & ~15) && memory >= 0, "invalid arguments");
         std::unique_ptr<zd_model> m(new zd_model);
         m->threads = threads;
         m->flags = flags;

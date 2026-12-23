@@ -74,15 +74,14 @@ class Cancel:
 class Model:
     """Read-only weights, shared by all sessions.
 
-    threads: used by one call. The result never depends on it.
+    threads: used by one call, by default a good number for the computer. The result never depends on it.
     memory: 0, or a limit in bytes for weights and working space. The other weights are read from the file in every
     pass. flags=DISK: conversations stay in an encrypted temporary file."""
 
     def __init__(self, path, threads=None, flags=0, memory=0):
         self.path = Path(path)
         self.dll = library()
-        self.threads = threads or min(4, os.cpu_count() or 1)
-        self.h = self.dll.zd_open(str(path).encode(), self.threads, flags, int(memory))
+        self.h = self.dll.zd_open(str(path).encode(), threads or 0, flags, int(memory))
         if not self.h:
             raise Error(last_error())
         a = np.zeros(10, 'i8')

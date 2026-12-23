@@ -28,7 +28,7 @@ pieces of 256 KB made the disk five times slower.
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
 pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
-128 to 512 tokens per pass, depending on the limit.
+128 to 1024 tokens per pass, depending on the limit.
 
 ## 3. Conversations: small and outside memory
 
@@ -109,6 +109,18 @@ count as one user.
 
 Only the best token matters, not 49,152 exact scores. An integer pass over the packed table bounds every score, and about 1.4 scores
 are computed exactly. The result is proven to be equal to the full evaluation: [selection.md](selection.md).
+
+## 7. Cores of different speed
+
+A pass has some hundred steps, and a step ends when all its blocks are done. Processors with fast and slow cores make this hard:
+if every step waited for every thread, the slowest core, or a program that takes a core away, would set the speed. Ten threads
+were often slower than four.
+
+So the caller waits for blocks, not for threads. A thread that comes late finds nothing to do, and nobody waited for it. Every
+thread also compares its time per block with that of the caller, and a slow one leaves the last blocks of a step to the others.
+Without a memory limit the engine takes all cores but two, from four to eight threads (`--threads` changes this), and also with
+other busy programs eight are faster than four here. With a memory limit that makes it read weights again, four threads are enough:
+the disk decides, and every thread needs its own workspace.
 
 ## Source files
 

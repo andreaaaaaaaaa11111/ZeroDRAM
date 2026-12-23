@@ -24,7 +24,7 @@ const char* zd_error(void);
    layer 1. */
 enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
 
-/* threads: used by one call.
+/* threads: used by one call. 0: up to 8, but not all cores of the computer, and at most 4 if weights are read again.
    memory: 0 maps the file, so the system manages its pages, and all processes share them. Otherwise a limit in bytes
    for the weights and the working space of one conversation of up to 2048 tokens at a time. Weights that do not fit are
    read again in every pass. The caches of the sessions count only with ZD_DISK. A limit that is too small is raised to

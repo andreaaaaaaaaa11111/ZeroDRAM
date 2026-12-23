@@ -25,15 +25,16 @@ inline Quant quant(Range r) {
     return {s, int(std::nearbyintf(std::max(0.f, std::min(255.f, 0.f - r.lo / s))))};
 }
 
-inline void encode(const float* x, uint8_t* y, size_t n, Quant q) {
-    const F s = vdupq_n_f32(q.scale), lo = vdupq_n_f32(float(-q.zero)), hi = vdupq_n_f32(float(255 - q.zero));
-    const int32x4_t z = vdupq_n_s32(q.zero);
-    auto f = [&](const float* p) {
-        return vaddq_s32(vcvtnq_s32_f32(vminq_f32(vmaxq_f32(vdivq_f32(vld1q_f32(p), s), lo), hi)), z);
+// The numbers are inside the range of q. Exact files divide as the reference does, the others multiply.
+template <bool Exact> void encode(const float* x, uint8_t* y, size_t n, Quant q) {
+    const F s = vdupq_n_f32(Exact ? q.scale : 1.f / q.scale);
+    const int16x8_t z = vdupq_n_s16(int16_t(q.zero));
+    const auto four = [&](const float* p) {
+        const F v = vld1q_f32(p);
+        return vreinterpretq_s16_s32(vcvtnq_s32_f32(Exact ? vdivq_f32(v, s) : vmulq_f32(v, s)));
     };
-    for (size_t i = 0; i < n; i += 16)
-        vst1q_u8(y + i, vcombine_u8(vqmovn_u16(vcombine_u16(vqmovun_s32(f(x + i)), vqmovun_s32(f(x + i + 4)))),
-                                    vqmovn_u16(vcombine_u16(vqmovun_s32(f(x + i + 8)), vqmovun_s32(f(x + i + 12))))));
+    const auto codes = [&](const float* p) { return vaddq_s16(vuzp1q_s16(four(p), four(p + 4)), z); };
+    for (size_t i = 0; i < n; i += 16) vst1q_u8(y + i, vqmovun_high_s16(vqmovun_s16(codes(x + i)), codes(x + i + 8)));
 }
 
 inline F sigmoid(F v) {
@@ -116,14 +117,17 @@ inline void softmax(float* x, int n, int total, float alpha) {
     for (i = n; i < pad; i++) x[i] = 0;
 }
 
-inline F load(const float* p) { return vld1q_f32(p); }
-
 inline F load(const float16_t* p) { return vcvt_f32_f16(vld1_f16(p)); }
 
-// y = x/rms(x)*w - z (z may be null). Every row keeps the strictly sequential fused sum of the reference; rows are
-// transposed so that independent chains fill the pipelines. range[r] is the range of row r.
-template <class W>
-void norm(const float* x, const W* w, const W* z, float* y, int rows, int d, float eps, Range* range) {
+// Of four.
+inline F merged(const F* v, bool most) {
+    const auto two = [&](F x, F y) { return most ? vmaxq_f32(x, y) : vaddq_f32(x, y); };
+    return two(two(v[0], v[1]), two(v[2], v[3]));
+}
+
+// y = x/rms(x)*w. Every row keeps the strictly sequential fused sum of the reference; rows are transposed so that
+// independent chains fill the pipelines. range[r] is the range of row r.
+inline void norm(const float* x, const float* w, float* y, int rows, int d, float eps, Range* range) {
     for (int r = 0; r < rows; r += 16) {
         const int c = std::min(16, rows - r), v = (c + 3) / 4;
         F s[4];
@@ -149,14 +153,39 @@ void norm(const float* x, const W* w, const W* z, float* y, int rows, int d, flo
             F lo[2] = {vdupq_n_f32(0), vdupq_n_f32(0)}, hi[2] = {lo[0], lo[0]};
             for (int j = 0; j < d; j += 8)
                 for (int k = 0; k < 2; k++) {
-                    F t = vmulq_f32(vdivq_f32(vld1q_f32(a + j + 4 * k), q), load(w + j + 4 * k));
-                    if (z) t = vsubq_f32(t, load(z + j + 4 * k));
+                    const F t = vmulq_f32(vdivq_f32(vld1q_f32(a + j + 4 * k), q), vld1q_f32(w + j + 4 * k));
                     vst1q_f32(o + j + 4 * k, t);
                     lo[k] = vminq_f32(lo[k], t);
                     hi[k] = vmaxq_f32(hi[k], t);
                 }
             range[r + i] = {vminvq_f32(vminq_f32(lo[0], lo[1])), vmaxvq_f32(vmaxq_f32(hi[0], hi[1]))};
         }
+    }
+}
+
+// Compact files: y = x/rms(x)*w - z.
+inline void norm(const float* x, const float16_t* w, const float16_t* z, float* y, int rows, int d, float eps,
+                 Range* range) {
+    for (int r = 0; r < rows; r++, x += d, y += d) {
+        F s[4], lo[4], hi[4];
+        for (int k = 0; k < 4; k++) s[k] = lo[k] = hi[k] = vdupq_n_f32(0);
+        for (int j = 0; j < d; j += 16)
+            for (int k = 0; k < 4; k++) {
+                const F a = vld1q_f32(x + j + 4 * k);
+                s[k] = vfmaq_f32(s[k], a, a);
+            }
+        const F q = vdupq_n_f32(1.f / std::sqrt(vaddvq_f32(merged(s, false)) / float(d) + eps));
+        for (int j = 0; j < d; j += 16)
+#pragma clang loop unroll(full)
+            for (int k = 0; k < 4; k++) {
+                const int i = j + 4 * k;
+                const F t = vsubq_f32(vmulq_f32(vmulq_f32(vld1q_f32(x + i), q), load(w + i)), load(z + i));
+                vst1q_f32(y + i, t);
+                lo[k] = vminq_f32(lo[k], t);
+                hi[k] = vmaxq_f32(hi[k], t);
+            }
+        for (int k = 0; k < 4; k++) lo[k] = vnegq_f32(lo[k]);
+        range[r] = {-vmaxvq_f32(merged(lo, true)), vmaxvq_f32(merged(hi, true))};
     }
 }
 
@@ -221,38 +250,80 @@ inline float digits(const float* x, int8_t* hi, int8_t* lo) {
     return s;
 }
 
-inline void rescale(const int32_t* hi, const int32_t* lo, const float* s, float* y, int n) {
-    for (int i = 0; i < n; i += 4)
-        vst1q_f32(y + i,
-                  vmulq_f32(vfmaq_n_f32(vcvtq_f32_s32(vld1q_s32(lo + i)), vcvtq_f32_s32(vld1q_s32(hi + i)), 128.f),
-                            vld1q_f32(s + i)));
+// y = x*s.
+inline void rescale(const int32_t* x, const float* s, float* y, int n) {
+    for (int i = 0; i < n; i += 4) vst1q_f32(y + i, vmulq_f32(vcvtq_f32_s32(vld1q_s32(x + i)), vld1q_f32(s + i)));
 }
 
-// Attention weights times the scales of the values, as 14-bit integers in two 7-bit digits. Entries n..m are zero.
-inline float digits(const float* p, const float* v, int n, int m, int8_t* hi, int8_t* lo) {
-    F t = vdupq_n_f32(0);
-    float peak = 0;
-    int i = 0;
-    for (; i + 4 <= n; i += 4) t = vmaxq_f32(t, vmulq_f32(vld1q_f32(p + i), vld1q_f32(v + i)));
-    for (peak = vmaxvq_f32(t); i < n; i++) peak = std::max(peak, p[i] * v[i]);
-    const float s = peak > 1e-30f ? peak / 16383.f : 1.f, u = 1.f / s;
-    const int32x4_t top = vdupq_n_s32(16383);
-    auto f = [&](const float* a, const float* b) {
-        return vmovn_s32(vminq_s32(vcvtnq_s32_f32(vmulq_n_f32(vmulq_f32(vld1q_f32(a), vld1q_f32(b)), u)), top));
-    };
-    for (i = 0; i + 16 <= n; i += 16) {
-        const int16x8_t a = vcombine_s16(f(p + i, v + i), f(p + i + 4, v + i + 4)),
-                        b = vcombine_s16(f(p + i + 8, v + i + 8), f(p + i + 12, v + i + 12));
-        vst1q_s8(hi + i, vcombine_s8(vshrn_n_s16(a, 7), vshrn_n_s16(b, 7)));
-        vst1q_s8(lo + i, vandq_s8(vcombine_s8(vmovn_s16(a), vmovn_s16(b)), vdupq_n_s8(127)));
+// 2^v for v up to 0. The relative error is below 3e-6, and 0 gives exactly 1.
+inline F power(F v) {
+    v = vmaxq_f32(v, vdupq_n_f32(-100));
+    const F r = vdupq_n_f32(12582912.f), b = vaddq_f32(v, r), x = vsubq_f32(v, vsubq_f32(b, r));
+    F p = vfmaq_f32(vdupq_n_f32(0x1.c9fc46p-5f), vdupq_n_f32(0x1.3a02ccp-7f), x);
+    p = vfmaq_f32(vdupq_n_f32(0x1.ec0378p-3f), p, x);
+    p = vfmaq_f32(vdupq_n_f32(0x1.62e12cp-1f), p, x);
+    p = vfmaq_f32(vdupq_n_f32(1), p, x);
+    return vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vreinterpretq_s32_f32(b), 23)));
+}
+
+// Compact files: the softmax of the first n numbers of alpha*x times the scales v of the values, as 14-bit integers in
+// two 7-bit digits. Entries n..m are zero. Returns what one unit stands for. x is used up, and it has room for a
+// multiple of 16.
+inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* hi, int8_t* lo) {
+    F u[4], s[4], t[4];
+    for (int j = 0; j < 4; j++) {
+        u[j] = vdupq_n_f32(-std::numeric_limits<float>::infinity());
+        s[j] = t[j] = vdupq_n_f32(0);
     }
-    for (; i < n; i++) {
-        const int c = std::min(16383, int(std::nearbyintf(p[i] * v[i] * u)));
-        hi[i] = int8_t(c >> 7);
-        lo[i] = int8_t(c & 127);
+    int i = 0;
+    for (; i + 16 <= n; i += 16)
+        for (int j = 0; j < 4; j++) u[j] = vmaxq_f32(u[j], vld1q_f32(x + i + 4 * j));
+    float top = vmaxvq_f32(merged(u, true));
+    for (; i < n; i++) top = std::max(top, x[i]);
+    alpha *= 1.44269504f; // logarithm of e
+    const F a = vdupq_n_f32(alpha), shift = vdupq_n_f32(-top * alpha);
+    const auto exps = [&](int at) { return power(vfmaq_f32(shift, vld1q_f32(x + at), a)); };
+    for (i = 0; i + 16 <= n; i += 16)
+#pragma clang loop unroll(full)
+        for (int j = 0; j < 4; j++) {
+            const F p = exps(i + 4 * j), q = vmulq_f32(p, vld1q_f32(v + i + 4 * j));
+            s[j] = vaddq_f32(s[j], p);
+            t[j] = vmaxq_f32(t[j], q);
+            vst1q_f32(x + i + 4 * j, q);
+        }
+    // The rest. Later entries are out of sight.
+    static const int32_t lane[4] = {0, 1, 2, 3};
+    for (const int e = (n + 15) & ~15; i < e; i += 4) {
+        const uint32x4_t in = vcltq_s32(vld1q_s32(lane), vdupq_n_s32(n - i));
+        const auto seen = [&](F y) { return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(y), in)); };
+        const F p = seen(exps(i)), q = seen(vmulq_f32(p, vld1q_f32(v + i)));
+        s[0] = vaddq_f32(s[0], p);
+        t[0] = vmaxq_f32(t[0], q);
+        vst1q_f32(x + i, q);
+    }
+    const float peak = std::max(1e-30f, vmaxvq_f32(merged(t, true)));
+    const F k = vdupq_n_f32(16383.f / peak);
+    const auto codes = [&](int at) {
+        const auto four = [&](int g) { return vreinterpretq_s16_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + g), k))); };
+        return vuzp1q_s16(four(at), four(at + 4));
+    };
+    for (i = 0; i < n; i += 16) {
+        const int16x8_t c = codes(i), d = codes(i + 8);
+        const int8x16_t h = vshrn_high_n_s16(vshrn_n_s16(c, 7), d, 7),
+                        l = vandq_s8(vuzp1q_s8(vreinterpretq_s8_s16(c), vreinterpretq_s8_s16(d)), vdupq_n_s8(127));
+        if (i + 16 <= m) {
+            vst1q_s8(hi + i, h);
+            vst1q_s8(lo + i, l);
+            continue;
+        }
+        int8_t end[2][16];
+        vst1q_s8(end[0], h);
+        vst1q_s8(end[1], l);
+        std::copy_n(end[0], m - i, hi + i);
+        std::copy_n(end[1], m - i, lo + i);
     }
     for (; i < m; i++) hi[i] = lo[i] = 0;
-    return s;
+    return peak / 16383.f / vaddvq_f32(merged(s, false));
 }
 
 inline void merge(const int32_t* hi, const int32_t* lo, float s, float* y, int n) {

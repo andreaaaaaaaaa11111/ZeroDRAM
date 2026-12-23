@@ -144,7 +144,7 @@ def main():
                    help='use this text instead: .npy files [texts, tokens], -1 after the end of a text')
     g.add_argument('--save', help='keep the text, for other files of the same model family')
     g.add_argument('--most', type=int, default=1 << 18, help='entries, 5 bytes each')
-    g.add_argument('--threads', type=int, default=4)
+    g.add_argument('--threads', type=int, help='by default a good number for the computer')
     x = p.parse_args()
     x.run(x)
 
