@@ -860,7 +860,7 @@ def compress(files, S, train, test, names, o):
         def product(part, m, W0, imp):
             xx, xy, mx, my = m.moments()
             W, U = fit(xx[None], xy[None], W0[None], o.damp, o.pull if part == 'o' else o.damp)
-            p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), unit(imp)[None], o.lam)
+            p = Matrix(W, U, o.dense * step * U.diagonal(dim1=1, dim2=2), unit(imp)[None], o.lam)
             rate.add(part, p.bits.sum(), W0.numel())
             return p.center(mx[None], my[None])
 
@@ -1130,6 +1130,7 @@ def main():
     p.add_argument('--length', type=int, default=1024)
     p.add_argument('--layers', type=int, default=0)
     p.add_argument('--step', type=float, default=1e-4)
+    p.add_argument('--dense', type=float, default=1., help='times the step: for the weights that every token needs')
     p.add_argument('--lam', type=float, default=.5)
     p.add_argument('--damp', type=float, default=.01)
     p.add_argument('--pull', type=float, default=.01)
