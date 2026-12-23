@@ -1,12 +1,13 @@
 // Rounds matrices with error feedback over the inputs and a trellis over the outputs, many matrices at once.
 //
 // Weights are w = v/4 * a[input] * c[output] with v = (2y+1)*(2+s): centred integers y of b bits with step 1 or 1.5.
+// b is 0 (all zero) or 2 to 13. More than 8 bits are rare: inputs of a very large size need them.
 // b and s are chosen for blocks of 4 inputs x 32 outputs, so that error + lambda*bits is smallest. The low bits
 // Q=y&1, P=y>>1&1 follow the trellis P[i] = Q[i-1]^Q[i+2]^Q[i+3] on the circle 0 4 .. 28 1 5 .. 31, so P costs nothing.
 #include <cstdint>
 #include <cuda_runtime.h>
 
-constexpr int C = 32, ROWS = 64;
+constexpr int C = 32, ROWS = 64, KINDS = 19;
 
 struct Job {
     float* W;       // [E][k][n], feedback of earlier blocks included
@@ -20,6 +21,9 @@ struct Job {
     float lambda, block; // cost of a bit in steps^2, bits of a block besides its weights
 };
 
+// The kinds of blocks: nothing, 2 to 13 bits with step 1, 2 to 7 bits with step 1.5.
+__device__ __forceinline__ int bits(int m) { return m == 0 ? 0 : m < 13 ? m + 1 : m - 11; }
+
 __device__ __forceinline__ int label(int s, int q) { return 2 * ((s >> 3 ^ s ^ q) & 1) + (s >> 2 & 1); }
 
 // Expected squared error of a number at distance x from the edge of the range, in steps^2.
@@ -32,7 +36,7 @@ __global__ void go(Job j) {
     const int P = j.n / C, e = blockIdx.x / P, p = blockIdx.x % P;
     const int id = threadIdx.x, lane = id & 31, wp = id >> 5, k = j.k, n = j.n;
     const int rows = min(ROWS, k - j.first);
-    __shared__ float w[ROWS * C], cost[C * 4], unit[C], d[C], score[16];
+    __shared__ float w[ROWS * C], cost[C * 4], unit[C], d[C], score[24];
     __shared__ int y[C], z[C * 4];
     const float *a = j.a + size_t(e) * k + j.first, *U = j.U + (size_t(e) * k + j.first) * k + j.first;
     const size_t at = (size_t(e) * k + j.first) * n + p * C;
@@ -40,8 +44,8 @@ __global__ void go(Job j) {
     if (id < C) unit[id] = j.c[size_t(e) * n + p * C + id];
     __syncthreads();
     for (int g = 0; g < rows; g += 4) {
-        for (int m = 2 * wp; m < 2 * wp + 2; m++) {
-            const int s = m >= 8, b = m == 0 ? 0 : s ? m - 6 : m + 1;
+        for (int m = 3 * wp; m < 3 * wp + 3; m++) {
+            const int s = m > 12, b = bits(m);
             const float st = s ? 1.5f : 1.f, top = float(1 << max(b - 1, 0));
             float sum = 0;
             for (int r = 0; r < 4; r++) {
@@ -49,13 +53,13 @@ __global__ void go(Job j) {
                 sum += b ? edge(t - top, b) : t * t;
             }
             for (int o = 16; o; o >>= 1) sum += __shfl_xor_sync(~0u, sum, o);
-            if (!lane) score[m] = m > 13 ? 1e30f : sum * st * st + (b ? j.lambda * (128.f * (b - 1) + j.block) : 0.f);
+            if (!lane) score[m] = m >= KINDS ? 1e30f : sum * st * st + (b ? j.lambda * (128.f * (b - 1) + j.block) : 0.f);
         }
         __syncthreads();
         int m = 0;
-        for (int i = 1; i < 14; i++)
+        for (int i = 1; i < KINDS; i++)
             if (score[i] < score[m]) m = i;
-        const int s = m >= 8, b = m == 0 ? 0 : s ? m - 6 : m + 1, lo = -(1 << max(b - 1, 0)), hi = -lo - 1;
+        const int s = m > 12, b = bits(m), lo = -(1 << max(b - 1, 0)), hi = -lo - 1;
         const float st = s ? 1.5f : 1.f;
         if (!id) j.kind[(size_t(e) * (k / 4) + (j.first + g) / 4) * P + p] = uint8_t(b | s << 4);
         __syncthreads();

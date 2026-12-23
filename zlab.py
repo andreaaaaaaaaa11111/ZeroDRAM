@@ -332,7 +332,7 @@ def rounded(W, U, a, c, lam=.5, block=8.):
 def size(kind, n):
     """Bits of the packed matrices: blocks, group numbers, counters and column scales."""
     b = (kind & 15).float()
-    return ((b - 1).clamp(min=0) * 128 + (b > 0) * 8).sum((1, 2)) + n * 32 + n / 32 * 256
+    return ((b - 1).clamp(min=0) * 128 + (b > 0) * 8 + (b > 8) * 8).sum((1, 2)) + n * 32 + n / 32 * 256
 
 
 def factor(C, damp):
@@ -388,8 +388,11 @@ class Matrix:
     """A rounded matrix or, for experts, a stack of them: weights are q/4 * a[input] * c[output], plus b."""
 
     def __init__(self, W, U, a, c, lam):
-        self.a, self.c = a, c  # [1 or E, k], [E, n]
-        self.top = (W.abs().amax(2) / a).amax().item()
+        most = (W.abs() / c[:, None]).amax(2)
+        if len(a) == 1:
+            most = most.amax(0, keepdim=True)
+        self.a = a = torch.maximum(a, most / 3800)  # [1 or E, k]
+        self.c = c  # [E, n]
         self.q, self.kind = rounded(W, U, a, c, lam)
         self.bits = size(self.kind, W.shape[2])
 
