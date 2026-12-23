@@ -200,3 +200,30 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
   1,024 tokens no difference (the disk of the Mac reads 39 MB in less time than the layers take).
 * Download through the browser: one part 2 to 4 MB/s, two together 6.5, three 7.3 (the line). patch.py: C differs from C0 only in scales and
   biases, so only this difference has to be downloaded.
+
+## Dec 23, 21:50 to 22:15 UTC
+
+* Tuning of C, 300 steps of 16 rows, rate 1e-3 (68 minutes, 56 GB, partly next to other work): first 24 texts KL chat .0239 world .0488 code .0328
+  math .0322 web .0388 wiki .0572, all .0389 (untuned .0443; step 100 .0428, step 200 .0395), mmlu .0718 (.0836), loss 1.6363 -> 1.6212, right
+  answers .790 -> .777 (untuned .768). The second half of the steps gave little.
+* GGUF Q4_K_M (18.55 GB) on the unused texts: all .0138, loss 1.4797, same first choice .956, right .785.
+* C0 on the Mac (one.sh, uncached clone, 150 tokens, raw disk 1.8 GB/s): 6 GB 17.5 tok/s (35.8 reads per token), 4 GB 14.8 to 19 (61 to 79), 2 GB
+  6.9 to 7.6 (185 to 195), 1 GB 3.2 (355), 500 MB 1.9, 200 MB 1.5 with a peak of 142 MB. First token after 1.5 s in all cases.
+* Linux: `ram` was rounded to pages of 4 KB but given back in units of 16 KB (test_room_in_the_limit failed only there). Rosetta has 4-KB pages, too, so
+  test changes of the memory with it before a push.
+* One read at a time already uses the whole SSD of the Mac (1.87 GB/s for pieces of 1.6 MB, split.cpp; two or more threads for one piece are
+  slower). With 4 GB, 80 tokens: 1 reader 14.3 to 16.3 tok/s, 2 readers 18.0 to 18.6, 3 readers 16.9 to 18.0, 5 readers 15.1. One reader makes the first
+  token late (2.35 s instead of 1.5), because a prompt has so many reads. Foresight 0/1/2/3/5 layers: 12.1/15.0/15.3/15.6/14.9 tok/s.
+  Asking early only for experts whose share would be above 1.25/1.5/1.75 times the limit: 15 % fewer reads at the same speed (795dc70).
+
+### Qwen4-35B-A3B
+
+* q4check.py and q4whole.py: q4net.py is the same net as the one of transformers 5.27.1. One layer: relative error (energy) 1e-14, for all 40 layers on real
+  texts. The n-gram constants and rows are the same.
+* The net reacts strongly to tiny changes. When one token gets another expert (the 8th and the 9th nearly equal), that changes the whole text: in
+  q4whole.py one such event in layer 3 (1e-6) grows to 6.6e-3 in layer 39, KL .0033 for that text. So the KL has a floor for any other
+  arithmetic: other block sizes of the recurrence .0018, 16-bit inputs of the convolution .0153, keys .0140, new values .0137, states .0109
+  (loss + .003 to .005, right answers the same). KL is a poor measure below .1 for this model: use the loss and the exam, too.
+* n-gram table (error = part of the energy): .3 -> KL .147, .1 -> .095, .03 -> .067; loss 2.0618 -> 2.0753 with .3, right .764 -> .785 (242 questions).
+  Without the table 1.83, loss 3.25. So 1 to 1.5 bits per number are enough.
+* The original: loss 2.06 on the first 24 texts (more characters per token than the 30B), right answers .764 of 242.
