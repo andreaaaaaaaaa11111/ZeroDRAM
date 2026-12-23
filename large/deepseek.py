@@ -336,7 +336,10 @@ def answers(files):
 
 
 def check(files, ids, names, layers=0):
-    net = Net(files.config, ids.shape[1])
+    """The loss of the original. Some texts begin again after 509 tokens: then a model has to look far back."""
+    net, far = Net(files.config, ids.shape[1]), 509
+    again = np.stack([np.tile(r[:far], 3)[:net.T] for r in ids[:12]])
+    ids = np.concatenate([ids, again])
     ids = torch.as_tensor(ids, device=dev).long()
     H = files('embed.weight')[ids.flatten()][:, None].repeat(1, BRANCHES, 1).bfloat16()
     start = time.time()
@@ -349,8 +352,12 @@ def check(files, ids, names, layers=0):
                 f'{torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
     head = Head(files, net)
     X = torch.cat([head(H[s].float()) for s in chunks(len(H), 1 << 14)])
-    end = files('head.weight'), head.last
-    compress.compare(end, end, net, X, X, ids.flatten(), names)
+    end, n = (files('head.weight'), head.last), len(names)
+    compress.compare(end, end, net, X[:n * net.T], X[:n * net.T], ids[:n].flatten(), names)
+    for r in range(n, len(ids)):
+        s = slice(r * net.T, (r + 1) * net.T)
+        lp = (net.norm(X[s]) * end[1] @ end[0].T).log_softmax(-1)[:-1].gather(1, ids[r, 1:, None])[:, 0]
+        log(f'text {names[r - n]}: loss {-lp[:far - 1].mean():.3f}, again {-lp[far + 8:].mean():.4f}')
 
 
 # ------------------------------------------------------------------------------------------------------ statistics
