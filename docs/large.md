@@ -41,7 +41,7 @@ and leaves everything to the system.
 
 ## On a GPU
 
-`--gpu 0` runs all products and the conversations on an NVIDIA GPU. The library for it (`src/cuda.cu`) is built if `nvcc` is there. The
+`--gpu` runs all products and the conversations on an NVIDIA GPU. The library for it (`src/cuda.cu`) is built if `nvcc` is there. The
 weights stay packed in its memory and are unpacked in the registers of the GPU while they are multiplied. `--gpu-memory` limits what
 it takes, and here too the experts that are used least make room. They come again from the memory of the computer or, with `--memory`,
 from the disk.
