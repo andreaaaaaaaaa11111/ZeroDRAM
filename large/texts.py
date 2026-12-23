@@ -1,6 +1,6 @@
 """Sample texts and test texts from public data sets on huggingface.co: texts.py MODEL OUT.npz
 
-train: about 4,600 rows of 1,024 tokens from 13 kinds of sources, for the statistics, the fits and the tuning.
+train: about 4,600 rows of 1,024 tokens from 15 kinds of sources, for the statistics, the fits and the tuning.
 test, names: 8 rows from each of 6 kinds of sources, and 96 rows with exam questions (MMLU) and their answers. A sample
 that has 24 tokens in a row in common with a test is left out.
 
@@ -85,6 +85,7 @@ CHAT = 'HuggingFaceH4/ultrachat_200k/data/train_sft-*'
 MATH = 'AI-MO/NuminaMath-CoT/data/train-*'
 WEB = 'HuggingFaceFW/fineweb-edu/data/CC-MAIN-2024-10/*'
 WIKI = 'wikimedia/wikipedia/20231101.{}/train-*'
+PAGES = 'HuggingFaceFW/fineweb-2/data/{}/train/000_00000*'
 
 
 # ------------------------------------------------------------------------------------------------------------- tests
@@ -193,26 +194,51 @@ def exams():
 
 def samples():
     """Other files or other parts of the sources than the tests, and more kinds. Long documents are cut to a window, so
-    a row has several of them."""
+    a row has several of them.
+
+    The share of a kind of text decides how many bits its experts get. A language has experts of its own, which other
+    texts do not use, so languages need more than their part of what people ask. Qwen has many experts for Chinese."""
+    def languages(pattern, *names):
+        long = lambda docs: (t for t in docs if len(t) > 800)
+        return turns(*(long(texts(pattern.format(x), which=-1, skip=1000 + 2000 * names[:i].count(x)))
+                       for i, x in enumerate(names)))
+
+    def users(good):
+        return talks('allenai/WildChat-1M/data/train-*', 'conversation', 3, more=['toxic', 'language'],
+                     good=lambda r: not r['toxic'] and good(r['language']))
+
+    def experts():
+        for r in lines('shareAI/ShareGPT-Chinese-English-90k/shareGPT/computer_zh_26k.jsonl'):
+            yield chat([dict(role=k, content=m[k2]) for m in r['conversation'][:6]
+                        for k, k2 in (('user', 'human'), ('assistant', 'assistant'))])
+
+    main = 'it es fr de pt ru zh ja ar ko'.split()
+    more = 'en pl tr vi nl hi uk sv id cs el ro hu da fi th fa he bn ca'.split()
+    main2 = 'ita_Latn spa_Latn fra_Latn deu_Latn por_Latn rus_Cyrl cmn_Hani jpn_Jpan arb_Arab kor_Hang'.split()
+    more2 = ('pol_Latn tur_Latn vie_Latn nld_Latn hin_Deva ukr_Cyrl swe_Latn ind_Latn ces_Latn ell_Grek ron_Latn '
+             'hun_Latn dan_Latn fin_Latn tha_Thai fas_Arab heb_Hebr ben_Beng').split()
     cosmopedia = 'stanford', 'openstax', 'khanacademy', 'wikihow', 'stories', 'web_samples_v2', 'auto_math_text'
-    languages = 'en it es fr de pt ru zh ja ar ko pl tr vi nl hi uk sv id cs'.split()
     sources = dict(
-        chat=(talks(CHAT, which=1), .15),
-        users=(talks('allenai/WildChat-1M/data/train-*', 'conversation', 3, more=['toxic'],
-                     good=lambda r: not r['toxic']), .13),
-        talk=(talks('HuggingFaceTB/smoltalk/data/all/train-*', which=4), .06),
-        world=(world(20000), .06),
-        code=(code(5000), .13),
+        chat=(talks(CHAT, which=1), .07),
+        users=(turns(users(lambda x: x == 'English'), users(lambda x: x == 'Chinese'),
+                     users(lambda x: x not in ('English', 'Chinese'))), .13),
+        talk=(talks('HuggingFaceTB/smoltalk/data/all/train-*', which=4), .03),
+        world=(world(20000), .11),
+        code=(code(5000), .12),
         math=(talks(MATH, which=1), .08),
         exam=(exams(), .11),
         book=(turns(*(texts(f'HuggingFaceTB/cosmopedia/data/{x}/train-*', which=i in (0, 5))
-                      for i, x in enumerate(cosmopedia))), .07),
-        web=(texts(WEB, which=2), .07),
-        wiki=(turns(*(texts(WIKI.format(x), which=-1, skip=2000) for x in languages)), .08),
+                      for i, x in enumerate(cosmopedia))), .05),
+        web=(texts(WEB, which=2), .06),
+        wiki=(languages(WIKI, *main, *more, *main), .10),
+        pages=(languages(PAGES, *main2, *more2, *main2), .05),
+        china=(turns(texts(WIKI.format('zh'), which=-2, skip=1000), experts(),
+                     texts(PAGES.format('cmn_Hani'), skip=9000)), .06),
         paper=(turns(texts('ccdv/pubmed-summarization/document/train-*', 'article'),
-                     texts('ccdv/arxiv-summarization/document/train-*', 'article', 1)), .03),
-        law=(turns(texts('coastalcph/lex_glue/scotus/train-*'), texts('coastalcph/lex_glue/eurlex/train-*')), .02),
+                     texts('ccdv/arxiv-summarization/document/train-*', 'article', 1)), .01),
+        law=(turns(texts('coastalcph/lex_glue/scotus/train-*'), texts('coastalcph/lex_glue/eurlex/train-*')), .01),
         news=(texts('abisee/cnn_dailymail/3.0.0/train-*', 'article'), .01))
+    assert abs(sum(share for _, share in sources.values()) - 1) < 1e-9
 
     def pack(docs, count):
         buf = []
