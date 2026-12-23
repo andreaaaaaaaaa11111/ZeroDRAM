@@ -65,8 +65,7 @@ for i, t in loader(files, c['num_hidden_layers']):
     mask = None
     if c['layer_types'][i] != 'linear_attention':
         mask = create_compression_mask(config=C, inputs_embeds=first, attention_mask=None, cache=None)
-    out = torch.cat([l(X[r:r + 1], rotary(X[r:r + 1], where[:, r:r + 1]), attention_mask=mask,
-                       ple_input_ids=torch.as_tensor(ids[r:r + 1], device=dev)) for r in range(len(X))]).view_as(theirs)
+    out = l(X, rotary(X, where), attention_mask=mask, ple_input_ids=torch.as_tensor(ids, device=dev)).view_as(theirs)
     step = theirs.clone()
     e = table if i + 1 in c['ple_layer_ids'] else None
     net.layer(i, t, step, e)
