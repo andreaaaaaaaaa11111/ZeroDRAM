@@ -8,7 +8,7 @@ import time
 import torch
 
 import zlab
-from zlab import Net, cached, chunks, codes, compare, dev, gated, groups, log
+from zlab import Net, cached, chunks, codes, compare, dev, gated, log
 
 
 class Straight(torch.autograd.Function):
@@ -25,6 +25,22 @@ class Straight(torch.autograd.Function):
 
 def coded(x):
     return Straight.apply(x, codes(x.detach()))
+
+
+def packs(idx, E, size):
+    """Experts with similar numbers of rows together: their numbers [g], rows and slots [g, n], and which of them are
+    there."""
+    top, flat = idx.shape[1], idx.flatten()
+    order, count = flat.argsort(stable=True), torch.bincount(flat, minlength=E)
+    start = count.cumsum(0) - count
+    most, e = count.sort(descending=True)
+    sizes = [n for n in most.tolist() if n]
+    for a in range(0, len(sizes), size):
+        b = min(len(sizes), a + size)
+        x, at = e[a:b], torch.arange(sizes[a], device=dev)
+        there = at < most[a:b, None]
+        place = order[start[x, None] + at * there]
+        yield x, place // top, place % top, there
 
 
 class Free:
@@ -53,19 +69,26 @@ class Weights:
         self.b.size = torch.ones_like(self.b.x)
         self.sum, self.count = torch.zeros_like(self.b.x), torch.zeros(len(self.w), device=dev)
 
+    # e: number of a matrix, or numbers of some [g] whose inputs are [g, n, k]. there [g, n]: the rows that count.
     def codes(self, x, e=0):
-        return coded((x - self.zero[e]) * self.a[e if len(self.a) > 1 else 0]).to(self.w.dtype)
+        at = lambda v: v[e][:, None] if torch.is_tensor(e) else v[e]
+        return coded((x - at(self.zero)) * (at(self.a) if len(self.a) > 1 else self.a[0])).to(self.w.dtype)
 
-    def product(self, x, e=0):
+    def product(self, x, e=0, there=None):
         """x: codes of the inputs."""
         y = (x @ self.w[e]).float()
+        if there is None:
+            if self.sum is not None:
+                self.sum[e] += (y + self.b.x[e]).square().sum(0)
+                self.count[e] += len(y)
+            return y * self.c(e) + self.b(e)
         if self.sum is not None:
-            self.sum[e] += (y + self.b.x[e]).square().sum(0)
-            self.count[e] += len(y)
-        return y * self.c(e) + self.b(e)
+            self.sum.index_add_(0, e, ((y + self.b.x[e][:, None]).square() * there[..., None]).sum(1))
+            self.count.index_add_(0, e, there.sum(1).float())
+        return y * self.c(e)[:, None] + self.b(e)[:, None]
 
-    def __call__(self, x, e=0):
-        return self.product(self.codes(x, e), e)
+    def __call__(self, x, e=0, there=None):
+        return self.product(self.codes(x, e), e, there)
 
     def measured(self):
         """The biases move in units of the usual size of the outputs."""
@@ -80,8 +103,8 @@ class Norms:
 
 
 class Student:
-    def __init__(self, net, folder, state, dtype):
-        self.net, self.dtype, self.layers = net, dtype, []
+    def __init__(self, net, folder, state, dtype, pack):
+        self.net, self.dtype, self.layers, self.pack = net, dtype, [], pack
         s = net.H // net.G
         for i in range(state['layers']):
             l = torch.load(f'{folder}/{i}.pt', weights_only=False)
@@ -122,10 +145,9 @@ class Student:
             return y + D(gated(M.product(x)))
         idx, share = net.route(l['R'].product(x))
         rows, out = [], []
-        for e, (row, slot) in enumerate(groups(idx, net.E)):
-            if len(row):
-                rows.append(row)
-                out.append(D(gated(M.product(x[row], e)), e) * share[row, slot, None])
+        for e, row, slot, there in packs(idx, net.E, self.pack):
+            rows.append(row.flatten())
+            out.append((D(gated(M.product(x[row], e, there)), e, there) * (share[row, slot] * there)[..., None]).flatten(0, 1))
         return y.index_add(0, torch.cat(rows), torch.cat(out))
 
     def start(self, ids):
@@ -160,6 +182,7 @@ def main():
     p.add_argument('--type', default='bfloat16')
     p.add_argument('--every', type=int, default=50, help='steps between tests')
     p.add_argument('--train', type=int, default=0, help='rows that are used, all by default')
+    p.add_argument('--pack', type=int, default=16, help='experts at the same time')
     p.add_argument('--out', default='')
     p.add_argument('--keep', default='', help='save the last states of the test texts')
     o = p.parse_args()
@@ -170,7 +193,7 @@ def main():
     net = Net(zlab.Files(o.model).config, T)
     head, last = (x.to(dev) for x in state['ends'][0])
     want, names = state['want'], state['names']
-    student = Student(net, o.state, state, getattr(torch, o.type))
+    student = Student(net, o.state, state, getattr(torch, o.type), o.pack)
     head, free = head.to(student.dtype), student.free()
     log(f'{sum(v.t.numel() for v in free.values()) / 1e6:.2f} M free numbers, '
         f'{torch.cuda.memory_allocated() / 1e9:.1f} GB')

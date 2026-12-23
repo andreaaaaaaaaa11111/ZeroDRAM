@@ -253,6 +253,13 @@ def mixture(z, L, idx, share):
     return out
 
 
+def layer(net, L, x):
+    """The states [N, D] after a layer."""
+    x = x + net.attention(x / net.rms(x) * L.n1 @ L.A, L) @ L.O
+    z = x / net.rms(x) * L.n2
+    return x + mixture(z, L, *net.routes(z, L))
+
+
 def chunks(n, size):
     return [slice(a, min(n, a + size)) for a in range(0, n, size)]
 
@@ -315,9 +322,10 @@ def orders(net, L, s):
     return value, torch.stack(hidden), ins, outs
 
 
-def statistics(files, ids, out, layers=None, batch=8):
+def statistics(files, ids, out, layers=None, more=None, batch=8):
     """What the compression needs to know: Fisher information of the outputs of all products and of the cache, moments
-    of the inputs, routes, orders of the dimensions. ids [rows, T]."""
+    of the inputs, routes, orders of the dimensions. ids [rows, T]. more: texts for the tuning, only the answers of the
+    original are kept."""
     c = files.config
     net, count = Net(c, ids.shape[1]), layers or c['num_hidden_layers']
     T, D, E = net.T, net.D, max(net.E, 1)
@@ -325,6 +333,8 @@ def statistics(files, ids, out, layers=None, batch=8):
     N, parts = ids.numel(), chunks(len(ids), batch)
     table = files('model.embed_tokens.weight').float()
     states = [[table[ids[p].flatten()].bfloat16().cpu() for p in parts]]
+    more = torch.as_tensor(more if more is not None and len(more) else ids[:0].cpu(), device=dev).long()
+    extra = [table[more[p].flatten()].bfloat16().cpu() for p in chunks(len(more), 16)]
     del table
     S = dict(N=N)
     start = time.time()
@@ -353,12 +363,14 @@ def statistics(files, ids, out, layers=None, batch=8):
         S['routes', i], S['shape', i] = torch.cat(routes), shapes.get()
         S.update({(k, i): v for k, v in z.items()})
         states.append(nxt)
+        extra = [layer(net, L, x.to(dev).float()).bfloat16().cpu() for x in extra]
         if i % 8 == 7:
             log(f'forward {i + 1}, {time.time() - start:.0f} s')
     head, last = last_product(files)
     gen = torch.Generator(dev).manual_seed(0)
     grads, wide, second, nll = [], torch.zeros(len(head), device=dev), 0, 0.
-    S['ids'], S['want'] = ids.cpu(), torch.cat(states[-1])
+    S['ids'], S['want'] = torch.cat([ids, more]).cpu(), torch.cat(states[-1] + extra)
+    del extra
     for b, a in enumerate(states.pop()):
         a = a.to(dev).float()
         r = net.rms(a)
@@ -589,7 +601,7 @@ CODES = True
 
 def codes(x):
     """8-bit numbers with one range per row."""
-    low, high = x.amin(1, keepdim=True).clamp(max=0), x.amax(1, keepdim=True).clamp(min=0)
+    low, high = x.amin(-1, keepdim=True).clamp(max=0), x.amax(-1, keepdim=True).clamp(min=0)
     unit = (high - low) / 255 + 1e-30
     zero = (-low / unit).round()
     return (((x / unit).round() + zero).clamp(0, 255) - zero) * unit
@@ -710,8 +722,15 @@ class Output:
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
         self.pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
+        self.writer = concurrent.futures.ThreadPoolExecutor(1)
+        self.last = self.writer.submit(lambda: None)
 
-    def layer(self, i, record, experts):
+    def layer(self, *a):
+        """Goes on in the background."""
+        self.last.result()
+        self.last = self.writer.submit(self.write, *a)
+
+    def write(self, i, record, experts):
         """experts: arguments of large.expert."""
         from zerodram.large import expert
         with open(f'{self.folder}/{i}.pickle', 'wb') as f:
@@ -1033,7 +1052,10 @@ def compress(files, S, train, test, names, o):
         options = {k: v for k, v in vars(o).items() if k in ('step', 'table', 'damp', 'pull', 'rows', 'cache', 'prior')}
         whole['note'] = dict(model=o.name or os.path.basename(o.model), **options)
         pickle.dump(whole, open(f'{o.parts}/whole.pickle', 'wb'), 4)
-        out.join(o)
+        out.last.result()
+        log(f'{o.parts} is complete')
+        if o.out != 'later':
+            out.join(o)
 
 
 def last_product(files):
@@ -1068,10 +1090,7 @@ def evaluate(files, other, test, names):
     for (_, L), (_, K) in zip(Loader(files, net, range(n)), Loader(other, net, range(n))):
         for Z, W in ((X, L), (Y, K)):
             for s in chunks(len(Z), 8 * T):
-                x = Z[s]
-                x = x + net.attention(x / net.rms(x) * W.n1 @ W.A, W) @ W.O
-                z = x / net.rms(x) * W.n2
-                Z[s] = x + mixture(z, W, *net.routes(z, W))
+                Z[s] = layer(net, W, Z[s])
     log(f'{time.time() - start:.0f} s')
     compare(last_product(files), last_product(other), net, X, Y, ids.flatten(), names)
 
@@ -1102,7 +1121,8 @@ def main():
     p.add_argument('--exact', action='store_true', help='without 8-bit inputs and without the compressed cache')
     p.add_argument('--plain', action='store_true', help='keep the order of the dimensions')
     p.add_argument('--cache', type=float, default=5.25, help='bits per number of the cache')
-    p.add_argument('--out', default='', help='write the file')
+    p.add_argument('--more', type=int, default=0, help='stats: rows for the tuning, before those of the statistics')
+    p.add_argument('--out', default='', help='write the file, or only its parts: later')
     p.add_argument('--parts', default='/content/parts', help='folder for finished layers')
     p.add_argument('--positions', type=int, default=32768)
     p.add_argument('--name', default='')
@@ -1118,7 +1138,8 @@ def main():
         return Output(o.parts).join(o)
     files, data = Files(o.model), np.load(o.data)
     if o.what == 'stats':
-        statistics(files, data['train'][-o.rows:, :o.length], o.stats, o.layers)
+        rows = data['train'][:, :o.length]
+        statistics(files, rows[-o.rows:], o.stats, o.layers, rows[-o.rows - o.more:-o.rows])
         return
     pick = [i for i, x in enumerate(data['names']) if list(data['names'][:i]).count(x) < o.tests]
     if o.what == 'gguf':
@@ -1128,7 +1149,7 @@ def main():
     else:
         global CODES
         CODES = not o.exact
-        S = torch.load(o.stats)
+        S = torch.load(o.stats, mmap=True)
         log(' '.join(f'{k}={v}' for k, v in vars(o).items()))
         compress(files, S, data['train'][:o.rows, :o.length], data['test'][pick, :o.length], data['names'][pick], o)
 
