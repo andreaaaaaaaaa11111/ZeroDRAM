@@ -91,6 +91,12 @@ def cached(path):
     return round(sum(b & 1 for b in pages.raw) / len(pages), 3)
 
 
+def known(texts):
+    """How many tokens at the beginning of each text an earlier one has as well. What a model predicts there was already
+    counted: all chats start with the same system text, and an error in it would count as often as there are chats."""
+    return [max((int((t != s).argmax()) for s in texts[:i]), default=0) for i, t in enumerate(texts)]
+
+
 def middle(values):
     return round(statistics.median(values), 3)
 

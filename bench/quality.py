@@ -2,8 +2,8 @@
 
     quality.py OUT.jsonl TEACHER(.gguf|.onnx) TOKENS.npz MODEL.zdram ...
 
-TOKENS: named arrays [texts, tokens], -1 after the end of a text. One JSON line per set and model:
-nll: loss in nats per token, dnll: minus that of the teacher, kl: divergence from the teacher, top1: share of positions
+TOKENS: named arrays [texts, tokens], -1 after the end of a text. A beginning that several texts share counts once. One
+JSON line per set and model: nll: loss in nats per token, dnll: minus that of the teacher, kl: divergence from the teacher, top1: share of positions
 with the same best token, .._se: standard errors over the texts, .._minus_first: difference from the first model on the
 same texts."""
 import json
@@ -13,7 +13,7 @@ import sys
 import numpy as np
 
 import zerodram as zd
-from common import append
+from common import append, known
 from zerodram.convert import HEADER, need
 from zerodram.teacher import Net, load, logprob
 
@@ -39,13 +39,14 @@ def states(m, ids, step=256):
         return np.concatenate([zd.run([(s, ids[i:i + step])])[0] for i in range(0, len(ids), step)])
 
 
-def compare(teacher, models, tables, text):
-    """Sums over the tokens of a text, [models, 5]: loss, loss of the teacher, divergence, equal best tokens, tokens."""
+def compare(teacher, models, tables, text, first):
+    """Sums over the tokens of a text from the given one, [models, 5]: loss, loss of the teacher, divergence, equal best
+    tokens, tokens."""
     x, y = text[:-1], text[1:]
     want, got = Net(teacher, len(x)).hidden(x[None]), [states(m, x) for m in models]
     out = np.zeros((len(models), 5))
-    out[:, 4] = len(x)
-    for i in range(0, len(x), 256):
+    out[:, 4] = len(x) - first
+    for i in range(first, len(x), 256):
         a, label = logprob(want[i:i + 256], teacher['table']), y[i:i + 256]
         at, share = np.arange(len(a)), np.exp(a)
         out[:, 1] -= a[at, label].sum()
@@ -59,7 +60,8 @@ def main(out, source, tokens, *paths):
     teacher, sets, models = load(source), np.load(tokens), [zd.Model(p, 4) for p in paths]
     tables = [table(m) for m in models]
     for name in sets.files:
-        r = np.array([compare(teacher, models, tables, t[t >= 0]) for t in sets[name]])  # [texts, models, 5]
+        texts = sets[name]
+        r = np.array([compare(teacher, models, tables, t[t >= 0], n) for t, n in zip(texts, known(texts))])
         count = r[:, 0, 4]
         each = r / count[:, None, None]
         error = lambda v: round(float(v.std(ddof=1) / len(v)**.5), 4)
