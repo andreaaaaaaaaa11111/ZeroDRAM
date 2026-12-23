@@ -633,6 +633,11 @@ class Matrix:
         f = lambda x: x.cpu().numpy()
         return f(self.q[e]), f(self.kind[e]), f(.25 * self.c[e] * unit), f(self.b[e] * unit)
 
+    def saved(self):
+        """For the tuning: products of the numbers and the scales of the columns, and the rest."""
+        w = torch.stack([(q.float() * .25 * c).bfloat16().cpu() for q, c in zip(self.q, self.c)])
+        return dict(w=w, a=self.a.cpu(), zero=self.zero.cpu(), b=self.b.cpu())
+
 
 class Report:
     def __init__(self):
@@ -721,6 +726,7 @@ def compress(files, S, train, test, names, o):
     N, Nt = ids.numel(), train.size
     assert len(train) % 16 == 0
     out = Output(o.parts) if o.out else None
+    kept = [] if o.tune else None
     rate, start, step = Report(), time.time(), o.step
     table, tied = files('model.embed_tokens.weight').float()[:, S.resid], 'lm_head.weight' not in files
     X = table[ids.flatten()]  # teacher X, student Y
@@ -729,7 +735,9 @@ def compress(files, S, train, test, names, o):
     likely = S.S['p'].to(dev).clamp(min=0) + o.floor
     first = Table(table, S.whole('emb') + S.whole('head') if tied else S.whole('emb'), likely, o)
     rate.add('t', first.bits, table.numel())
-    Y = first.table()[ids.flatten()]
+    embedding = first.table()
+    Y = embedding[ids.flatten()]
+    embedding = embedding.bfloat16().cpu() if o.tune else None
     second = first
     if not tied:
         second = Table(head, S.whole('head'), likely, o)
@@ -794,6 +802,9 @@ def compress(files, S, train, test, names, o):
                           n1=f(L.n1 * fa.a[0]), z1=f(fa.zero[0] * fa.a[0]), ao=f(fo.a[0] * shares),
                           zo=f(fo.zero[0] * fo.a[0]), nq=f(L.qn * unit_k), nk=f(L.kn / unit_k),
                           cache=f(width.view(net.G, -1, 16)))
+        if o.tune:
+            kept.append(dict(A=fa.saved(), O=fo.saved(), qn=L.qn.cpu(), kn=L.kn.cpu(), n1=L.n1.cpu(), n2=L.n2.cpu(),
+                             bits=width.cpu(), shape=[x.cpu() for x in s['shape']]))
         del m, fa, fo
         # what the experts receive
         rx, ry = net.rms(X), net.rms(Y)
@@ -880,6 +891,11 @@ def compress(files, S, train, test, names, o):
         left += X
         left += want
         left *= o.correct / share.square().sum(1, keepdim=True)
+        if o.tune:
+            kept[-1]['M'] = [m.saved() for m in ms]
+            kept[-1]['D'] = []
+            if L.R is not None:
+                kept[-1]['R'] = fr.saved()
         # the outputs of the experts: towards the teacher's expert and a share of the error that is left
         got_, middle, db, blobs = torch.zeros_like(Y), rx.square().mean(), [], []
         for part, mm in zip(parts, ms):
@@ -905,6 +921,8 @@ def compress(files, S, train, test, names, o):
             W, U = fit(xx, xy, L.D[part].float(), o.damp, o.pull)
             p = Matrix(W, U, step * U.diagonal(dim1=1, dim2=2), cd[part], o.lam).center(mx, my)
             db.append(p.bits)
+            if o.tune:
+                kept[-1]['D'].append(p.saved())
             for e in range(part.start, part.stop):
                 row, slot = rows[e]
                 j = e - part.start
@@ -940,6 +958,11 @@ def compress(files, S, train, test, names, o):
     if count == c['num_hidden_layers']:
         both = [[x.to(dev) for x in h] for h in ends]
         compare(*both, net, X[Nt:], Y[Nt:], ids.flatten()[Nt:], names)
+        if o.tune:
+            del Y
+            torch.save(dict(layers=kept, first=embedding, ends=ends, want=X.bfloat16().cpu(), ids=ids.cpu(), Nt=Nt,
+                            names=names), o.tune)
+            log(f'{o.tune}: {os.path.getsize(o.tune) / 1e9:.2f} GB')
     if out:
         from zerodram.text import from_json
         options = {k: v for k, v in vars(o).items() if k in ('step', 'table', 'damp', 'pull', 'rows', 'cache', 'prior')}
@@ -947,6 +970,7 @@ def compress(files, S, train, test, names, o):
                      dict(model=o.name or os.path.basename(o.model), **options))
         log(f'{o.out}: {n / 1e9:.3f} GB')
         if o.keep:
+            assert not o.tune
             torch.save(dict(states=Y[Nt:].cpu(), want=X[Nt:].cpu(), resid=S.resid.cpu(), test=test, names=names), o.keep)
 
 
@@ -1020,6 +1044,7 @@ def main():
     p.add_argument('--parts', default='/content/parts', help='folder for finished layers')
     p.add_argument('--positions', type=int, default=32768)
     p.add_argument('--name', default='')
+    p.add_argument('--tune', default='', help='save what tune.py needs')
     p.add_argument('--keep', default='', help='save the last states of the test texts')
     o = p.parse_args()
     if o.what == 'test':
