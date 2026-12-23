@@ -313,7 +313,8 @@ def size(kind, n):
 
 def factor(C, damp):
     """Upper U with U'U = inv(C + damp*diag(C)). C [E, k, k] is used up."""
-    s = C.diagonal(dim1=1, dim2=2).clamp(min=1e-20).sqrt()
+    s = C.diagonal(dim1=1, dim2=2)
+    s = torch.maximum(s, 1e-5 * s.mean(1, keepdim=True) + 1e-20).sqrt()
     C /= s[:, :, None]
     C /= s[:, None, :]
     C.diagonal(dim1=1, dim2=2).add_(damp)
