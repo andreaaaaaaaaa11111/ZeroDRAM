@@ -9,7 +9,7 @@ format with a message.
   only their own way, and one way is kept without another pass (`zd_run_tree` and `zd_keep` in C, `Session.tree` and `Session.keep` in
   Python). With the smallest limit this saves another tenth of the passes with the same memory. Answers do not change.
 * The table of likely next tokens knows up to four tokens for a context. The format of the file is the same: tables of 1.0 work, but
-  a new one guesses more often right.
+  a new one guesses more often right. If a memory limit leaves room for the table, it stays in memory.
 * The tests compare the sampling with a second implementation of its rules.
 
 ## 1.0.0

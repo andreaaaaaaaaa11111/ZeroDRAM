@@ -75,8 +75,9 @@ the speed, never the text. There are three sources:
 * *The text itself.* If the last tokens already occurred in the conversation, the tokens that followed them there are tried again. This
   costs nothing and helps where text repeats, such as quotes, code or tables.
 * *A table in the weight file*, made once from about a million tokens that the model wrote itself (`python -m zerodram guesses`). It
-  knows up to four tokens that often follow one, two or three tokens in the language of this model. It is not loaded: a question
-  reads 8 KB from the file, so it costs no memory.
+  knows up to four tokens that often follow one, two or three tokens in the language of this model. With the smallest limit it is
+  not loaded: a question reads 4 or 8 KB from the file, so it costs no memory. If the limit leaves room for it, it stays in memory,
+  because there it saves more time than the same amount of weights.
 * *A draft model* (`--draft`), a smaller model with the same tokens, which writes ahead. With sampling, two models usually disagree
   even if their probabilities are almost equal, because each one rolls its own dice. Here the random number of a token depends only
   on the seed and on its position, so the draft model chooses with the same number as the large one and agrees more often.
@@ -89,8 +90,8 @@ weights in the cache of the system there are fewer, or none.
 
 **Alternatives.** Often two or three tokens are about equally likely, so the guesses need not be one line of text. They form a tree:
 after the last token and after every guess the scheduler considers a copy and the tokens of the table, and takes the most likely ones
-of the whole tree. The chance of a guess is the product of the chances on the way to it. One pass computes the whole tree
-(`zd_run_tree`). Every row sees the conversation and the guesses on its own way, with the numbers of a pass that has only this way: in
+of the whole tree. The chance of a guess is the product of the chances on the way to it, and the table is only asked where its answer
+can still matter. One pass computes the whole tree (`zd_run_tree`). Every row sees the conversation and the guesses on its own way, with the numbers of a pass that has only this way: in
 compact files the integer softmax and the weights of the values skip the other rows, in exact files the additions happen in the
 order of the text. The new keys and values wait outside of the cache. When the tokens are chosen, `zd_keep` appends those of the way that
 was right, without another pass. With the same number of rows this gives about a tenth more tokens per pass than one line.
