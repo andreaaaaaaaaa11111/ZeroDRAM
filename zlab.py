@@ -20,6 +20,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 dev = 'cuda'
 
 
+def careful(f):
+    """Products in FP32, also with --fast: for what small errors could spoil."""
+    def g(*a, **k):
+        old, torch.backends.cuda.matmul.allow_tf32 = torch.backends.cuda.matmul.allow_tf32, False
+        try:
+            return f(*a, **k)
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = old
+    return g
+
+
 def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
 
@@ -523,6 +534,7 @@ def kernel():
 ROWS, lib = 64, None
 
 
+@careful
 def rounded(W, U, a, c, lam=.5, block=8.):
     """W [E, k, n] ~ q/4*a*c, see round.cu. U [E, k, k], a [E, k], c [E, n]. W is used up. Returns q and the formats."""
     global lib
@@ -551,6 +563,7 @@ def size(kind, n):
     return ((b - 1).clamp(min=0) * 128 + (b > 0) * 8 + (b > 8) * 8).sum((1, 2)) + n * 32 + n / 32 * 256
 
 
+@careful
 def factor(C, damp):
     """Upper U with U'U = inv(C + damp*diag(C)). C [E, k, k] is used up."""
     s = C.diagonal(dim1=1, dim2=2)
@@ -589,6 +602,7 @@ class Sums:
         return self.xx / w - x[:, None] * x, self.xy / w - x[:, None] * y, x, y
 
 
+@careful
 def fit(xx, xy, W0, damp, pull):
     """Least squares towards the targets, with a pull to W0. All [E, ..]. Returns W and U for the rounding."""
     U, s = factor(xx.clone(), pull)
@@ -629,6 +643,7 @@ class Matrix:
     def w(self, e=0):
         return self.q[e].float() * (.25 * self.scale(e))[:, None] * self.c[e]
 
+    @careful
     def center(self, x, y, zero=None):
         """x, y: means of the inputs and of the targets, [E, ..]. zero: what is taken away from the inputs."""
         self.zero = x if zero is None else zero.expand_as(x)
@@ -1063,6 +1078,7 @@ def last_product(files):
             files('model.norm.weight').float())
 
 
+@careful
 def compare(first, second, net, X, Y, ids, names):
     """Distance between the answers of two networks from their last hidden states. first, second: table and norm."""
     (head, last), (head2, last2), T = first, second, net.T
@@ -1131,7 +1147,9 @@ def main():
     p.add_argument('--tuned', default='', help='what tune.py has found, for join')
     p.add_argument('--old', action='store_true', help='tune with the texts of the compression, too')
     p.add_argument('--half', action='store_true', help='keep the states of all tokens in 16 bits')
+    p.add_argument('--fast', action='store_true', help='products of numbers with 11 bits for states and sums')
     o = p.parse_args()
+    torch.backends.cuda.matmul.allow_tf32 = o.fast
     if o.what == 'test':
         return test_round()
     if o.what == 'join':
