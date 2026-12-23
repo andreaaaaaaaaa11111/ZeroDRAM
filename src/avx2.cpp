@@ -42,6 +42,25 @@ template <int B, int T> constexpr int64_t REST = -T * ((int64_t(1) << B) - 1);
 
 // y+2^(b-1) of two blocks at p and q: the lower digits in o, the others in h.
 template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t* p, const uint8_t* q, V* o, V* h) {
+    if constexpr (B == 2) { // the most frequent ones in experts: all parities at once, from the packed bits
+        const auto part = [](V x, int byte) { return _mm256_and_si256(x, _mm256_set1_epi8(char(byte))); };
+        const auto rest = [](V x, int byte) { return _mm256_andnot_si256(x, _mm256_set1_epi8(char(byte))); };
+        const V a = both(p, q), before = _mm256_shuffle_epi32(a, 0x93), after = _mm256_shuffle_epi32(a, 0x39),
+                x = _mm256_or_si256(_mm256_add_epi8(a, a), part(_mm256_srli_epi16(before, 7), 1)),
+                y = _mm256_or_si256(part(_mm256_srli_epi16(a, 2), 0x3f), part(_mm256_slli_epi16(after, 6), 0xc0)),
+                z = _mm256_or_si256(part(_mm256_srli_epi16(a, 3), 0x1f), part(_mm256_slli_epi16(after, 5), 0xe0)),
+                odd = _mm256_xor_si256(_mm256_xor_si256(x, y), z), // the parity is the sign
+            f[2] = {_mm256_or_si256(part(a, 0x55), rest(_mm256_add_epi8(odd, odd), 0xaa)),
+                    _mm256_or_si256(part(_mm256_srli_epi16(a, 1), 0x55), rest(odd, 0xaa))};
+        UNROLL
+        for (int j = 0; j < 2; j++) {
+            o[j] = part(f[j], 3);
+            o[2 + j] = part(_mm256_srli_epi16(f[j], 2), 3);
+            o[4 + j] = part(_mm256_srli_epi16(f[j], 4), 3);
+            o[6 + j] = part(_mm256_srli_epi16(f[j], 6), 3);
+        }
+        return;
+    }
     constexpr int L = B > 8 ? 6 : B - 1;
     V v[L], f[8];
     for (int i = 0; i < L; i++) v[i] = both(p + 16 * i, q + 16 * i);
@@ -53,12 +72,8 @@ template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t*
     for (int j = 0; j < 8; j++) {
         const V q3 = _mm256_xor_si256(_mm256_xor_si256(j ? f[j - 1] : before, j < 6 ? f[j + 2] : after[j - 6]),
                                       j < 5 ? f[j + 3] : after[j - 5]);
-        if constexpr (B == 2) // the parity is the sign
-            o[j] = _mm256_add_epi8(f[j], _mm256_slli_epi16(_mm256_xor_si256(q3, one), 1));
-        else {
-            const V t = _mm256_add_epi8(f[j], _mm256_and_si256(q3, one));
-            o[j] = _mm256_sub_epi8(_mm256_add_epi8(t, t), _mm256_and_si256(f[j], one));
-        }
+        const V t = _mm256_add_epi8(f[j], _mm256_and_si256(q3, one));
+        o[j] = _mm256_sub_epi8(_mm256_add_epi8(t, t), _mm256_and_si256(f[j], one));
         if constexpr (B == 8) {
             h[j] = _mm256_and_si256(_mm256_srli_epi16(o[j], 7), one);
             o[j] = _mm256_and_si256(o[j], low);
