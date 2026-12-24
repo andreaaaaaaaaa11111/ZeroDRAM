@@ -10,7 +10,7 @@ setup)
   cp $D/q4.npz $D/sq4.pt $R/; ls -la $R/*.npz $R/*.pt; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; free -g | sed -n 2p; df -h $R | tail -1;;
 trial) cd $Z/large && python3 qwen4.py run $R/q4 $SET --layers ${2:-3} --parts $R/trial 2>&1 | grep --line-buffered -v -E '[Ww]arn' | tee $R/trial.txt;;
 grams) # beside the run
-  nice -n 19 python3 $(dirname $0)/grams_cpu.py $R/q4 $R/book.npy $R/partsQ/grams.bin ${2:-8} 2>&1 | tee $R/grams.txt; cp $R/partsQ/grams.bin $R/grams.txt $D/parts2/;;
+  CUDA_VISIBLE_DEVICES= nice -n 19 python3 $(dirname $0)/grams_cpu.py $R/q4 $R/book.npy $R/partsQ/grams.bin ${2:-8} 2>&1 | tee $R/grams.txt; cp $R/partsQ/grams.bin $R/grams.txt $D/parts2/;;
 run) cd $Z/large && python3 qwen4.py run $R/q4 $SET --parts $R/partsQ --copy $D/parts2 --keep $R/keepQ.pt 2>&1 | grep --line-buffered -v -E '[Ww]arn' | tee $R/run.txt
   cp $R/run.txt $D/run2.txt; cp $R/keepQ.pt $D/;;
 esac

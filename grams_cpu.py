@@ -33,14 +33,21 @@ def rows(a, b):
     return x, size, y
 
 
-if torch.cuda.is_available():  # the same as the program for GPUs
-    x, size, y = rows(0, 4096)
-    z = qwen4.Code(torch.as_tensor(book)).encode((x.float() / torch.as_tensor(size)[:, None]).cuda()).cpu().numpy()
-    print(f'{(y == z).all(1).mean():.4f} of the rows are the same', flush=True)
+x, size, y = rows(0, 512)  # the same as the program for GPUs? CUDA_VISIBLE_DEVICES= leaves the GPU alone
+z = qwen4.Code(torch.as_tensor(book)).encode((x.float() / torch.as_tensor(size)[:, None]).to(qwen4.dev)).cpu().numpy()
+print(f'{(y == z).all(1).mean():.4f} of the rows are the same', flush=True)
 with open(out + '.tmp', 'wb') as f:
     for k, a in enumerate(range(0, g.total, 1 << 20)):
         f.write(rows(a, min(g.total, a + (1 << 20)))[2].tobytes())
         if k % 8 == 0:
             print(f'{time.strftime("%T")} {a / 1e6:.0f} of {g.total / 1e6:.0f} million rows, {time.time() - start:.0f} s', flush=True)
 os.rename(out + '.tmp', out)
+# the rows of the texts, which the GPU has coded: qwen4.py keeps them beside the book
+for name in [n for n in os.listdir(os.path.dirname(sys.argv[2]) or '.') if n.startswith(os.path.basename(sys.argv[2]) + '.') and n.endswith('.npy')]:
+    ids = np.load(os.environ.get('TEXTS', '/content/q4.npz'))
+    count, all_ = int(os.environ.get('ROWS', 896)), np.memmap(out, 'u1', 'r').reshape(-1, 24)
+    ids = np.concatenate([ids['train'][:count], ids['test'][:0]]).astype('i8')
+    at, there = g.rows(ids).reshape(-1), np.load(os.path.join(os.path.dirname(sys.argv[2]) or '.', name), mmap_mode='r').reshape(-1, 24)
+    some = np.random.default_rng(1).integers(0, len(at), 200000)
+    print(f'{name}: {(all_[at[some]] == there[some]).all(1).mean():.6f} of 200000 rows of the texts are the same', flush=True)
 print(f'done, {time.time() - start:.0f} s', flush=True)
