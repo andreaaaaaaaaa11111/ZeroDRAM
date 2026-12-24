@@ -172,6 +172,7 @@ void Store::clear(int tokens) {
     if (!buffer.n) return;
     if (source) source->clear(tokens);
     std::lock_guard<std::mutex> g(lock);
+    passes++;
     if (!trouble.empty()) {
         failed = false;
         trouble.clear();
@@ -606,28 +607,32 @@ void Store::read() {
         const uint8_t* const p = where(id);
         const ExpertFile& f = files[id];
         const bool known = e.good, hold = base && firm(id);
-        bool holds = true;
-        g.unlock();
-        bool ok = false;
+        bool holds = true, ok = false;
         std::string lost;
-        for (int tries = source ? 2 : 1; !ok && tries--;) {
-            try {
-                if (source) source->take(id, stop);
-            } catch (const std::exception& x) {
-                lost = x.what();
-                break;
+        for (uint64_t turn = passes;; turn = passes) {
+            g.unlock();
+            lost.clear();
+            for (int tries = source ? 2 : 1; !ok && tries--;) {
+                try {
+                    if (source) source->take(id, stop);
+                } catch (const std::exception& x) {
+                    lost = x.what();
+                    break;
+                }
+                try {
+                    holds = bring(id, hold);
+                    ok = (known && !source) || check(id, p);
+                } catch (...) {}
+                if (!source) break;
+                source->drop(id);
+                if (!ok) source->forget(id); // it has arrived damaged
             }
-            try {
-                holds = bring(id, hold);
-                ok = (known && !source) || check(id, p);
-            } catch (...) {}
-            if (!source) break;
-            source->drop(id);
-            if (!ok) source->forget(id); // it has arrived damaged
+            g.lock();
+            // What has gone wrong for a pass that has ended is no fault of the next one, which may want the same expert.
+            if (lost.empty() || turn == passes || stop) break;
         }
         reads.fetch_add(1, std::memory_order_relaxed);
         moved.fetch_add(f.bytes, std::memory_order_relaxed);
-        g.lock();
         if (extra) filling = false;
         if (!holds) loose(id);
         if (ok) {

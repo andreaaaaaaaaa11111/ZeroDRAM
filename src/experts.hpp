@@ -203,6 +203,7 @@ private:
     mutable std::mutex lock;
     std::condition_variable work, done;
     std::atomic<bool> stop{false};
+    uint64_t passes = 0; // that have begun
     bool failed = false;
     std::string trouble; // the reason if it is the network: the next pass may try again
     std::vector<std::thread> reader;

@@ -48,6 +48,8 @@ class Shelf(http.server.BaseHTTPRequestHandler):
         if self.way == 'dead':
             self.close_connection = True
             return
+        if self.way == 'gone':
+            return self.send_error(404)
         if self.way == 'busy':
             Shelf.way = ''
             return self.send_error(503)
@@ -191,6 +193,15 @@ class Source(unittest.TestCase):
             self.assertTrue(same(m.session(100).append(texts[0]), want[0]))
             Shelf.way = 'busy'
             self.assertTrue(same(m.session(100).append(texts[1]), want[1]))
+        # It goes and comes back. A reader that notices late that it has gone must not stop the answer after that.
+        with zd.Model(path, 3, 0, 1) as m:
+            for i in range(12):
+                x = tokens(100 + i, 40)
+                Shelf.way = 'gone'
+                with self.assertRaisesRegex(Exception, 'network'):
+                    m.session(60).append(x)
+                Shelf.way = ''
+                m.session(60).append(x)
         # Every expert arrives damaged the first time.
         experts, _ = self.table('large')
         here = self.bits(part)
