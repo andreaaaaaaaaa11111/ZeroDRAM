@@ -488,3 +488,30 @@ Tokens take what is in memory if the better expert is not much better. Qwen4, 4 
 The scores of the 30B are spread twice as wide (deviation 1.2 to 1.5, Qwen4 .57), so the margin is in deviations: 1 is a good value for both. 30B at 3 GB: 86.7 -> 48.7 ms, divergence .039; 1.5: 37.0 ms, .127;
 `--skip .12` 44.0 ms, .159. The experts that a token went without are read when nothing else is to do, by one reader only: with two, a needed one waits (43.8 instead of 39.4 ms).
 A profile of the subject is not necessary: the prompt is read with the best experts, so its group is in memory when the answer begins. The first 60 tokens are as fast as the later ones.
+
+## A server instead of one text (Dec 24, night)
+
+`talk.cpp` (eight different conversations, single tokens, a hash of all tokens), `stay.cpp` (simulator of who stays, from recorded uses), `busy.sh` (a program that reads large files next to the engine).
+One English text (`walk`) had made the engine look better than it was: a server answers questions about different subjects, one after another.
+
+* **Who stays.** The second, slow count (.1 x half-life 200) keeps the experts of the last subject. Reads per token over eight conversations:
+
+  | rule | 30B, 3 GB of buffer | Qwen4, 2.4 GB | Qwen4, 1 GB | Qwen4, 5 GB |
+  |---|---|---|---|---|
+  | half-life 10 + .1 x 200 (3.0 until now) | 63.4 | 75.5 | 145.5 | 25.2 |
+  | half-life 10, a pass counts at most ... (2.1) | 46.1 | | | |
+  | half-life 8, a pass of n tokens counts n^.7 (now) | 44.4 | 55.5 | 120 | 20.7 |
+  | the best possible, which knows the future | 23.2 | 32.0 | | |
+
+  Half-lives of 4 to 11 are within 5 %. A long text about one thing would like 11 to 16 (44.8 instead of 46.5). The chances that the routers give to all experts, not only to the ones they take, do not help.
+  In the real server with 4 GB: 30B 15.3 -> 17.8 tokens/s, Qwen4 12.8 -> 14.2.
+* **Room for conversations.** Kinds 3 and 4 keep their states in the buffer, and the engine had set aside room for as many conversations as the server may have. With 3 GB the weights that every token needs did not fit any more, and
+  215 MB of them were read per token. Now room for one with 8,192 tokens: Qwen4 with 3 GB 5.1 -> 10.7 tokens/s.
+* **Conversations that wait** for the next question may have an eighth of the memory (a conversation of Qwen4 has about 50 MB), the oldest is forgotten first. Later: write them to the encrypted file instead.
+* **Guesses with 4 GB** cost as much as they bring (30B: 17.84 with them, 18.09 without, four questions), and the scheduler knows that: nothing to gain.
+* **Holding pages.** macOS drops pages of files that nobody has used for one or two seconds as soon as another program reads much (2 GB/s: grep, a backup). An expert is used every few seconds, so half of the buffer was gone all the time:
+  1 to 3 tokens/s. `mlock` for what is in the buffer, while the engine works (user_wire_limit is 13 GB of 16); an expert that was used less than 250 ms ago is not held (two thirds of those come and go). `munlock` before `msync(MS_INVALIDATE)`.
+  Next to such a program, 8 GB: 30B 31.4 tokens/s (2.1.0: 2.2), Qwen4 6.6. Nothing is held five minutes after the last pass.
+* **When does macOS want memory back?** `kern.memorystatus_vm_pressure_level` rises when pages that are neither held nor packed get fewer than those of the packer. Held pages make this come earlier. Then the engine holds half as many, so that the system can
+  take the others, and gives back an eighth per second as long as the level is up. `scarce.cpp`, `eat.cpp`, `level.cpp`, `watch8.py`.
+* **Two short cuts in a row** (taking back tokens twice within 32 of them) could leave a wrong state in kind 4: `reach` in `flow.hpp`. Found with `wander` over 230 random histories, not by the test suite; it is in the tests now.
