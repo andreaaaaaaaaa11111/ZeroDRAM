@@ -216,7 +216,8 @@ class Tokens(unittest.TestCase):
             n = len(texts)
             names = {0: '<｜begin▁of▁sentence｜>', 1: '<｜end▁of▁sentence｜>', 2: '<｜▁pad▁｜>', n + 3: '<think>', n + 4: '</think>',
                      n + 5: '<｜User｜>', n + 6: '<｜Assistant｜>'}
-            split = [dict(type='Split', pattern=dict(Regex=p), behavior='Isolated', invert=False) for p in DEEPSEEK]
+            split = [dict(type='Split', pattern=dict(Regex=p.replace(r'\r', '\r').replace(r'\n', '\n')),
+                          behavior='Isolated', invert=False) for p in DEEPSEEK]
             with tempfile.TemporaryDirectory() as d:
                 with open(d + '/tokenizer.json', 'w') as f:
                     json.dump(dict(

@@ -147,9 +147,11 @@ def from_deepseek(path):
     there, in the original three are the first ones."""
     data = json.loads(Path(path).read_text())
     model, steps = data['model'], data['pre_tokenizer']['pretokenizers']
+    # The line breaks in the patterns are characters there, not escapes.
+    rules = [s.get('pattern', {}).get('Regex', '').replace('\r', r'\r').replace('\n', r'\n') for s in steps]
     need(model['type'] == 'BPE' and (data.get('normalizer') or {}).get('normalizers', []) == [] and
-         [s.get('pattern', {}).get('Regex') for s in steps] == [*DEEPSEEK, None] and steps[-1]['type'] == 'ByteLevel' and
-         not steps[-1]['add_prefix_space'], 'expected the patterns of DeepSeek')
+         rules == [*DEEPSEEK, ''] and steps[-1]['type'] == 'ByteLevel' and not steps[-1]['add_prefix_space'],
+         'expected the patterns of DeepSeek')
     names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
     known = {i for i, *_ in names}
     plain = sorted((i, s) for s, i in model['vocab'].items() if i not in known)
