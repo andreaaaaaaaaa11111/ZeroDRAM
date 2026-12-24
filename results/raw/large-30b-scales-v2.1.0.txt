@@ -1,0 +1,16 @@
+Qwen3-30B-A3B-Instruct-2507, December 24, 2026, NVIDIA A100 (80 GB).
+large/compress.py compare --after 4: the texts of docs/results.md. KL and loss in nats per token, original -> file.
+
+The file of 2.0 written again by 2.1 from the same weights: the scales outside of the experts use the whole range of half precision.
+The experts are the same bytes, so their scales still have the rounding of 2.0.
+
+qwen3-30b.zdram: 10.72 GB, cuda (NVIDIA A100-SXM4-80GB): the engine itself with the finished file
+chat KL 0.0600 loss 1.7079 -> 1.6810 same first choice 0.908
+world KL 0.0680 loss 1.5590 -> 1.5940 same first choice 0.898
+code KL 0.0281 loss 0.7253 -> 0.7091 same first choice 0.957
+math KL 0.0353 loss 0.7760 -> 0.7648 same first choice 0.953
+web KL 0.0406 loss 2.0246 -> 2.0449 same first choice 0.903
+wiki KL 0.0915 loss 2.0078 -> 2.0304 same first choice 0.865
+mmlu KL 0.0793 loss 1.7298 -> 1.7680 same first choice 0.902
+all KL 0.0539 loss 1.4668 -> 1.4707 same first choice 0.914
+mmlu right answers 0.788 -> 0.779 of 979 questions

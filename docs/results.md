@@ -257,6 +257,10 @@ By kind of text, divergence:
 The numbers of ZeroDRAM come from the engine with the finished file. The simulation on the GPU, which the compressor works with,
 agrees with it: at 8,192 places of these texts the divergence is 0.055 for the simulation and 0.053 for the engine.
 
+This is the file of version 2.0, with which all speeds below were measured. The compressor of 2.1 keeps small scales more exactly. The same
+file written again has a divergence of 0.0539, a loss of 1.4707, 91.4% with the same best token, and 77.9% in the exam
+([large-30b-scales-v2.1.0.txt](../results/raw/large-30b-scales-v2.1.0.txt)).
+
 ### Speed and memory
 
 MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. A server that stays open answers the same eight questions as for the
@@ -332,6 +336,68 @@ at 8.1 and 21.3 tokens per second.
 On each computer all rows except those with `--skip` wrote the same texts. To compare the computers, a fixed sequence of prompts,
 branches and steps runs on them, and the digest of all states and scores is the same on the M4, on the Xeon and on the A100, with
 and without limits.
+
+## Models with 8 billion parameters that think
+
+DeepSeek-R1-0528-Qwen3-8B and Nemotron-Cascade-8B by NVIDIA write down their thoughts before they answer. They have no experts, so every
+token needs all weights. Everything was measured like the model with 30 billion parameters, on texts that no decision has used, and with
+one more kind of text: questions with the thoughts and the answers of DeepSeek-R1. Raw results:
+[large-r1-v2.1.0.txt](../results/raw/large-r1-v2.1.0.txt) and [large-nemotron-v2.1.0.txt](../results/raw/large-nemotron-v2.1.0.txt).
+
+DeepSeek-R1-0528-Qwen3-8B, files for llama.cpp by Unsloth:
+
+| file | size | divergence | loss | same best token | exam |
+| --- | --- | --- | --- | --- | --- |
+| original | 16.4 GB | 0 | 1.6958 | 100% | 68.9% |
+| Q4_K_M | 5.0 GB | 0.0342 | 1.7085 | 92.6% | 69.7% |
+| **ZeroDRAM** | 3.6 GB | 0.0961 | 1.7183 | 88.4% | 69.2% |
+| Q3_K_M | 4.1 GB | 0.1166 | 1.7229 | 87.1% | 67.7% |
+| UD-IQ3_XXS | 3.4 GB | 0.2120 | 1.7629 | 82.0% | 65.9% |
+
+| file | chats | many languages | programs | mathematics | web | encyclopedia | thoughts | exam |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Q4_K_M | 0.037 | 0.043 | 0.016 | 0.013 | 0.027 | 0.083 | 0.013 | 0.047 |
+| ZeroDRAM | 0.103 | 0.119 | 0.038 | 0.032 | 0.083 | 0.240 | 0.034 | 0.130 |
+| Q3_K_M | 0.126 | 0.157 | 0.055 | 0.042 | 0.096 | 0.278 | 0.041 | 0.153 |
+| UD-IQ3_XXS | 0.235 | 0.279 | 0.100 | 0.089 | 0.193 | 0.462 | 0.090 | 0.283 |
+
+Nemotron-Cascade-8B, files for llama.cpp by bartowski:
+
+| file | size | divergence | loss | same best token | exam |
+| --- | --- | --- | --- | --- | --- |
+| original | 16.4 GB | 0 | 2.5778 | 100% | 70.8% |
+| Q4_K_M | 5.0 GB | 0.0651 | 2.6009 | 90.8% | 71.1% |
+| IQ4_XS | 4.6 GB | 0.1113 | 2.6002 | 88.6% | 70.7% |
+| **ZeroDRAM** | 4.3 GB | 0.1692 | 2.6509 | 85.7% | 69.7% |
+| Q3_K_M | 4.1 GB | 0.2759 | 2.6245 | 81.8% | 69.7% |
+
+| file | chats | many languages | programs | mathematics | web | encyclopedia | thoughts | exam |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Q4_K_M | 0.054 | 0.084 | 0.051 | 0.026 | 0.076 | 0.079 | 0.085 | 0.080 |
+| IQ4_XS | 0.065 | 0.118 | 0.164 | 0.058 | 0.098 | 0.110 | 0.166 | 0.108 |
+| ZeroDRAM | 0.166 | 0.136 | 0.204 | 0.060 | 0.334 | 0.173 | 0.112 | 0.202 |
+| Q3_K_M | 0.187 | 0.299 | 0.279 | 0.116 | 0.403 | 0.275 | 0.374 | 0.266 |
+
+* The first table of each model has the averages, the second one the divergence by kind of text.
+* In the exam the models answer at once, without thoughts. Their real strength does not show there. The differences between
+  the files are about as large as the standard error of 1.5 points.
+* DeepSeek-R1 in 3.6 GB is closer to the original than Q3_K_M with 4.1. The file of Nemotron is not better than those for
+  llama.cpp: it lies between two of them, in size and in quality.
+* With the compressor of version 2.0, which rounded small scales too much, the divergence was 0.122 for DeepSeek-R1 and 0.275 for
+  Nemotron, at the same size.
+
+Speed with a prompt of 984 tokens and for the tokens after it (`zerodram bench`), on the rented computer with an A100 and a Xeon. Raw results:
+[large-8b-speed-v2.1.0.txt](../results/raw/large-8b-speed-v2.1.0.txt).
+
+| model |  | prompt | tokens of the prompt per second | tokens per second |
+| --- | --- | --- | --- | --- |
+| DeepSeek-R1 | A100 | 0.78 s | 1,260 | 77 |
+| DeepSeek-R1 | Xeon, 8 threads | 15.4 s | 64 | 8.7 |
+| Nemotron | A100 | 0.82 s | 1,200 | 75 |
+| Nemotron | Xeon, 8 threads | 18.8 s | 52 | 7.8 |
+
+Without `--gpu-memory` the GPU also reserves room for the longest conversation, 32,768 tokens in 2.5 GB. These two files were not measured
+on a Mac yet.
 
 ## Linux
 

@@ -16,13 +16,18 @@ format with a message.
 * **Other programs come first.** When the system runs short of memory, the buffer for experts gives a part back, and it grows again when
   there is room. The limit is still the upper end.
 * **Models and limits can be changed without a new start**, with the page or with `POST /engine`. `zerodram serve` also takes a folder.
-* **DeepSeek-R1-0528-Qwen3-8B and Nemotron-Cascade-8B by NVIDIA**, two models that think before they answer, in 3.6 and @N8GB@ GB
+* **DeepSeek-R1-0528-Qwen3-8B and Nemotron-Cascade-8B by NVIDIA**, two models that think before they answer, in 3.6 and 4.3 GB
   instead of 16.4. Their chat formats and longer positions (YaRN) are parts of the files.
 * **Thoughts.** The terminal shows them in grey, the server sends them as `reasoning_content`. For models that leave the choice there are
   `--think` and `reasoning_effort`.
 * **A head start.** While nobody asks anything, the engine reads the experts ahead that most texts need. The weight files of large models
   say how often each one is used (format 7). Files of 2.0 still work, without this.
 * The server reports how far it is with a long prompt, and what an answer took.
+* **Fixed: the compressor rounded small scales too much.** The files keep the scales of the inputs and of the columns in half precision.
+  It has few steps for numbers below 0.00006, and real models have many of those. Now a common factor brings them into the range where
+  half precision is exact. The format and the engine are the same, files that are made again are better: the divergence from the original
+  falls from 0.122 to 0.096 for DeepSeek-R1-0528-Qwen3-8B, from 0.275 to 0.169 for Nemotron-Cascade-8B, and from 0.055 to 0.054 for
+  Qwen3-30B-A3B.
 * **The compressor for large models** also takes models without experts that have a few tokens with very large states, like the first
   one of a text: the error of a token counts in proportion to its state. A matrix whose numbers leave the range is rounded again with
   larger steps.

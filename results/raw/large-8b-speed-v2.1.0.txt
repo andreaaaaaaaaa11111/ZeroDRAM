@@ -1,0 +1,8 @@
+DeepSeek-R1-0528-Qwen3-8B and Nemotron-Cascade-8B, December 24, 2026: speed.
+Google Colab, NVIDIA A100-SXM4 (80 GB) and an Intel Xeon with 2.2 GHz (12 virtual CPUs, 8 threads used).
+zerodram bench FILE --context 1024 --json, once with --gpu and once without.
+
+{"file":"deepseek-r1-8b.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":2232.3,"prompt_tokens":984,"prompt_ms":782.82,"token_ms_at_32":12.958,"token_ms_at_984":17.095,"process_bytes":40689664,"process_peak":-1,"weights_file":3592101888,"weights_held":0,"cache_bytes":106168320,"cache_on_disk":0,"experts":0,"experts_read":0,"gpu_bytes":7058458560,"experts_copied":0}
+{"file":"deepseek-r1-8b.zdram","tier":"avx512","threads":8,"open_ms":909.7,"prompt_tokens":984,"prompt_ms":15371.84,"token_ms_at_32":114.841,"token_ms_at_984":115.135,"process_bytes":65314816,"process_peak":-1,"weights_file":3592101888,"weights_held":0,"cache_bytes":62521344,"cache_on_disk":0,"experts":0,"experts_read":0,"gpu_bytes":0,"experts_copied":0}
+{"file":"nemotron-cascade-8b.zdram","tier":"cuda (NVIDIA A100-SXM4-80GB)","threads":8,"open_ms":2476.4,"prompt_tokens":984,"prompt_ms":821.67,"token_ms_at_32":13.401,"token_ms_at_984":17.563,"process_bytes":40693760,"process_peak":-1,"weights_file":4270456832,"weights_held":0,"cache_bytes":106168320,"cache_on_disk":0,"experts":0,"experts_read":0,"gpu_bytes":7651338304,"experts_copied":0}
+{"file":"nemotron-cascade-8b.zdram","tier":"avx512","threads":8,"open_ms":1010.9,"prompt_tokens":984,"prompt_ms":18846.70,"token_ms_at_32":127.453,"token_ms_at_984":131.464,"process_bytes":65310720,"process_peak":-1,"weights_file":4270456832,"weights_held":0,"cache_bytes":62521344,"cache_on_disk":0,"experts":0,"experts_read":0,"gpu_bytes":0,"experts_copied":0}

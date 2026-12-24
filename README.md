@@ -41,6 +41,15 @@ texts, which neither of them was made with:
 share of right answers to 979 questions of MMLU. The files for llama.cpp have to fit into memory as a whole to run at a normal
 speed.
 
+**Two models that think before they answer**, with 8 billion parameters each:
+
+| model | original | file | divergence | exam | exam of the original |
+| --- | --- | --- | --- | --- | --- |
+| DeepSeek-R1-0528-Qwen3-8B | 16.4 GB | 3.6 GB | 0.096 | 69.2% | 68.9% |
+| Nemotron-Cascade-8B by NVIDIA | 16.4 GB | 4.3 GB | 0.169 | 69.7% | 70.8% |
+
+They have no experts. Every token needs all weights, so they are quick only with a limit as large as their file.
+
 [docs/large.md](docs/large.md) explains how this works, [docs/results.md](docs/results.md#large-models) has all numbers, also those of GPUs
 and of x86-64 processors.
 
