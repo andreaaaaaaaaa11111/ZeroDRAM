@@ -60,14 +60,18 @@ It answers well in many languages and writes code. Of the models for ZeroDRAM th
 {use}
 ## Memory and speed
 
-On a MacBook Air (M4, 16 GB, no fan):
+On a MacBook Air (M4, 16 GB, no fan), ZeroDRAM 3.0, a server that stays open answers eight questions:
 
-| limit | memory it takes | tokens per second | first token after | read from the SSD per token |
-| --- | --- | --- | --- | --- |
-| 8 GB | 5.1 to 5.7 GB | 27 to 31 | 0.9 to 1.1 s | 46 to 55 MB |
-| 4 GB | 4.0 GB | 17.6 to 18.7 | 1.3 s | 104 MB |
-| 2 GB | 1.8 GB | 7.2 | 1.7 s | 302 MB |
-| 1 GB | 0.9 GB | 2.9 | 1.9 s | 686 MB |
+| limit | tokens per second | first token after | read from the SSD per token |
+| --- | --- | --- | --- |
+| 8 GB | 30 to 40 | 0.2 to 0.4 s | 10 to 19 MB |
+| 4 GB | 18 to 19 | 1.4 s | 104 MB |
+| 4 GB, `--prefer 1` | 28 | 1.5 s | 80 MB |
+| 2 GB | 6.9 | 1.8 s | 304 MB |
+| 2 GB, `--prefer 1` | 12 | 1.7 s | 199 MB |
+| 1 GB | 2.9 | 1.9 s | 694 MB |
+
+The limit is for everything: weights, conversations, program. It changes the speed and never the answer. `--prefer 1` does change the answers a bit: a token takes experts that are in memory already if they fit nearly as well.
 
 A token needs only a few of the 6,144 experts of the model. ZeroDRAM reads them from the disk when they are needed, foresees the next ones, and keeps those in memory that are used most. An NVIDIA A100 writes about 88 tokens per second (`--gpu`).
 
@@ -185,7 +189,7 @@ CARDS['Qwen4-35B-A3B-ZeroDRAM'] = dict(
     licence='Licence: Apache-2.0, like the original, see `LICENSE`. Changes: weights rounded and fitted anew; the parts for pictures and for guessing several tokens are left out.',
     body='''# Qwen4 35B A3B for ZeroDRAM
 
-A model with **35 billion weights on a normal computer, from 4 GB of memory**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
+A model with **35 billion weights on a normal computer, from 3 GB of memory**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
 
 A token needs only 8 of the 256 experts in each of the 40 layers, and a few rows of a table for the last two or three words. The rest stays on the SSD until it is needed. Three of four layers have a memory of fixed size instead of an attention, so long texts hardly make it slower.
 
@@ -198,10 +202,12 @@ On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight que
 
 | limit | tokens per second | first token |
 | --- | --- | --- |
-| 8 GB | 25 to 27 | 0.6 s |
-| 6 GB | 21 | 1.1 s |
-| 4 GB | 13 | 1.4 s |
-| 4 GB, `--prefer 1` | 23 | 1.4 s |
+| 8 GB | 21 to 25 | 0.8 to 1.2 s |
+| 6 GB | 21 | 1.2 s |
+| 4 GB | 15 | 1.5 s |
+| 3 GB | 11 | 1.7 s |
+| 4 GB, `--prefer 1` | 21 | 1.5 s |
+| 3 GB, `--prefer 1` | 19 | 1.6 s |
 
 `--prefer 1` takes experts that are in memory already if they fit nearly as well. It is the only one of these options that changes the answers a bit, and it is off unless you ask for it.
 

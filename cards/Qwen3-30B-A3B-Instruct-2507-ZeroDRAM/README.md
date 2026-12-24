@@ -30,14 +30,18 @@ python/zerodram/zerodram chat qwen3-30b --memory 4000
 
 ## Memory and speed
 
-On a MacBook Air (M4, 16 GB, no fan):
+On a MacBook Air (M4, 16 GB, no fan), ZeroDRAM 3.0, a server that stays open answers eight questions:
 
-| limit | memory it takes | tokens per second | first token after | read from the SSD per token |
-| --- | --- | --- | --- | --- |
-| 8 GB | 5.1 to 5.7 GB | 27 to 31 | 0.9 to 1.1 s | 46 to 55 MB |
-| 4 GB | 4.0 GB | 17.6 to 18.7 | 1.3 s | 104 MB |
-| 2 GB | 1.8 GB | 7.2 | 1.7 s | 302 MB |
-| 1 GB | 0.9 GB | 2.9 | 1.9 s | 686 MB |
+| limit | tokens per second | first token after | read from the SSD per token |
+| --- | --- | --- | --- |
+| 8 GB | 30 to 40 | 0.2 to 0.4 s | 10 to 19 MB |
+| 4 GB | 18 to 19 | 1.4 s | 104 MB |
+| 4 GB, `--prefer 1` | 28 | 1.5 s | 80 MB |
+| 2 GB | 6.9 | 1.8 s | 304 MB |
+| 2 GB, `--prefer 1` | 12 | 1.7 s | 199 MB |
+| 1 GB | 2.9 | 1.9 s | 694 MB |
+
+The limit is for everything: weights, conversations, program. It changes the speed and never the answer. `--prefer 1` does change the answers a bit: a token takes experts that are in memory already if they fit nearly as well.
 
 A token needs only a few of the 6,144 experts of the model. ZeroDRAM reads them from the disk when they are needed, foresees the next ones, and keeps those in memory that are used most. An NVIDIA A100 writes about 88 tokens per second (`--gpu`).
 
