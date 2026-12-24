@@ -259,7 +259,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             // and the second one shares the decoding of the table with the first.
             const int n = 2 * c;
             const bool tree = n <= FEW && !(m->flags & ZD_SCALAR);
-            const int parts = tree ? std::max(T, std::min(4 * T, w.t.panels)) : T;
+            const int parts = tree ? std::max(T, std::min(8 * T, w.t.panels)) : T;
             if (tree) std::fill_n(a0.rest, D, int8_t(0));
             if (tree)
                 for (int r = 0; r < n; r++)

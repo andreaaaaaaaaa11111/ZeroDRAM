@@ -753,10 +753,35 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                 kept += n;
             }
         }
+        // Neighbours that stay become one piece. So a product is one job for the threads, not one for every piece, and
+        // less memory is lost between them.
+        std::vector<Piece> joined;
+        std::vector<bool> stays;
+        kept = 0;
+        for (size_t i = 1; i <= all.size(); i++) {
+            std::vector<Part> part;
+            for (const Part& c : all[i % all.size()]->part) {
+                const Piece& p = piece[size_t(c.piece)];
+                const bool stay = keep[size_t(c.piece)];
+                if (!part.empty() && stay && stays.back()) {
+                    kept -= room(joined.back());
+                    joined.back().to = p.to;
+                    part.back().last = c.last;
+                } else {
+                    part.push_back({c.first, c.last, int(joined.size())});
+                    joined.push_back(p);
+                    stays.push_back(stay);
+                }
+                if (stay) kept += room(joined.back());
+            }
+            all[i % all.size()]->part = std::move(part);
+        }
+        piece = std::move(joined);
+        keep = std::move(stays);
         if (kept) held = Map(kept);
         // What is left is for the experts, and what the conversations will need, as long as they do not need it.
         if (E) {
-            buffer += size_t(std::max<int64_t>(0, memory - least - int64_t(kept - routers))) + windows;
+            buffer += size_t(std::max<int64_t>(0, memory - least + int64_t(routers) - int64_t(kept))) + windows;
             const size_t talk = flags & ZD_DISK ? size_t(talks * (longest / R)) * segment : 0;
             if (!shape) buffer = std::min(buffer, size_t(area) + Store::least(size_t(largest), threads) + windows + talk);
         }

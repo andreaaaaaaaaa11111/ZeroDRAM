@@ -391,33 +391,30 @@ struct Decoder {
         const auto side = [&](int t) { return reinterpret_cast<const float16_t*>(m.ways.p) + size_t(t) * size_t(2 * D); };
         float* score = reinterpret_cast<float*>(extra);
         if (direct) {
-            uint8_t* own = reinterpret_cast<uint8_t*>(score + size_t(layers * n) * size_t(E));
-            z.pool.run(layers, [&](int i, int id) {
-                const size_t wide = size_t(D);
-                Arena& a = z.arena[size_t(id)];
-                Matrix router = m.l[size_t(l + i)].m[2];
-                uint8_t* code = own + size_t(i * n) * wide * 7;
-                Row in[FEW];
-                float unit[FEW];
-                const int32_t no[FEW] = {};
+            const size_t wide = size_t(D);
+            uint8_t* code = reinterpret_cast<uint8_t*>(score + size_t(layers * n) * size_t(E));
+            Row in[AHEAD][FEW];
+            float unit[AHEAD][FEW];
+            const int32_t no[FEW] = {};
+            for (int i = 0; i < layers; i++)
                 for (int r = 0; r < n; r++, code += 7 * wide) {
                     Range v;
                     float* y = reinterpret_cast<float*>(code + 3 * wide);
                     norm(x + size_t(r) * wide, side(l + i), side(l + i) + D, y, 1, D, m.h.eps, &v);
                     const Quant q = quant(v);
                     zd::encode<false>(y, code, wide, q);
-                    in[r] = halve(code, D, q.zero, code, reinterpret_cast<int8_t*>(code + wide),
-                                  reinterpret_cast<int32_t*>(code + 2 * wide));
-                    unit[r] = q.scale;
+                    in[i][r] = halve(code, D, q.zero, code, reinterpret_cast<int8_t*>(code + wide),
+                                     reinterpret_cast<int32_t*>(code + 2 * wide));
+                    unit[i][r] = q.scale;
                 }
-                for (const Part& c : router.part) {
-                    router.t.base = m.feed->kept(c.piece);
-                    for (int p = c.first; p < c.last; p++) {
-                        tree_dot(router.t, p, n, in, a.acc);
-                        neon_floats(a.acc, n, router.columns(p, nullptr), no, unit, 1, 1,
-                                    score + size_t(i * n) * size_t(E) + p * R, size_t(E), false);
-                    }
-                }
+            const int panels = E / R;
+            z.pool.run(layers * panels, [&](int task, int id) {
+                Arena& a = z.arena[size_t(id)];
+                const int i = task / panels, p = task % panels;
+                const Matrix& router = m.l[size_t(l + i)].m[2]; // in one piece that stays
+                tree_dot(router.t, p, n, in[i], a.acc);
+                neon_floats(a.acc, n, router.columns(p, nullptr), no, unit[i], 1, 1,
+                            score + size_t(i * n) * size_t(E) + p * R, size_t(E), false);
             });
         } else {
             const bool keep = std::exchange(copied, false);
