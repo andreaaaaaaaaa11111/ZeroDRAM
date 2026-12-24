@@ -42,7 +42,8 @@ pid_t start(const std::vector<std::string>& words, const int (&files)[3]) {
     sigemptyset(&none);
     posix_spawnattr_setsigdefault(&how, &all);
     posix_spawnattr_setsigmask(&how, &none);
-    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    posix_spawnattr_setpgroup(&how, 0); // a group of its own, to end it with all that it has started
+    short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP;
 #if defined(__APPLE__)
     flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
@@ -56,11 +57,16 @@ pid_t start(const std::vector<std::string>& words, const int (&files)[3]) {
 
 void close_later(int f) { fcntl(f, F_SETFD, FD_CLOEXEC); }
 
-int wait_for(pid_t id) {
+// Its result, or minus the signal that ended it. how: 0, or WNOHANG, then NOT_YET is possible.
+constexpr int NOT_YET = -1000;
+int ended(pid_t id, int how) {
     int s = 0;
-    while (waitpid(id, &s, 0) < 0)
+    for (;;) {
+        const pid_t w = waitpid(id, &s, how);
+        if (w == id) return WIFEXITED(s) ? WEXITSTATUS(s) : -WTERMSIG(s);
+        if (w == 0) return NOT_YET;
         if (errno != EINTR) return -1;
-    return WIFEXITED(s) ? WEXITSTATUS(s) : -WTERMSIG(s);
+    }
 }
 } // namespace
 
@@ -88,23 +94,16 @@ Child::Child(const std::vector<std::string>& v, int input) {
 
 Child::~Child() {
     stop();
-    wait();
     close(out);
+    wait(3);
     close(error);
 }
 
 ssize_t Child::read(char* to, size_t most, double seconds) {
     pollfd p[2] = {{out, POLLIN, 0}, {error, POLLIN, 0}};
     const int n = poll(p, 2, int(seconds * 1000));
-    if (n > 0 && p[1].revents) {
-        char s[1024];
-        const ssize_t k = ::read(error, s, sizeof s);
-        if (k > 0) {
-            words.append(s, size_t(k));
-            if (words.size() > 4096) words.erase(0, words.size() - 4096);
-        } else if (!p[0].revents)
-            std::this_thread::sleep_for(std::chrono::milliseconds(20)); // closed, and always ready from now on
-    }
+    if (n > 0 && p[1].revents && !listen() && !p[0].revents)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20)); // closed, and always ready from now on
     if (n <= 0 || !p[0].revents) return -1;
     for (;;) {
         const ssize_t k = ::read(out, to, most);
@@ -112,22 +111,35 @@ ssize_t Child::read(char* to, size_t most, double seconds) {
     }
 }
 
-void Child::stop() {
-    if (id > 0) kill(id, SIGTERM);
+bool Child::listen() {
+    char s[1024];
+    bool any = false;
+    for (ssize_t k; (k = ::read(error, s, sizeof s)) > 0; any = true) words.append(s, size_t(k));
+    if (words.size() > 4096) words.erase(0, words.size() - 4096);
+    return any;
 }
 
-int Child::wait() {
-    if (id > 0) {
-        result = wait_for(id);
-        id = -1;
-        char s[1024];
-        for (ssize_t k; (k = ::read(error, s, sizeof s)) > 0;) words.append(s, size_t(k));
+void Child::stop() {
+    if (id > 0) kill(-id, SIGTERM);
+}
+
+int Child::wait(double seconds) {
+    using Clock = std::chrono::steady_clock;
+    // It can only end if somebody takes what it writes.
+    for (const auto start = Clock::now(); id > 0; listen()) {
+        const bool late = std::chrono::duration<double>(Clock::now() - start).count() > seconds;
+        if (late) kill(-id, SIGKILL);
+        result = ended(id, late ? 0 : WNOHANG);
+        if (result != NOT_YET)
+            id = -1;
+        else if (!listen())
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     return result;
 }
 
 void launch(const std::vector<std::string>& words) {
-    if (const pid_t id = start(words, {-1, -1, -1}); id > 0) std::thread([id] { wait_for(id); }).detach();
+    if (const pid_t id = start(words, {-1, -1, -1}); id > 0) std::thread([id] { ended(id, 0); }).detach();
 }
 
 std::string own_folder() {

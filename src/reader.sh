@@ -2,7 +2,8 @@
 # zerodram-reader for Linux: the text of a document or a picture, with the programs pdftotext and pdftoppm (package
 # poppler-utils) and tesseract. See reader.mm for what goes in and out.
 file=$(mktemp) && dir=$(mktemp -d) || exit 1
-trap 'rm -rf "$file" "$dir"' EXIT INT TERM
+trap 'rm -rf "$file" "$dir"' EXIT
+trap 'exit 1' HUP INT TERM # without this it would go on, without its files
 cat >"$file"
 cd / || exit 1
 

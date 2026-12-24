@@ -33,5 +33,12 @@ R"JSON({"models": [
  "origin": "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct",
  "url": "https://huggingface.co/dgjy/SmolLM2-ZeroDRAM/resolve/main/compact-135m-fast.zdram",
  "en": "The smallest, for very small devices: short answers in English. It is wrong even more often.",
- "it": "Il più piccolo, per dispositivi molto piccoli: risposte brevi in inglese. Sbaglia ancora più spesso."}
+ "it": "Il più piccolo, per dispositivi molto piccoli: risposte brevi in inglese. Sbaglia ancora più spesso."},
+{"id": "deepseek-v4-flash", "file": "deepseek-v4-flash.zdram", "name": "DeepSeek V4 Flash", "maker": "DeepSeek",
+ "weights": 284000000000, "bytes": 114057232384, "least": 8000000000, "good": 64000000000, "licence": "MIT",
+ "sha256": "1bc80f5fd0492c5201f528b19c51c129c66f63e767b4fbc195a08f79705a5321",
+ "origin": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731",
+ "url": "https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM/resolve/main/deepseek-v4-flash.zdram",
+ "en": "The strongest one, with 284 billion weights. For computers with a lot of memory, or for a lot of patience.",
+ "it": "Il più forte, con 284 miliardi di pesi. Per computer con molta memoria, o per chi ha molta pazienza."}
 ]})JSON"
