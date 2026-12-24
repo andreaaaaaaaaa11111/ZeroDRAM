@@ -249,6 +249,7 @@ void Store::breathe() {
             evict(id);
             empty(idle.back());
         }
+        work.notify_one(); // see leave()
         return;
     }
     if (!away && may >= all) return;
