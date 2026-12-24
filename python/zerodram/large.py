@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, seal, side
+from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norms, seal, side
 from .core import Error, last_error, library
 
 VERSION = 7
@@ -40,11 +40,43 @@ def blocks(w, kind, numbers, start=0):
     return out[:size], at
 
 
+def larger(up, vectors, *matrices):
+    """Vectors times a power of two, and the matrices whose inputs are made with them, with smaller columns."""
+    return [np.asarray(v, 'd') * up for v in vectors], [(w, k, np.asarray(c, 'd') / up, b) for w, k, c, b in matrices]
+
+
+def gated(up, matrix):
+    """The matrix of the hidden units, when what the gates multiply is larger by this factor."""
+    w, kind, scale, bias = matrix
+    f = np.where(np.arange(len(scale)) & 16, up, 1.)
+    return w, kind, np.asarray(scale, 'd') * f, np.asarray(bias, 'd') * f
+
+
+def wide(l):
+    """A layer whose vectors use the whole range of half precision. more: how much larger the input of its experts is."""
+    l, m = dict(l), list(l['m'])
+    for names, i in (('n1', 'z1'), 0), (('ao', 'zo'), 1), (('n2', 'z2'), 2), (('zd',), 3):
+        if names[0] in l:
+            up = lift(*(l[k] for k in names))
+            vectors, (m[i],) = larger(up, [l[k] for k in names], m[i])
+            l.update(zip(names, vectors))
+            if i == 2:
+                l['more'] = up
+            if i == 3:
+                m[2] = gated(up, m[2])
+    # what the queries are multiplied with and what the keys are multiplied with, equally far from the ends
+    q, k = (float(np.median(np.abs(l[k]))) for k in ('nq', 'nk'))
+    up = 2.**np.rint(np.log2(k / q) / 2) if k and q else 1.
+    return l | dict(m=m, nq=np.asarray(l['nq'], 'd') * up, nk=np.asarray(l['nk'], 'd') / up)
+
+
 def expert(gate, down, mean):
     """The bytes of an expert. gate, down: (numbers, kind, scale, bias) as for `blocks`, with a scale and a bias per
     column. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
     units."""
-    units, parts, places = [], [], []
+    up, units, parts, places = lift(mean), [], [], []
+    (mean,), (down,) = larger(up, [mean], down)
+    gate = gated(up, gate)
     at = top = (16 + 2 * len(mean) + 4 * ((gate[0].shape[1] + down[0].shape[1]) // 32) + 15) // 16 * 16
     for w, kind, scale, bias in (gate, down):
         (c, u), (b, v) = halves(scale), halves(bias)
@@ -107,13 +139,13 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     temporary = path.with_suffix('.tmp')
     w, kind, scale, tokens = m['table']
     dim, vocab = w.shape
-    layers, wide = m['layers'], vocab > 65536
+    layers, large = [wide(l) for l in m['layers']], vocab > 65536
     need(vocab % 32 == 0 and dim % 32 == 0, 'unsupported geometry')
 
     def places(tokens):
         a = np.empty(vocab, '<u4')
         a[tokens] = np.arange(vocab)
-        return a if wide else a.astype('<u2')
+        return a if large else a.astype('<u2')
 
     def packed(matrix):
         w, kind, scale, bias = matrix
@@ -123,7 +155,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     with File(temporary) as f, ThreadPoolExecutor(jobs) as pool:
         long = 2.**max(0, np.ceil(np.log2(np.sqrt((w.astype('i8')**2).sum(0).max() + 1)) - 15.9))
         numbers, unit = names(tokens, scale, norms(w, long))
-        data, at = blocks(w, kind, numbers if wide else numbers[:, :192])
+        data, at = blocks(w, kind, numbers if large else numbers[:, :192])
         table = at + f.put(data, 16) // 16, unit, long
         records, directories = [], []
         for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
@@ -176,7 +208,8 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         if m['top']:
             entries = np.zeros(len(layers) * count, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
             for i in range(len(entries)):
-                b = np.frombuffer(next(experts), 'u1')
+                b = np.frombuffer(next(experts), 'u1').copy()
+                b[:4].view('<f4')[:] /= layers[i // m['count']]['more']  # the unit of its first matrix
                 entries[i] = f.put(b, PAGE), len(b), checksum(b)
             need(next(experts, None) is None, 'too many experts')
             if m.get('often') is not None:

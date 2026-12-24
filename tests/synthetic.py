@@ -78,8 +78,8 @@ def ties(h):
 
 def half(x):
     """Numbers as the file keeps them."""
-    unit = np.float32(np.abs(x).max())
-    return (np.asarray(x, 'd') / float(unit)).astype('f2').astype('f') * unit
+    unit = 2.**np.floor(np.log2(np.abs(x).max()))
+    return (np.asarray(x, 'd') / unit).astype('f2').astype('f') * np.float32(unit)
 
 
 def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=512, kv=1, calm=False, small=True,
