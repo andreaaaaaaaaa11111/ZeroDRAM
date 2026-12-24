@@ -5,6 +5,8 @@
     qwen4.py statistics MODEL --data TEXTS.npz --statistics FILE.pt
     qwen4.py run MODEL --data TEXTS.npz --statistics FILE.pt --parts FOLDER
     qwen4.py grams MODEL --parts FOLDER                                    the whole table of n-grams
+    qwen4.py join MODEL --parts FOLDER --out FILE.zdram                    writes the file. Needs no GPU
+    qwen4.py compare MODEL --keep STATES.pt --file FILE.zdram              what the engine answers, against the original
 
 Finished layers stay in the folder."""
 import argparse
@@ -427,12 +429,12 @@ def words(path):
 
 
 def compare(first, second, X, Y, ids, names, T, marks):
-    """Distance between the answers of two networks from their last states."""
+    """Distance between the answers of two networks from their last states. Y may be a function for the scores of a text."""
     sums, right, letters = {}, [], torch.tensor(marks[2], device=dev)
     for r, name in enumerate(names):
         s = slice(r * T, (r + 1) * T)
         t = ids[s]
-        p, q = ((Z[s].to(dev).float() @ head.T).log_softmax(-1) for Z, head in ((X, first), (Y, second)))
+        p, q = ((Z(r) if callable(Z) else Z[s].to(dev).float() @ head.T).log_softmax(-1) for Z, head in ((X, first), (Y, second)))
         want = t[1:, None]
         v = [(p.exp() * (p - q)).sum(-1).mean(), -p[:-1].gather(1, want).mean(), -q[:-1].gather(1, want).mean(),
              (p.argmax(-1) == q.argmax(-1)).float().mean()]
@@ -953,9 +955,52 @@ def grams(files, o):
     log(f'n-grams: {g.total * 24 / 1e9:.2f} GB, error {error / size:.4f}, {time.time() - start:.0f} s')
 
 
+def join(o):
+    """Writes the file from the finished layers."""
+    from zerodram.large import speeds, write_large
+    from zerodram.text import from_json
+    start, load = time.time(), lambda k: pickle.load(open(f'{o.parts}/{k}.pickle', 'rb'))
+    m, last = load('whole'), load('last')
+    c, count, layers, often = m['config'], len([x for x in os.listdir(o.parts) if x.endswith('.npy')]), [], []
+    for i in range(count):
+        x = load(i)
+        half = [x[k + n] for n in '12' for k in 'nzws'] + [x['ao'], x['zo']]
+        half += [x[k] for k in (('nq', 'nk', 'iq', 'ik') if 'nq' in x else ('conv', 'rate'))] + [x[k] for k in ('pg', 'pc') if k in x]
+        layers.append(dict(looks=int('nq' in x), half=half, m=[x.get(k) for k in (
+            'gram', 'down1', 'up1', 'main', 'out', 'down2', 'up2', 'router')]))
+        often.append(x['often'])
+    rows = np.memmap(f'{o.parts}/grams.bin', 'u1', 'r').reshape(-1, UNIT // Code.COUNT * Code.STEP // 8)
+    grams = {k: m[k] for k in ('stop', 'factor', 'prime', 'begin', 'book')}
+    grams.update(place=m['layer'], count=Code.COUNT, step=Code.STEP, window=Code.WINDOW, rows=lambda a, b: rows[a:b])
+    m.update(kv=c['num_key_value_heads'], heads=c['num_attention_heads'], head=c['head_dim'], hidden=c['moe_intermediate_size'],
+             eps=1e-6, top=c['num_experts_per_tok'], count=c['num_experts'], share=o.share, often=np.stack(often), layers=layers,
+             speed=speeds(m['theta'], BLOCK), norm=last['w'],
+             hybrid=dict(rank=c['hc_lowrank'], keys=c['linear_num_key_heads'], asks=c['indexer_n_heads'],
+                         twins=c['linear_num_value_heads'] // c['linear_num_key_heads'], reach=c['indexer_budget'] // c['indexer_compress_ratio'],
+                         last=[last[k] for k in ('down', 'up', 'n', 'z')], grams=grams))
+
+    def experts():
+        for i in range(count):
+            with open(f'{o.parts}/{i}.experts', 'rb') as f:
+                yield from (f.read(n) for n in np.load(f'{o.parts}/{i}.npy'))
+    note = dict(kind='large', source=o.name or os.path.basename(o.model), license=o.license, origin=o.origin,
+                changes='weights rounded and fitted anew', options=m['note'])
+    size = write_large(o.out, m, experts(), o.positions, from_json(f'{words(o.model)}/tokenizer.json'), note, os.cpu_count())
+    log(f'{o.out}: {size / 1e9:.2f} GB, {time.time() - start:.0f} s')
+
+
+def against(files, o):
+    """What the engine answers with the finished file, against the original."""
+    k = torch.load(o.keep)
+    T, names = k['length'], k['names'][:o.most or None]
+    ids = k['ids'][:len(names) * T].to(dev)
+    scores = compress.engine(o.file, ids.view(-1, T).cpu().numpy(), o.skip)
+    compare(files('lm_head.weight').float()[:, k['order'].to(dev)], None, k['original'], scores, ids, names, T, exam(files))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument('what', choices=['texts', 'check', 'statistics', 'run', 'grams'])
+    p.add_argument('what', choices=['texts', 'check', 'statistics', 'run', 'grams', 'join', 'compare'])
     p.add_argument('model', help='folder of the original')
     p.add_argument('--data', help='texts of texts.py')
     p.add_argument('--old', help='texts: folder with the tokenizer of these texts')
@@ -984,14 +1029,26 @@ def main():
     p.add_argument('--every', type=int, default=1, help='layers between tests')
     p.add_argument('--keep', help='the last states of the test texts, written by run')
     p.add_argument('--out', help='the file')
+    p.add_argument('--share', type=float, default=.07, help='join: experts with a smaller part in a result are left out')
+    p.add_argument('--positions', type=int, default=65536, help='join: longest conversation')
+    p.add_argument('--name')
+    p.add_argument('--license', default='Apache-2.0')
+    p.add_argument('--origin', default='')
+    p.add_argument('--file', help='compare: the file')
+    p.add_argument('--most', type=int, default=0, help='compare: only so many texts')
+    p.add_argument('--skip', type=float, default=0, help='compare: the engine leaves out experts with a smaller part')
     p.add_argument('--full', type=int, default=0, help='check: 1: states in FP32, 2: all products in FP32, too')
     o = p.parse_args()
     if o.what == 'texts':
         return texts(o)
+    if o.what == 'join':
+        return join(o)
     torch.backends.cuda.matmul.allow_tf32 = o.full < 2
     files = Files(o.model)
     if o.what == 'grams':
         return grams(files, o)
+    if o.what == 'compare':
+        return against(files, o)
     data = np.load(o.data)
     names = data['names']
     place = [list(names[:i]).count(x) - (6 * o.after if x == 'mmlu' else o.after) for i, x in enumerate(names)]
