@@ -201,7 +201,8 @@ It works without a network, and conversations stay in your browser. [docs/server
 this computer only, unless you give `--host` and set a key in `ZERODRAM_KEY`.
 
 ```bash
-curl http://localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+curl http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
 ```
 
 **For Python:** `PYTHONPATH=python` is enough after `./build.sh`, or `pip install .`
@@ -226,10 +227,11 @@ The C interface is [include/zerodram.h](include/zerodram.h).
 
 * **Only these models.** The program does not read files for llama.cpp, and models with other kinds of layers need work.
 * **A compressed model is not the original**, and no model is always right.
-* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 694 MB per
-  token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
-* **Long files take time.** The 30B model reads about 300 tokens per second on the MacBook Air, so ten pages take
-  about 17 seconds. The page begins with it while you write. A conversation can have 32,768 tokens, about 60 pages.
+* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 2 GB Qwen4 35B reads about 400 MB
+  per token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
+* **Long files take time.** Qwen4 35B reads about 190 tokens per second on the MacBook Air, and Qwen3 30B 300, so ten pages take
+  about 27 or 17 seconds. The page begins with it while you write. A conversation can have 65,536 tokens with Qwen4, about 120 pages, and
+  32,768 with Qwen3.
 * **Measured** on one MacBook Air and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program within 4 GB or less there,
   but a computer that has only 8 GB was not at hand. The GPU part runs on NVIDIA GPUs only, not on that of a Mac. There is no version for
   Windows. In WSL 2 the program for Linux should work, but that was not tried.

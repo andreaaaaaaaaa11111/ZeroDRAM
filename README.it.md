@@ -205,7 +205,8 @@ possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano 
 su questo computer, a meno che tu non indichi `--host` e una chiave in `ZERODRAM_KEY`.
 
 ```bash
-curl http://localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Perché il cielo è blu?"}]}'
+curl http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "Perché il cielo è blu?"}]}'
 ```
 
 **Per Python:** dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .`
@@ -230,11 +231,11 @@ L'interfaccia C è [include/zerodram.h](include/zerodram.h).
 
 * **Solo questi modelli.** Il programma non legge i file per llama.cpp, e i modelli con altri tipi di strati richiedono lavoro.
 * **Un modello compresso non è l'originale**, e nessun modello ha sempre ragione.
-* **Con poca memoria è l'SSD a decidere la velocità**, e lavora di continuo: con un limite di 1 GB il modello da 30 miliardi legge circa 694 MB
+* **Con poca memoria è l'SSD a decidere la velocità**, e lavora di continuo: con un limite di 2 GB Qwen4 35B legge circa 400 MB
   per ogni token. Legge soltanto; le conversazioni sono l'unica cosa che viene scritta. Un disco esterno o vecchio è molto più lento.
-* **I file lunghi richiedono tempo.** Il modello da 30 miliardi legge circa 300 token al secondo sul MacBook Air,
-  quindi dieci pagine richiedono circa 17 secondi. La pagina comincia mentre scrivi. Una conversazione può avere 32.768 token, circa 60
-  pagine.
+* **I file lunghi richiedono tempo.** Sul MacBook Air Qwen4 35B legge circa 190 token al secondo e Qwen3 30B 300,
+  quindi dieci pagine richiedono circa 27 o 17 secondi. La pagina comincia mentre scrivi. Una conversazione può avere 65.536 token con Qwen4,
+  circa 120 pagine, e 32.768 con Qwen3.
 * **Misurato** su un MacBook Air e su macchine virtuali con Linux. Il Mac ha 16 GB. Lì il limite tiene il programma entro 4 GB o meno, ma
   un computer che ha solo 8 GB non era disponibile. La parte per GPU funziona solo sulle GPU NVIDIA, non su quella di un Mac. Non c'è una
   versione per Windows. In WSL 2 il programma per Linux dovrebbe funzionare, ma non è stato provato.
