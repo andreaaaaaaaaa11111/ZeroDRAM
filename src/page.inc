@@ -296,7 +296,7 @@ const WORDS = {
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
     temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
-    sure: 'Delete all chats on this computer?', billion: '{0} billion', million: '{0} million',
+    sure: 'Delete all chats on this computer?', billion: '{0} billion', ofweights: '{0} weights', million: '{0} million',
 
     ideas: [['Explain', 'Explain in simple words how a neural network learns'], ['Write code', 'Write a Python function that finds the duplicates in a folder, with a short test'], ['Compare', 'Compare three ways to cool a small house in summer, in a table'], ['Plan', 'Plan a week of dinners for two with few ingredients']],
     more: 'More models',
@@ -347,7 +347,7 @@ const WORDS = {
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
     temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
-    sure: 'Eliminare tutte le chat su questo computer?', billion: '{0} miliardi', million: '{0} milioni',
+    sure: 'Eliminare tutte le chat su questo computer?', billion: '{0} miliardi', ofweights: '{0} di pesi', million: '{0} milioni',
 
     ideas: [['Spiega', 'Spiegami con parole semplici come impara una rete neurale'], ['Scrivi codice', 'Scrivi una funzione Python che trova i file doppi in una cartella, con un piccolo test'], ['Confronta', 'Confronta in una tabella tre modi di rinfrescare una casa piccola d\'estate'], ['Organizza', 'Organizza una settimana di cene per due con pochi ingredienti']],
     more: 'Altri modelli',
@@ -1109,7 +1109,7 @@ function card(m) { // of the list, or a file that nobody knows
   const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]);
   load.disabled = short > 0;
   return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker)), m.id && h('p', {}, m[LANG] || m.en),
-    h('p', {class: 'small num'}, m.id ? [m.weights && amount(m.weights) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
+    h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
     moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, `${t('stopped')} · ${bytes(m.done)} / ${bytes(m.bytes)}`),
     m.error ? h('p', {class: 'problem'}, m.error) : !here && !moving(m) && short > 0 && h('p', {class: 'small'}, t('noroom', bytes(short)))),
   !fixed && h('div', {class: 'acts'}, here ? [now ? h('span', {class: 'using'}, icon('done'), t('using')) : plain(t('use'), () => use(m.file), true), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.bytes, !m.id))]

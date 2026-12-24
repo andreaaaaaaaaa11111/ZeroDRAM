@@ -11,6 +11,7 @@
 namespace zd {
 struct Offer {
     std::string id, file, url, sha; // sha: SHA-256 of the file
+    std::string about;              // a sentence in English
     int64_t bytes = 0;
     std::string card; // the whole entry of the catalogue, as JSON without the braces
 };
@@ -43,6 +44,7 @@ public:
 
     // Where models are if nobody says something else: the same folder for the program and for the app.
     static std::string usual_folder();
+    static std::string size(int64_t bytes); // "10.7 GB"
 
 private:
     struct Job;

@@ -492,10 +492,11 @@ int get(const Arguments& a) {
     if (a.settings.model.empty()) {
         for (auto& o : library.offers) {
             const auto n = library.now(o);
-            std::printf("%-22s %7.1f GB  %s\n", o.id.c_str(), double(o.bytes) / 1e9,
+            std::printf("%-22s %8s  %s\n    %s\n", o.id.c_str(), Library::size(o.bytes).c_str(),
                         n.state == Library::HERE   ? "on this computer"
                         : n.state == Library::PART ? "begun"
-                                                   : "");
+                                                   : "",
+                        o.about.c_str());
         }
         std::printf("\nFolder: %s\n", library.folder.c_str());
         return 0;

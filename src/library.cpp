@@ -47,13 +47,14 @@ void make_folder(const std::string& path) {
 }
 
 bool begins(const std::string& s, const char* with) { return !s.compare(0, std::strlen(with), with); }
+} // namespace
 
-std::string gigabytes(int64_t b) {
+std::string Library::size(int64_t b) {
     char s[32];
-    std::snprintf(s, sizeof s, "%.1f GB", double(b) / 1e9);
+    const bool large = b >= 999500000;
+    std::snprintf(s, sizeof s, large ? "%.1f GB" : "%.0f MB", double(b) / (large ? 1e9 : 1e6));
     return s;
 }
-} // namespace
 
 struct Library::Job {
     const Offer& offer;
@@ -89,7 +90,7 @@ Library::Library(std::string f) : folder(std::move(f)) {
             if (!v || v->type != Json::TEXT || v->text.empty()) throw std::runtime_error("a model of the list has no " + std::string(k));
             return v->text;
         };
-        Offer o{word("id"), word("file"), word("url"), word("sha256"), 0, {}};
+        Offer o{word("id"), word("file"), word("url"), word("sha256"), x.get("en") ? word("en") : "", 0, {}};
         const Json* n = x.get("bytes");
         o.bytes = n ? int64_t(n->number) : 0;
         const bool here = begins(o.url, "http://127.0.0.1:") || begins(o.url, "http://localhost:");
@@ -228,7 +229,7 @@ void Library::work(Job& job) {
         done += k;
     }
     if (const int64_t room = free_bytes(folder); room >= 0 && room < o.bytes - done + ROOM)
-        throw std::runtime_error("not enough room on the disk: " + gigabytes(o.bytes - done) + " are needed, " + gigabytes(room) + " are free");
+        throw std::runtime_error("not enough room on the disk: " + size(o.bytes - done) + " are needed, " + size(room) + " are free");
     std::deque<std::pair<double, int64_t>> times{{zd::now(), done}};
     for (int tries = 0; done < o.bytes && !job.quit;) {
         job.tell(LOADING, done);
