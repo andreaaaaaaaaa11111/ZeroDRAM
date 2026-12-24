@@ -18,7 +18,7 @@ build)
 digest) # the same bits with every limit and thread count
   { for o in "8 0 0" "12 1 100000000000" "5 0 24000000000"; do echo "$(date +%T) threads flags memory: $o"; timeout 1200 $T/bits $F $o; done; date +%T; } 2>&1 | keep digest;;
 compare)
-  cd $Z/large && python3 deepseek.py compare $R/v4 --keep $R/keepV.pt --file $F --most ${2:-8} 2>&1 | grep -v -E 'W12|[Ww]arn' | keep compare;;
+  cd $Z/large && python3 deepseek.py compare $R/v4 --keep $R/keepV.pt --file $F --most ${2:-8} --skip ${3:-0} 2>&1 | grep -v -E 'W12|[Ww]arn' | keep compare${3:-0};;
 chat)
   { for q in 'Un treno parte alle 9:40 e viaggia per 2 ore e 35 minuti. A che ora arriva?' 'Write a Python function that checks if a number is prime.' \
       'Spiega a un bambino che cosa sono le stelle, in quattro frasi.' 'What is the capital of Australia, and why is it not Sydney?'; do
