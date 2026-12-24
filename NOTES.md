@@ -288,8 +288,13 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * Same net as Qwen3-8B. Same options give 4.156 bits: its outputs react more strongly. In matrix D of layers 0, 4 and 5 single columns had sums of |numbers| that
   could leave 32 bits (a sum times 255 above 2^31 - 1); the file writer refused them. fcee2ae: such columns are rounded again with larger steps.
 * Chat: ChatML, " /think" or " /no_think" at the end of every user message, "You are a helpful and harmless assistant." as default system prompt.
-* Layers cannot be exchanged one by one: a file whose layers 0, 4 and 5 had been made again alone had a KL of .2750 on unused texts. The later layers had been
-  fitted to the states behind the old ones ("--correct 1": every layer corrects what the earlier ones did wrong). A complete new run repaired it.
+* The first two files had a KL of .275 on unused texts. My first explanation (layers 0, 4 and 5 made again alone) was WRONG: a complete new run was as bad.
+  The cause: the file keeps the vectors n1 z1 n2 z2 ao zo zd and the scales of the columns in half precision, and in real models they are 1e-7 to 1e-5. Below 6e-5
+  the step of half precision is 6e-8 for all numbers, so `ao` had errors of 13 % rms, and half of the columns of M up to 1.7 %. The simulation keeps 32 bits and
+  did not see it. student.py (the net in torch from the parts, every vector rounded alone): exact .1860, all rounded .2703, only the scales of M .2352, only ao
+  .2183; bfloat16 states and TF32 products in the simulation do not matter (.1845, .1890). ranges.py shows the ranges. Repair in the writer only
+  (next d60753e): vectors times a power of two, the units of the matrices divided by it; `halves` uses the range up to 2^15. The engine did not change.
+  The 30B file of 2.0 has the same mistake (ao: 4 to 19 steps). Lesson: always compare the engine with the simulation on the same texts (check.py).
 * Unused texts (KL, loss from 2.5778, same first choice, exam from .708): Q3_K_M 4.12 GB .2759, 2.6245, .818, .697; IQ4_XS 4.56 GB .1113, 2.6002, .886, .707;
   Q4_K_M 5.02 GB .0651, 2.6009, .908, .711. Ours: results/raw/large-nemotron-v2.1.0.txt.
 
