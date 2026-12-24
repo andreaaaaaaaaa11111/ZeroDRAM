@@ -331,3 +331,12 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * A pass with many rows needs up to 176 MB (4,096 rows, 8 threads) of the limit, and one with a few rows nothing of it. It was reserved all the time.
   Now the experts have it, and a long pass borrows it back (`borrow`, `loan`, Store::ROWS). Three kinds of borrowers, each leaves the parts of the later ones,
   so a long pass can never fail because of a conversation.
+
+### Which experts stay: how much is left to gain (Dec 24, bound.cpp, learn.py, play.cpp)
+
+Reads per token of the 30B model (384 uses) with room for 5/10/20/30/50 % of the experts. Counts that fade with a half life of 10
+tokens, as in the engine: 231/165/89/46/11. A rule that knows the future: 161/95/43/21/4.5, so 30 to 55 % less would be possible
+in theory. Tried to come closer with what is known (24 texts that the fit has not seen, 273/179/101/56/17.5 with the rule of the
+engine there): four half lives per expert with weights of its own 272/176/99/55/16.9; and a linear guess from the counts of all
+other experts, all 6,144 x 6,144 numbers: 271/173/93/51/15.3, rank 64: 272/175/95/52/15.0, rank 16: nothing. So 5 to 8 % fewer
+reads for about 1 MB more in the file. Not worth it. Fewer reads need fewer uses (sticky.py).
