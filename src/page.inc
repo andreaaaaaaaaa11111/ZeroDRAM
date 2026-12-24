@@ -174,6 +174,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0; }
 #map { width: 100%; display: block; image-rendering: pixelated; border-radius: 3px; }
 #rate { width: 100%; height: 44px; display: block; }
 .facts { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13.5px; margin: 0; }
+.facts select { border: 0; background: none; padding: 0; text-align: right; font: inherit; cursor: pointer; }
 .facts dt { color: var(--dim); } .facts dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 13px; }
 .link { justify-self: start; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
 
@@ -234,7 +235,7 @@ const WORDS = {
     settings: 'Settings of the answers', think: 'Think first', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
     copy: 'Copy', copied: 'Copied', again: 'Another answer', edit: 'Edit', before: 'Previous version', next: 'Next version',
     thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.',
-    full: 'The conversation is full. Start a new one, or raise the longest conversation in the settings.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
+    full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
     model: 'Model', models: 'Choose a model', none: 'No model is open', nofile: 'There is no weight file in this folder.', opening: 'Opening the model', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
@@ -253,7 +254,7 @@ const WORDS = {
     settings: 'Impostazioni delle risposte', think: 'Ragiona prima', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
     copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
     thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.',
-    full: 'La conversazione è piena. Iniziane una nuova, o alza la lunghezza massima nelle impostazioni.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
+    full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
     model: 'Modello', models: 'Scegli un modello', none: 'Nessun modello aperto', nofile: 'In questa cartella non c\'è nessun file di pesi.', opening: 'Apro il modello', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
@@ -653,9 +654,11 @@ async function call(path, body, signal) {
     await login();
     return call(path, body, signal);
   }
-  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error?.message || r.statusText);
+  if (!r.ok) throw failure((await r.json().catch(() => null))?.error || {message: r.statusText});
   return r;
 }
+const failure = ({message, code}) => Object.assign(new Error(message), {code});
+const reason = e => e.name === 'TypeError' ? t('offline') : e.code === 'context_length_exceeded' ? t('full') : e.message; // TypeError: nobody answers
 
 let asking = null;
 const login = () => asking ||= new Promise(done => {
@@ -733,7 +736,7 @@ async function answer(x, up, first) {
         const line = rest.slice(6, i);
         if (line === '[DONE]') continue;
         const j = JSON.parse(line);
-        if (j.error) throw new Error(j.error.message);
+        if (j.error) throw failure(j.error);
         const delta = j.choices?.[0]?.delta;
         if (j.progress) me.progress = j.progress;
         if (delta?.reasoning_content) {
@@ -751,7 +754,7 @@ async function answer(x, up, first) {
       }
     }
   })().catch(e => {
-    if (e.name !== 'AbortError') n.problem = e.message === 'Failed to fetch' || e.name === 'TypeError' ? t('offline') : e.message;
+    if (e.name !== 'AbortError') n.problem = reason(e);
   }).finally(() => {
     at.begun();
     live.delete(n);
@@ -825,7 +828,7 @@ function message(x, n) {
     return {box, update() {}};
   }
   const body = h('div', {class: 'text'}), before = h('div'), foot = h('div', {class: 'tools'}), box = h('article', {class: 'm assistant'}, before, body, foot);
-  let state = '', details = null, touched = false;
+  let state = '', details = null, touched = false, warning = null;
   const update = () => {
     const me = live.get(n), now = me ? n.text ? 'text' : n.thoughts ? 'thoughts' : me.progress ? 'reading' : 'wait' : 'done';
     if (n.thoughts) {
@@ -856,7 +859,8 @@ function message(x, n) {
         answer(x, x.nodes[n.up]);
       }), h('span', {class: 'small'}, facts.join(' · '))].filter(Boolean));
       const note = n.problem || (n.cut && (u && engine && u.total_tokens >= engine.settings.context - 1 ? t('full') : t('cut')));
-      if (note) body.after(h('p', {class: 'problem'}, note));
+      warning?.remove();
+      if (note) body.after(warning = h('p', {class: 'problem'}, note));
     } else if (state !== now) foot.replaceChildren(...[which].filter(Boolean));
     state = now;
   };
@@ -895,7 +899,7 @@ function draw() {
     log.scrollTop = top;
   }
   follow();
-  document.title = talk.title ? talk.title + ' · ZeroDRAM' : 'ZeroDRAM';
+  named();
   buttons();
 }
 
@@ -913,8 +917,10 @@ function welcome() {
   compare(box);
   return box;
 }
+const mapped = e => e.settings.memory || e.memory.weights_held || e.memory.gpu ? 0 : e.model.bytes; // no limit: the system holds the file in its cache
+const taken = e => e.memory.process + mapped(e);
 function compare(box) { // the file against the memory
-  const m = engine?.model, used = engine?.memory?.process, few = m?.weights < 1e9;
+  const m = engine?.model, used = m && taken(engine), few = m?.weights < 1e9;
   if (!m || !box?.querySelector('.scale')) return;
   box.querySelector('h1').textContent = WORDS[LANG].headline[+few].replace('{0}', number(m.weights / (few ? 1e6 : 1e9), few ? 0 : 1)).replace('{1}', bytes(used));
   for (const [k, v] of [['.all', m.bytes], ['.mine', used]]) {
@@ -950,12 +956,14 @@ function list() {
   }
   $('talks').replaceChildren(...out);
 }
+const named = () => document.title = talk.title ? talk.title + ' · ZeroDRAM' : 'ZeroDRAM';
 function rename(x, name) {
   const field = h('input', {class: 'grow', value: x.title, 'aria-label': t('rename')});
   const done = () => {
     x.title = field.value.trim() || x.title;
     write(x);
     list();
+    named();
   };
   field.onblur = done;
   field.onkeydown = e => e.key === 'Enter' ? field.blur() : e.key === 'Escape' && list();
@@ -1052,7 +1060,7 @@ function chart() { // the map of the experts, and the speed
 function panel(all) {
   const e = engine, m = e?.model, box = $('engine');
   $('name').textContent = m ? m.note?.source || m.file.replace(/\.zdram$/, '') : e?.opening ? t('opening') + '…' : e ? t('models') : t('offline');
-  $('used').textContent = m ? bytes(e.memory.process) : '';
+  $('used').textContent = m ? bytes(taken(e)) : '';
   if (all) {
     box.replaceChildren(h('header', {}, h('span', {class: 'grow'}, t('motor')), tool('close', t('close'), flip('engine'))));
     $('version').textContent = e?.version || '';
@@ -1067,17 +1075,21 @@ function panel(all) {
       const cut = h('input', {type: 'range', min: 0, max: 5, step: 1, 'aria-label': t('trade'), id: 'cut'}), low = m.share || 0, steps = [0, 1, 2, 3, 4, 5].map(i => Math.round((low + (.12 - low) * i / 5) * 1000) / 1000);
       cut.value = steps.reduce((best, x, i) => Math.abs(x - e.settings.skip) < Math.abs(steps[best] - e.settings.skip) ? i : best, 0);
       cut.onchange = () => change({skip: +cut.value ? steps[cut.value] : 0});
-      const n = m.note || {}, fact = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)];
+      const n = m.note || {}, fact = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)], longest = e.settings.context;
+      const length = h('select', {'aria-label': t('context'), id: 'longest'}, ...[...new Set([10, 11, 12, 13, 14, 15, 16, 17].map(i => 2 ** i).filter(x => x < m.positions).concat(m.positions, longest))]
+        .sort((a, b) => a - b).map(x => h('option', {value: x}, number(x))));
+      length.value = longest;
+      length.onchange = () => change({context: +length.value});
       box.append(...[
         h('section', {}, h('h3', {}, t('memory')), h('div', {class: 'big'}, h('span', {id: 'process'}), ' ', h('small', {}, value || e.settings.memory ? t('of', bytes(e.settings.memory)) : '')),
-          h('div', {class: 'bar'}, h('i', {id: 'part'}), h('u', {id: 'edge', hidden: !e.settings.memory})),
+          h('div', {class: 'bar'}, h('i', {id: 'part'}), h('u', {id: 'edge', hidden: !e.settings.memory})), mapped(e) && h('p', {class: 'small'}, t('cached', bytes(mapped(e)))),
           !e.fixed && [h('h3', {}, t('limit'), h('span', {class: 'num', id: 'wanted'}, wanted(value))), slider,
             h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && m.kind === 'large' ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
               h('span', {}, m.kind === 'large' ? bytes(most) : t('nolimit')))]),
         m.experts && h('section', {}, h('h3', {}, t('experts'), h('span', {class: 'num', id: 'share'})), h('canvas', {id: 'map', role: 'img', 'aria-label': t('maphint')}), h('p', {class: 'small', id: 'about'}, t('maphint')),
           !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast')))]),
         h('section', {}, h('h3', {}, t('rate'), h('span', {class: 'num', id: 'speed'})), h('canvas', {id: 'rate'}), h('dl', {class: 'facts', id: 'facts'})),
-        h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), number(e.settings.context)),
+        h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),
           fact(t('threads'), e.settings.threads), fact(t('kernels'), e.settings.kernels), fact(t('licence'), n.license), fact(t('origin'), n.origin && link(n.origin, n.origin.split('/').slice(-1)[0]))),
           e.fixed ? h('p', {class: 'small'}, t('fixed')) : h('button', {type: 'button', class: 'link', onclick: choose}, t('models'))),
       ].filter(Boolean));
@@ -1093,9 +1105,9 @@ function panel(all) {
     buttons();
   }
   if (!m) return;
-  const top = e.settings.memory || Math.max(m.bytes, e.memory.process), whole = Math.max(top, m.kind === 'large' ? e.computer.memory / 2 : 0), w = e.work, active = live.size || e.sessions.active, facts = [];
-  $('process').textContent = bytes(e.memory.process);
-  $('part').style.width = Math.min(100, e.memory.process / whole * 100) + '%';
+  const now = taken(e), top = e.settings.memory || now, whole = Math.max(top, m.kind === 'large' ? e.computer.memory / 2 : 0), w = e.work, active = live.size || e.sessions.active, facts = [];
+  $('process').textContent = bytes(now);
+  $('part').style.width = Math.min(100, now / whole * 100) + '%';
   $('edge').style.left = top / whole * 100 + '%';
   for (const id of ['limit', 'cut', 'auto']) if ($(id)) ($(id).disabled = !!active, $(id).title = active ? t('busy') : '');
   $('speed').textContent = rates.length ? number(rates.slice(-3).reduce((a, b) => a + b, 0) / Math.min(3, rates.length), 1) : '';
@@ -1123,7 +1135,7 @@ async function change(what) { // other settings: the engine opens the model agai
   try {
     await call('/engine', what);
   } catch (e) {
-    show(t('models'), h('div', {class: 'in'}, h('p', {class: 'problem'}, e.message)));
+    show(t('models'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
   }
   poll();
 }

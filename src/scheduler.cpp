@@ -128,8 +128,8 @@ void Scheduler::end() {
 std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt, Options o, std::string owner) {
     if (prompt.empty()) throw std::invalid_argument("empty prompt");
     if (prompt.size() >= size_t(limits.context))
-        throw std::invalid_argument("the prompt has " + std::to_string(prompt.size()) + " tokens, the context holds " +
-                                    std::to_string(limits.context));
+        throw TooLong("the prompt has " + std::to_string(prompt.size()) + " tokens, the context holds " +
+                      std::to_string(limits.context));
     for (int64_t t : prompt)
         if (t < 0 || t >= m->h.vocab) throw std::invalid_argument("invalid token");
     if (!(o.temperature >= 0 && o.temperature <= 100 && o.top_p >= 0 && o.top_p <= 1) || o.limit < 1)

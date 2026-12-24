@@ -205,9 +205,10 @@ private:
     std::string rest;
 };
 
-std::string problem(std::string_view text, int code) {
+std::string problem(std::string_view text, int code, std::string_view name = {}) {
     return "{\"error\":{\"message\":" + quote(text) + ",\"type\":\"" +
-           (code < 500 ? "invalid_request_error" : "server_error") + "\",\"code\":" + std::to_string(code) + "}}";
+           (code < 500 ? "invalid_request_error" : "server_error") +
+           "\",\"code\":" + (name.empty() ? std::to_string(code) : quote(name)) + "}}";
 }
 
 // Compares two strings. The time does not tell where they differ.
@@ -372,7 +373,8 @@ public:
                 line.reply(e.code, "application/json", problem(e.text, e.code), false);
                 return;
             } catch (const std::invalid_argument& e) {
-                if (!line.reply(400, "application/json", problem(e.what(), 400), keep) || !keep) return;
+                const char* name = dynamic_cast<const TooLong*>(&e) ? "context_length_exceeded" : "";
+                if (!line.reply(400, "application/json", problem(e.what(), 400, name), keep) || !keep) return;
             } catch (const std::exception& e) {
                 line.reply(503, "application/json", problem(e.what(), 503), false);
                 return;
