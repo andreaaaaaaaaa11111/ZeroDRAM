@@ -3,7 +3,7 @@
 Grandi modelli linguistici su computer con poca memoria. *([English](README.md))*
 
 **Qwen3 30B, un modello di chat con 30 miliardi di pesi, in 4 GB di memoria, oppure in 2, o in 1.** Qwen4 35B da 3 GB, e DeepSeek V4
-Flash, che ne ha 284 miliardi, da 24 GB. Sul tuo computer, senza scheda grafica e, dopo il download, senza internet.
+Flash, che ne ha 284 miliardi, da 8 GB, lentamente. Sul tuo computer, senza scheda grafica e, dopo il download, senza internet.
 
 **[App per Mac](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip)** ·
 **[Programma per Linux](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest)** ·
@@ -19,7 +19,7 @@ Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. I
 | --- | --- | --- | --- | --- |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Comincia da questo |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 3 GB, meglio 6 o 8 | ragiona prima o risponde subito; i testi lunghi quasi non lo rallentano |
-| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB | 24 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
+| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB | 8 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
 | [**SmolLM2 360M**](https://huggingface.co/dgjy/SmolLM2-ZeroDRAM) | 362 milioni | 235 MB | 9 MB | provare il programma in un minuto, inglese semplice |
@@ -83,8 +83,8 @@ Qwen4 35B sullo stesso computer:
 | 3 GB | 3,3 GB | 11 | 1,6 s | 173 MB |
 
 DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
-Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Con meno memoria, e su un Mac, non è
-stato provato: il file non entrava nel disco del nostro.
+Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
+al secondo, 3,6 secondi con un limite di 8 GB. Su un Mac non è stato provato: il file non entrava nel disco del nostro.
 
 I modelli da 8 miliardi non hanno esperti: ogni token ha bisogno di tutti i pesi. Quindi sono veloci solo con un limite grande quanto il loro
 file, altrimenti circa quanto il disco impiega a leggere il resto.

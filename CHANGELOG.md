@@ -16,7 +16,7 @@ format with a message.
 * **The models are on [Hugging Face](https://huggingface.co/dgjy)**, ready to use: Qwen3 30B, Qwen4 35B, DeepSeek V4 Flash, DeepSeek R1 8B,
   Nemotron Cascade 8B and SmolLM2.
 * **DeepSeek-V4-Flash, 284 billion parameters**, in 114 GB instead of 167: 83.1% of right answers in an exam of 498 questions, 84.9% for the
-  original. It ran with a limit of 24 GB.
+  original. It ran with a limit of 8 GB, at 3.6 seconds for a token from a slow disk, and with the whole file in memory at 0.23 seconds.
 * **Qwen4-35B-A3B**, in 17.8 GB instead of 114: 76.9% of 489 questions, 77.7% for the original. With a limit of 8 GB it
   writes 21 to 25 tokens per second on a MacBook Air, 15 with 4 GB, and 11 with 3 GB.
 * The library knows two more kinds of large files. Format 8 is for the layers of DeepSeek V4: short keys that are values at the same time,

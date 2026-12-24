@@ -273,8 +273,8 @@ downloaded.
 ### Speed and memory
 
 MacBook Air with an M4 and 16 GB, 8 threads chosen by the program, 4 with a small limit. A server that stays open answers the same eight questions
-as for the small models, one after the other, with up to 150 tokens each. All rows wrote the same texts. Just before, the disk read this file at
-1.7 to 1.8 GB per second. `bench/open.py`, 3.0 and 2.1 in turns on one evening, raw results in
+as for the small models, one after the other, with up to 150 tokens each. The rows of a run wrote the same texts: `bench/open.py` compares them
+and stops if they differ. Just before, the disk read this file at 1.7 to 1.8 GB per second. 3.0 and 2.1 in turns on one evening, raw results in
 [large-open-v3.0.0.jsonl](../results/raw/large-open-v3.0.0.jsonl) and, for 2.0 and the last row of 2.1,
 [large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
 
@@ -500,8 +500,20 @@ The original and the compressed model read the same texts, 1,024 tokens each, wh
 * The file has 114 GB, 3.2 bits for a weight. We have not measured other files of this size, so there is no comparison here.
 * **With little memory it is slow.** 3.3 GB always have to be in memory, and a token needs 258 experts of 10 MB; those that are not in
   memory come from the disk. On the virtual machine 434 tokens, prompts and single ones, took 124 seconds with the whole file in memory (8
-  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits. Less memory than 24 GB, and a Mac, are not measured: the file
-  did not fit on the disk of our MacBook.
+  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits. A Mac is not measured: the file did not fit on the disk of
+  our MacBook.
+
+Another virtual machine, 8 threads of an AMD EPYC 7B12, had a slow disk: 230 to 250 MB per second for one reader. A server answered two questions
+with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.jsonl), `bench/open.py`):
+
+| limit | seconds per token | first token, s | experts read per token | read per token | reported for the process |
+| --- | --- | --- | --- | --- | --- |
+| 24 GB | 3.9 | 69 | 146 | 1.6 GB | 24.0 GB |
+| 16 GB | 3.2 | 55 | 176 | 1.9 GB | 16.0 GB |
+| 8 GB | 3.6 | 53 | 229 | 2.6 GB | 8.0 GB |
+
+With two short answers and a rented disk that is not always equally fast, the differences between the limits say little. All of them are slow,
+and all work.
 
 ## Qwen4 35B
 
