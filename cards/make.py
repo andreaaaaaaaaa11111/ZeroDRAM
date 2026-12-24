@@ -185,7 +185,7 @@ CARDS['Qwen4-35B-A3B-ZeroDRAM'] = dict(
     licence='Licence: Apache-2.0, like the original, see `LICENSE`. Changes: weights rounded and fitted anew; the parts for pictures and for guessing several tokens are left out.',
     body='''# Qwen4 35B A3B for ZeroDRAM
 
-A model with **35 billion weights on a normal computer, from @Q4LEAST@ of memory**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
+A model with **35 billion weights on a normal computer, from 4 GB of memory**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
 
 A token needs only 8 of the 256 experts in each of the 40 layers, and a few rows of a table for the last two or three words. The rest stays on the SSD until it is needed. Three of four layers have a memory of fixed size instead of an attention, so long texts hardly make it slower.
 
@@ -196,7 +196,14 @@ It answers at once unless you ask for thoughts, with `--think`, or with the butt
 
 On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight questions:
 
-@Q4TABLE@
+| limit | tokens per second | first token |
+| --- | --- | --- |
+| 8 GB | 25 to 27 | 0.6 s |
+| 6 GB | 21 | 1.1 s |
+| 4 GB | 13 | 1.4 s |
+| 4 GB, `--prefer 1` | 23 | 1.4 s |
+
+`--prefer 1` takes experts that are in memory already if they fit nearly as well. It is the only one of these options that changes the answers a bit, and it is off unless you ask for it.
 
 The memory limit changes the speed and never the answer. The file has to lie on a fast SSD inside of the computer.
 
