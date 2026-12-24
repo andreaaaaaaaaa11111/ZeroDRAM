@@ -70,6 +70,32 @@ class Files(unittest.TestCase):
                         self.assertIn('damaged', str(e))
                         self.assertEqual(len(s), 0)
 
+    def test_small_scales(self):
+        """The scales of real models are often below 1e-6, where half precision has few digits left. The file is the same."""
+        for shape in (dict(experts=0), dict(kv=2, heads=4, share=.1)):
+            m, rng = synthetic.large(self.path, 5, **shape), np.random.default_rng(0)
+            want = self.path.read_bytes()
+            smaller = lambda: 2.**-rng.integers(15, 30)
+
+            def shrink(matrix, input, hidden=1.):
+                w, kind, scale, bias = matrix
+                f = np.where(np.arange(len(scale)) & 16, hidden, 1)
+                return w, kind, scale.astype('d') / input * f, bias.astype('d') * f
+
+            experts, each = iter(m['experts']), []
+            for l in m['layers']:
+                a, o, h, u = (smaller() for _ in range(4))
+                b = l['m']
+                b[:2] = shrink(b[0], a), shrink(b[1], o)
+                b[2:] = [shrink(b[2], h, u), shrink(b[3], u)] if 'zd' in l else [shrink(b[2], h)]
+                for f, names in (a, 'n1 z1'), (o, 'ao zo'), (h, 'n2 z2'), (u, 'zd'), (1 / 64, 'nq'), (64, 'nk'):
+                    l.update({k: l[k].astype('d') * f for k in names.split() if k in l})
+                for _ in range(m['count']):
+                    (gate, down, mean), u = next(experts), smaller()
+                    each.append(large.expert(shrink(gate, h, u), shrink(down, u), mean * u))
+            large.write_large(self.path, m, each, 512)
+            self.assertEqual(self.path.read_bytes(), want)
+
     def test_older(self):
         """Files of version 2.0 differ in the numbers that say how often an expert is used: they have none."""
         rng = np.random.default_rng(6)
