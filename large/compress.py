@@ -12,6 +12,7 @@ import ctypes
 import json
 import os
 import pickle
+import shutil
 import subprocess
 import time
 
@@ -804,14 +805,27 @@ def tuned(b, up, change):
 
 
 class Output:
-    """Keeps the compressed layers on the disk until all of them can be put into one file."""
+    """Keeps the compressed layers on the disk until all of them can be put into one file. copy: another folder that gets
+    every finished file at once, for a computer that may go away."""
 
-    def __init__(self, folder):
-        self.folder = folder
-        os.makedirs(folder, exist_ok=True)
+    def __init__(self, folder, copy=None):
+        self.folder, self.other = folder, copy
+        for f in filter(None, (folder, copy)):
+            os.makedirs(f, exist_ok=True)
         self.pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
-        self.writer = concurrent.futures.ThreadPoolExecutor(1)
-        self.last = self.writer.submit(lambda: None)
+        self.writer, self.sender = (concurrent.futures.ThreadPoolExecutor(1) for _ in 'ab')
+        self.last, self.sent = self.writer.submit(lambda: None), []
+
+    def send(self, *names):
+        """Copies files that are complete. Goes on in the background."""
+        if self.other:
+            copy = lambda n: shutil.copyfile(f'{self.folder}/{n}', f'{self.other}/{n}')
+            self.sent += [self.sender.submit(copy, n) for n in names]
+
+    def finish(self):
+        self.last.result()
+        for x in self.sent:
+            x.result()
 
     def layer(self, *a):
         """Goes on in the background."""
@@ -823,6 +837,7 @@ class Output:
         from zerodram.large import expert
         with open(f'{self.folder}/{i}.pickle', 'wb') as f:
             pickle.dump(record, f, 4)
+        self.send(f'{i}.pickle')
         if not experts:
             return
         sizes = []
@@ -831,6 +846,7 @@ class Output:
                 f.write(b)
                 sizes.append(len(b))
         np.save(f'{self.folder}/{i}.npy', np.array(sizes))
+        self.send(f'{i}.experts', f'{i}.npy')
 
     def join(self, o):
         """Writes the file. o.tuned: what tune.py has found."""
