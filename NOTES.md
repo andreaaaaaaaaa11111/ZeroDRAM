@@ -450,3 +450,41 @@ faster than sdot (16 G per second) on an M4.
   place. (2) A scale beyond the end of the text can be any bits if the record lies in memory that held an encrypted layer before, also infinite, and 0 times infinite is no
   number: the mask has to come after the product. Only conversations on the disk showed it; the quick digests now have a run with them.
 * Left: threads share heads only if they do not divide evenly (4 threads: never), kinds 3 and 4 still use sdot for single tokens.
+
+## Qwen4 with little memory (Dec 24, evening)
+
+`walk.cpp` (a prompt, then single tokens; COLD=1 drops the file from the cache first, TELL=s prints the memory, PREFER=x), `ahead.cpp` (simulator of what is read ahead and of what stays),
+`rows.cpp` (passes with several tokens), `cached.cpp` (costs of file pages). MacBook Air M4, 8 threads, English text after a prompt of 512 tokens.
+
+Where a token goes with everything in memory, ms: table of n-grams 1.9, forecast 1.9, gates 5.4, matrix in 7.0, recurrence .9, attention .6, matrix out 2.8, router .5, experts 6.3; 28 together, 24.8 at the end of the day.
+The parts that wait for the memory already run at 83 to 95 GB/s.
+
+* **Forecast.** The four states of this model change fast. Three layers ahead: 46 experts read per token at 6 GB, only 15 of them were needed and absent. Now one layer ahead, plus the mean of what
+  the forecasts missed so far (per layer, rate 1/8): 27. Precision for absent experts .51 one layer ahead, .45 two, .41 three (before .40, .26, .20). The same correction for the 30B: 160.4 -> 158.3 read per token
+  at 2 GB, no gain in time, taken back. One layer ahead for the 30B: fewer reads (157), but 173 ms instead of 145, as its layers are shorter than a read.
+* **Who stays.** Uses with a half-life of 10 tokens + .1 x uses with a half-life of 200: 3 to 5 % fewer reads in the simulator, 38.5 instead of 42 at 5 GB. The place in the file (prior) and the size do not help.
+* **macOS packs programs before it drops files.** It keeps about 37 % of the uncompressed memory for pages of files (`vm.vm_page_filecache_min`). An anonymous buffer of 6 GB is packed as a whole within 2 s when free memory runs
+  out, and packed experts have the same size. Growing only into free memory: 2.4 to 3.8 GB of 8 used, 65 to 115 ms per token. Now the buffer consists of pages of the mapped file: F_RDADVISE + touching
+  reads 2.2 GB/s with two threads, as fast as reads past the cache; msync(MS_INVALIDATE) drops an expert in 25 to 38 us; mincore of one page .6 us tells whether the system has taken it. 8 GB: 29.8 ms per token, 10 read.
+* **Do not trust compressed_lifetime** with such a buffer: when it fills up, macOS packs a few idle pages of the process, and the engine gave half of its buffer back (server: 14 to 18 tokens/s instead of 25 to 27).
+  `kern.memorystatus_vm_pressure_level` > 1 is the word of the system.
+* **Searching the worst expert** looked at 7,500 frames with the lock held, once per read. One search now remembers 16. The disk is asked for the new expert before the old one is dropped. 73.1 -> 69.0 ms at 3.5 GB.
+* Rows of the n-gram table asked for when the pass begins: 25.6 -> 24.8 ms.
+
+### Groups of experts instead of waiting (idea of the user)
+
+Tokens take what is in memory if the better expert is not much better. Qwen4, 4 GB, 160 tokens, divergence from the states with the best experts:
+
+| rule | ms per token | divergence |
+|---|---|---|
+| best experts | 59.5 | 0 |
+| absent experts with a share < .1 left out | 50.1 | .031 |
+| ... < .13 / replaced by the best ones there | 42.9 / 42.7 | .067 / .058 |
+| ... < .2 / replaced | 34.4 / 35.5 | .155 / .143 |
+| absent ones need a score higher by .2 / .4 / .8 | 47.4 / 41.7 / 37.5 | .043 / .062 / .094 |
+| the same, and the forecast follows the rule | 45.4 / 40.7 / 38.4 | .032 / .044 / .078 |
+| `--skip` .1 / .12 | 46.6 / 34.3 | .085 / .230 |
+
+The scores of the 30B are spread twice as wide (deviation 1.2 to 1.5, Qwen4 .57), so the margin is in deviations: 1 is a good value for both. 30B at 3 GB: 86.7 -> 48.7 ms, divergence .039; 1.5: 37.0 ms, .127;
+`--skip .12` 44.0 ms, .159. The experts that a token went without are read when nothing else is to do, by one reader only: with two, a needed one waits (43.8 instead of 39.4 ms).
+A profile of the subject is not necessary: the prompt is read with the best experts, so its group is in memory when the answer begins. The first 60 tokens are as fast as the later ones.
