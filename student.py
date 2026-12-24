@@ -58,7 +58,7 @@ def layer(l, m, y, vectors, scales, small, fast):
     a, b, d = a.split(net.cut, -1)
     part = lambda x, n: x.view(-1, T, n, net.HD).transpose(1, 2)
     a, b, d = part(a, net.H), part(b, net.G), part(d, net.G)
-    a, b = net.turn(a / net.rms(a) * v('nq')[:, None]), net.turn(b / net.rms(b) * v('nk')[:, None])
+    a, b = net.turn(a / net.rms(a) * v('nq').repeat_interleave(net.H // net.G, 0)[:, None]), net.turn(b / net.rms(b) * v('nk')[:, None])
     one, width = torch.ones(net.G, net.HD, device=dev), l['cache'].view(net.G, 2, -1)
     h = net.attend(a, cached(b, one, width[:, 0]), cached(d, one, width[:, 1]))
     y = small(y + product(m[1], h * v('ao') - v('zo'), scales, fast))
