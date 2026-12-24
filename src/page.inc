@@ -139,8 +139,9 @@ details.thoughts summary { cursor: pointer; font-size: 14px; }
 .text hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
 .text code { font: .84em var(--mono); background: var(--chip); padding: .15em .38em; border-radius: 5px; }
 .scroll { overflow-x: auto; margin: .9em 0; }
-.text table { border-collapse: collapse; font: 14.5px/1.5 var(--sans); font-variant-numeric: tabular-nums; }
+.text table { border-collapse: collapse; font: 14.5px/1.5 var(--sans); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
 .text th, .text td { border-bottom: 1px solid var(--line); padding: 7px 16px 7px 0; text-align: left; vertical-align: top; }
+.text tr:last-child > td { border-bottom: 0; } .text .long { min-width: 9.5em; }
 .text th { font-weight: 600; } .text .right { text-align: right; } .text .center { text-align: center; }
 .code { background: var(--box); border: 1px solid var(--line); border-radius: 12px; margin: .9em 0; overflow: hidden; }
 .code > div { display: flex; align-items: center; padding: 2px 4px 0 14px; font: 12.5px var(--sans); color: var(--dim); }
@@ -711,6 +712,8 @@ async function copy(text, button) {
 const ITEM = /^( *)([-*+•]|\d{1,9}[.)])( +|$)(.*)$/, FENCE = /^( *)(`{3,}|~{3,}) *([^\s`]*).*$/, LINE = /^ *([-*_])( *\1){2,} *$/;
 const lead = s => s.match(/^ */)[0].length;
 const begins = s => ITEM.test(s) || FENCE.test(s) || LINE.test(s) || /^ {0,3}(#{1,6} |>)|^\s*(\\\[|\$\$)/.test(s);
+// Whether a table starts at line i: its names, then a line of dashes. Models often write it right below a line of text.
+const grid = (lines, i) => lines[i].includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1] || '') && lines[i + 1].includes('|');
 const cells = s => s.trim().replace(/\\\|/g, '\0').replace(/^\||\|$/g, '').split('|').map(x => x.trim().replace(/\0/g, '|'));
 
 // The blocks of a text: [source, function that makes the element].
@@ -745,12 +748,13 @@ function blocks(lines) {
       add(from, () => h('hr'));
     } else if (/^ {0,3}>/.test(l)) {
       const body = [];
-      for (; i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !begins(lines[i])); i++) body.push(lines[i].replace(/^ {0,3}> ?/, ''));
+      for (; i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !begins(lines[i]) && !grid(lines, i)); i++) body.push(lines[i].replace(/^ {0,3}> ?/, ''));
       add(from, () => h('blockquote', {}, blocks(body).map(x => x[1]())));
-    } else if (l.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1] || '') && lines[i + 1].includes('|')) {
+    } else if (grid(lines, i)) {
       const head = cells(l), side = cells(lines[i + 1]).map(x => /^:-+:$/.test(x) ? 'center' : /-:$/.test(x) ? 'right' : null), body = [];
       for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes('|'); i++) body.push(cells(lines[i]));
-      const row = (tag, r) => h('tr', {}, head.map((_, k) => h(tag, {class: side[k]}, inline(r[k] || ''))));
+      const long = head.map((_, k) => body.some(r => (r[k] || '').length > 40)); // such a column stays wide enough to read
+      const row = (tag, r) => h('tr', {}, head.map((_, k) => h(tag, {class: [side[k], long[k] && 'long'].filter(Boolean).join(' ') || null}, inline(r[k] || ''))));
       add(from, () => h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, row('th', head)), h('tbody', {}, body.map(r => row('td', r))))));
     } else if ((m = ITEM.exec(l))) {
       const deep = m[1].length, ordered = /\d/.test(m[2]), items = [];
@@ -763,7 +767,7 @@ function blocks(lines) {
           if (lead(lines[k]) >= deep + 2) {
             for (; i < k; i++) body.push('');
             body.push(lines[i].slice(Math.min(inner, lead(lines[i]))));
-          } else if (k === i && !begins(lines[i])) body.push(lines[i]);
+          } else if (k === i && !begins(lines[i]) && !grid(lines, i)) body.push(lines[i]);
           else break;
         }
         items.push(body);
@@ -780,7 +784,7 @@ function blocks(lines) {
       })));
     } else {
       const body = [];
-      do body.push(lines[i++]); while (i < lines.length && lines[i].trim() && !begins(lines[i]));
+      do body.push(lines[i++]); while (i < lines.length && lines[i].trim() && !begins(lines[i]) && !grid(lines, i));
       add(from, () => h('p', {}, inline(body.join('\n').replace(/(?: {2,}|\\)\n/g, '<br>'))));
     }
   }
