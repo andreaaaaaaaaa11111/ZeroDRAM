@@ -506,14 +506,16 @@ The original and the compressed model read the same texts, 1,024 tokens each, wh
 Another virtual machine, 8 threads of an AMD EPYC 7B12, had a slow disk: 230 to 250 MB per second for one reader. A server answered two questions
 with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.jsonl), `bench/open.py`):
 
-| limit | seconds per token | first token, s | experts read per token | read per token | reported for the process |
-| --- | --- | --- | --- | --- | --- |
-| 24 GB | 3.9 | 69 | 146 | 1.6 GB | 24.0 GB |
-| 16 GB | 3.2 | 55 | 176 | 1.9 GB | 16.0 GB |
-| 8 GB | 3.6 | 53 | 229 | 2.6 GB | 8.0 GB |
+| limit | seconds per token | first token, s | experts read per token | read per token | reported for the process | with the cache of the system |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24 GB | 3.9 | 69 | 146 | 1.6 GB | 24.0 GB | 25.7 GB |
+| 16 GB | 3.2 | 55 | 176 | 1.9 GB | 16.0 GB | 17.9 GB |
+| 8 GB | 3.6 | 53 | 229 | 2.6 GB | 8.0 GB | 10.5 GB |
+| 4 GB | 4.2 | 46 | 313 | 3.8 GB | 4.0 GB | 6.6 GB |
 
 With two short answers and a rented disk that is not always equally fast, the differences between the limits say little. All of them are slow,
-and all work.
+and all work. The last column also counts parts of the file that Linux keeps copies of after it has read them. It gives them up as soon as a
+program needs the memory.
 
 ## Qwen4 35B
 
