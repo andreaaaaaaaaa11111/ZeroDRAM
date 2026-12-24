@@ -1,7 +1,7 @@
 """A server that stays open: how fast it answers the questions of answers.py, one after the other, and how much memory it
 really takes.
 
-    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--wait 10]
+    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--words 150] [--wait 10]
 
 MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. OPTION: of the program, like --skip,0.1.
 system_bytes: how much more memory the computer has when the server has ended. What a system says about a process is not
@@ -96,6 +96,7 @@ def main():
     p.add_argument('out')
     p.add_argument('configs', nargs='+')
     p.add_argument('--questions', type=int, default=len(QUESTIONS))
+    p.add_argument('--words', type=int, default=150, help='tokens of an answer')
     p.add_argument('--wait', type=float, default=10)
     o = p.parse_args()
     first, texts = machine(), {}
@@ -106,7 +107,7 @@ def main():
         s = Server(program, path, ['--memory', memory] * (float(memory) > 0) + more)
         try:
             time.sleep(o.wait)
-            rows = [s.ask(q, i) for i, q in enumerate(QUESTIONS[:o.questions])]
+            rows = [s.ask(q, i, o.words) for i, q in enumerate(QUESTIONS[:o.questions])]
             counters, full = usage(s.process.pid), held()
         finally:
             s.close()

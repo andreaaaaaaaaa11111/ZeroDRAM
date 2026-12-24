@@ -3,6 +3,14 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 2.2.0
+
+* **DeepSeek-V4-Flash, 284 billion parameters.** @V4CHANGE@
+* The library knows a third kind of large file (format 8), for the layers of DeepSeek V4: short keys that are values at the same time,
+  groups of older tokens, an index that chooses among them, four mixed states, and experts by table. The arithmetic is as strict as
+  everywhere: every processor, thread count and limit gives the same bits.
+* `large/deepseek.py` makes such a file from the published weights.
+
 ## 2.1.0
 
 * **A chat page** inside of the program: `zerodram serve … --open`. It shows the engine at work, with a map of the experts in memory, and

@@ -100,3 +100,28 @@ What did not help: leaving every text out of its own fit (the errors of the samp
 stronger ties to the original weights, other weights for rare tokens.
 
 The programs for this need a large GPU. They are in [large/](../large/README.md).
+
+## DeepSeek V4 Flash
+
+DeepSeek-V4-Flash-0731 has 284 billion parameters, nine times as many as the model above. Its published weights take 167 GB, most of them
+with 4 bits already. The file for ZeroDRAM has @V4SIZE@ GB. What is said above holds for it, too: the experts stay on the disk, the
+routers of the next layers are asked early, and the limit changes the speed and not the answer. The rest is different enough to need a
+decoder of its own (`src/deep.hpp`):
+
+* **A token needs 3% of the model.** Each of the 43 layers has 256 experts and asks six of them, so a token needs 258 of 11,008. One more
+  expert per layer works for all tokens and stays in memory with the attention, the routers and the tables, together @V4BASE@ GB.
+* **The experts are large**: 25 million parameters, @V4EXPERT@ MB in the file. With a limit of 8 GB the buffer holds @V4HOLD@ of them, and
+  the disk decides the speed.
+* **A conversation takes little memory.** A token leaves one vector of 512 bytes per layer for all heads, and it is key and value at
+  once. The first two layers see only the last 128 tokens. In the others an older token is seen as a part of a group: of 4 tokens in every
+  second layer, of 128 in the rest. If there are more than 512 groups of 4, an index chooses the best 512 for each token. A conversation
+  needs 26 KB per token, half as much as with Qwen3-30B-A3B.
+* **Four states instead of one** go through the layers. Every block takes a mixture of them, gives its result back to all four, and mixes
+  them anew. The weights of these mixtures depend on the token.
+* **The first three layers choose by table**: the token alone says which experts work, without a router. So their experts can be read as
+  soon as the token is known.
+* **Thoughts** are a choice: `--think` or `reasoning_effort`, or "think" in the chat page.
+
+The compressor (`large/deepseek.py`) keeps the states of 1.1 million tokens for the original and for the compressed model in main memory,
+73 GB, and works on one layer at a time: an A100 with 80 GB needs @V4TIME@ hours. The original weights have only 4 bits, so what is
+rounded here was rounded before. This version runs on the CPU, not on a GPU yet.

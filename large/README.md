@@ -53,5 +53,19 @@ python compress.py join model --parts parts --out deepseek-r1-8b.zdram \
 For Nemotron-Cascade-8B the commands are the same, with its name. The chat format comes from the template of the model. `join` stops
 if the engine could not write it: it knows the system prompt, the frames of questions and answers, and thoughts.
 
+**DeepSeek-V4-Flash** has a program of its own. It needs 80 GB of GPU memory, 120 GB of main memory and 300 GB of disk, and about
+@V4TIME@ hours on an A100 after the statistics:
+
+```bash
+hf download deepseek-ai/DeepSeek-V4-Flash-0731 --local-dir model
+python thoughts.py qwen.npz model texts.npz
+python deepseek.py statistics model --data texts.npz --statistics statistics.pt --rows @V4ROWS@
+python deepseek.py run model --data texts.npz --statistics statistics.pt --rows 1024 --step 1e-6 --dense 3 --parts parts --keep last.pt
+python deepseek.py join model --parts parts --out deepseek-v4-flash.zdram \
+    --name DeepSeek-V4-Flash-0731 --license MIT --origin https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731
+```
+
+`python deepseek.py compare model --keep last.pt --file deepseek-v4-flash.zdram` lets the engine answer the test texts.
+
 `compress.py compare model --data texts.npz --file qwen3-30b.zdram` lets the engine itself answer the test texts, and with `--gguf FILE`
 it measures GGUF files. `--after 4` takes other texts than `run` does.
