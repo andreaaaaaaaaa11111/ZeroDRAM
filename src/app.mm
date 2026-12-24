@@ -94,6 +94,7 @@ int icon(NSString* folder) {
     NSTask* task;
     NSPipe* life; // the program ends when nobody holds the other end any more, also if this app crashes
     NSString *key, *address, *log;
+    id<NSObject> work; // answers and downloads: the computer does not fall asleep
     int port;
     bool leaving;
 }
@@ -247,6 +248,14 @@ int icon(NSString* folder) {
         if ([wish isEqual:@"Minimize"]) [window performMiniaturize:nil];
         else if (![wish isEqual:@"None"]) [window performZoom:nil];
     }
+    if ([what isEqual:@"busy"] && !work)
+        work = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"answers and downloads"];
+    if ([what isEqual:@"idle"] && work) {
+        [NSProcessInfo.processInfo endActivity:work];
+        work = nil;
+    }
+    if ([what hasPrefix:@"load"] && what.length < 12) NSApp.dockTile.badgeLabel = what.length > 4 ? [what substringFromIndex:4] : nil;
+    if ([what isEqual:@"ready"]) [NSApp requestUserAttention:NSInformationalRequest]; // nothing happens if the app is in front
     if ([what isEqual:@"dark"]) window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     if ([what isEqual:@"light"]) window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     if ([what isEqual:@"system"]) window.appearance = nil;

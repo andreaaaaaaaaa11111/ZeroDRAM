@@ -542,7 +542,7 @@ void Text::decode(int64_t t, std::string& out) const {
     }
 }
 
-std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) const {
+std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think, bool more) const {
     std::vector<int64_t> out = opening[think && choice()];
     const auto add = [&](const std::vector<int64_t>& v) { out.insert(out.end(), v.begin(), v.end()); };
     const auto message = [&](const Frame& f, std::string_view text) {
@@ -558,6 +558,12 @@ std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) 
         if (const size_t end = who == 2 && thoughts ? text.rfind(THOUGHT) : text.npos; end != text.npos) {
             text.remove_prefix(end + THOUGHT.size());
             while (!text.empty() && text[0] == '\n') text.remove_prefix(1);
+        }
+        if (more && who == 2 && &m == &talk.back()) {
+            add(before[think && choice()]);
+            if (inside(think)) encode("\n" + std::string(THOUGHT) + "\n\n", true, out); // the thoughts are over
+            encode(text, false, out);
+            return out;
         }
         message(frame[who], text);
     }

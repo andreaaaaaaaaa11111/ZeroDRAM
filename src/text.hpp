@@ -93,7 +93,8 @@ public:
     void decode(int64_t token, std::string& out) const; // special tokens are left out
     // The tokens before the next answer. A chat without a system message gets the default one, if there is one. Thoughts
     // in earlier answers are left out. think: the model shall write its thoughts first, if it leaves the choice.
-    std::vector<int64_t> prompt(const std::vector<Message>&, bool think) const;
+    // more: the last message is the beginning of the answer, which goes on.
+    std::vector<int64_t> prompt(const std::vector<Message>&, bool think, bool more = false) const;
 
     bool thinks() const { return thoughts; }           // answers can contain thoughts, between THINK and THOUGHT
     bool choice() const { return !before[1].empty(); } // the caller decides about them

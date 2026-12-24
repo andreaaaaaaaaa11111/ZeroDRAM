@@ -613,7 +613,7 @@ private:
         o.top_p = number(j, "top_p", o.top_p, 0, 1);
         o.top_k = int(number(j, "top_k", o.top_k, 0, 1024));
         const int most = scheduler.context();
-        o.limit = int(number(j, "max_tokens", number(j, "max_completion_tokens", most, 1, 1e9), 1, 1e9));
+        o.limit = int(number(j, "max_tokens", number(j, "max_completion_tokens", most, 0, 1e9), 0, 1e9));
         const Json* seed = j.get("seed");
         o.seed = seed ? uint64_t(int64_t(number(j, "seed", 0, -9e15, 9e15)))
                       : std::random_device{}() | uint64_t(std::random_device{}()) << 32;
@@ -640,6 +640,7 @@ private:
         const bool stream = yes(j.get("stream")), usage = so && yes(so->get("include_usage")),
                    progress = so && yes(so->get("include_progress")),
                    think = effort && effort->type == Json::TEXT && effort->text != "none";
+        bool more = chat && yes(j.get("continue_final_message"));
         std::vector<int64_t> prompt;
         if (chat) {
             const Json* v = j.get("messages");
@@ -649,7 +650,8 @@ private:
                 const Json* r = x.get("role");
                 talk.push_back({r ? r->text == "developer" ? "system" : r->text : "", content(x.get("content"))});
             }
-            prompt = m->text.prompt(talk, think);
+            more = more && talk.back().role == "assistant";
+            prompt = m->text.prompt(talk, think, more);
         } else {
             const Json* p = j.get("prompt");
             if (!p || p->type != Json::TEXT || p->text.empty()) throw Refusal{400, "prompt must be text"};
@@ -689,7 +691,7 @@ private:
                    ",\"total_tokens\":" + std::to_string(n.prompt + n.written) +
                    ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(n.reused) + "}}" + own;
         };
-        Thoughts divide(chat && m->text.thinks(), m->text.inside(think));
+        Thoughts divide(chat && m->text.thinks() && !more, m->text.inside(think));
         std::string text, fresh, thoughts;
         Answer::State state;
         bool open = false;

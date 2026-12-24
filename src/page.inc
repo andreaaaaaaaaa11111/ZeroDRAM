@@ -215,6 +215,9 @@ main.empty #hint { position: absolute; inset: auto 0 0; }
 .main { background: var(--accent); color: var(--on); }
 .plain { border: 1px solid var(--line); }
 .plain:hover:not(:disabled) { background: var(--chip); }
+#version { text-decoration: none; }
+#version:hover { text-decoration: underline; }
+.advised { color: var(--accent); font-size: 13px; font-weight: 500; }
 .using { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 14px; padding: 7px 4px; }
 
 #engine > header { display: flex; align-items: center; padding: 9px 9px 2px 18px; font-weight: 600; min-height: 52px; }
@@ -308,7 +311,8 @@ const WORDS = {
     temporary: 'Temporary chat: it is not kept', write: 'Write a message', send: 'Send', stop: 'Stop', broken: 'This document cannot be opened.', attach: 'Add files',
     settings: 'Settings of the answers', think: 'Think first', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
     copy: 'Copy', copied: 'Copied', again: 'Another answer', edit: 'Edit', before: 'Previous version', next: 'Next version',
-    thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.',
+    thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.', halted: 'You stopped this answer.', goon: 'Go on',
+    ahead: 'the model reads it: {0}%', known: 'read already', advised: 'Recommended for this computer', rated: 'here about {0} tokens per second', news: 'What is new',
     full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
     model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', begin: 'Reading the question', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
@@ -364,7 +368,8 @@ const WORDS = {
     temporary: 'Chat temporanea: non viene conservata', write: 'Scrivi un messaggio', send: 'Invia', stop: 'Ferma', broken: 'Non riesco ad aprire questo documento.', attach: 'Aggiungi file',
     settings: 'Impostazioni delle risposte', think: 'Ragiona prima', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
     copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
-    thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.',
+    thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.', halted: 'Hai fermato questa risposta.', goon: 'Continua',
+    ahead: 'il modello lo legge: {0}%', known: 'già letto', advised: 'Consigliato per questo computer', rated: 'qui circa {0} token al secondo', news: 'Novità',
     full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
     model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', begin: 'Leggo la domanda', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
@@ -870,49 +875,101 @@ const said = n => (n.files || []).map(f => {
   return `<${tag} name="${name}"${f.pages > 1 ? ` pages="${f.pages}"` : ''}>\n${f.picture ? '(You cannot see this picture. This was recognised in it:)\n' : ''}${f.text}\n</${tag}>\n\n`;
 }).join('') + n.text;
 
-async function answer(x, up, first) {
-  const n = put(x, up.id, 'assistant', {model: engine?.model?.file}), stop = new AbortController(), at = {begun: null};
-  const wait = new Promise(done => at.begun = done);
-  live.set(n, {stop, start: performance.now()});
+const history = (x, up) => [...(settings.system.trim() ? [{role: 'system', content: settings.system}] : []), ...path(x, up).map(o => ({role: o.role, content: said(o)}))];
+const effort = () => engine?.model?.thoughts === 'choice' && {reasoning_effort: settings.think ? 'high' : 'none'};
+async function* events(r) { // the pieces of a stream
+  const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = ''; ;) {
+    const {done, value} = await from.read();
+    if (done) return;
+    rest += value;
+    for (let i; (i = rest.indexOf('\n\n')) >= 0; rest = rest.slice(i + 2)) {
+      const line = rest.slice(6, i);
+      if (line === '[DONE]') continue;
+      const j = JSON.parse(line);
+      if (j.error) throw failure(j.error);
+      yield j;
+    }
+  }
+}
+
+// While somebody writes a question, the model reads what comes before it, the chat and the files. So the answer begins at once.
+let early = null;
+const covers = (text, e) => text.startsWith(e.text.slice(0, -3)); // all but "}]
+function foresee() {
+  if (!engine?.model || !talk || live.size || shopping() || !files.every(f => f.ready)) return;
+  const own = files.filter(f => f.text), id = JSON.stringify([talk.id, talk.at, engine.model.file, own.map(f => f.name), effort()]);
+  if (early?.id === id) return;
+  const text = JSON.stringify([...history(talk, talk.at), {role: 'user', content: said({files: own, text: ''})}]);
+  const last = early && !early.over && (covers(text, early) ? early.end : early.stop.abort()); // another file has come: go on
+  const me = early = {id, text, files: own, stop: new AbortController(), over: true};
+  if (text.length < 2500) return; // it takes no time
+  me.over = false;
+  me.end = (async () => {
+    await last;
+    const r = await call('/v1/chat/completions', {messages: JSON.parse(text), max_tokens: 0, stream: true, stream_options: {include_progress: true}, user: talk.id, ...effort()}, me.stop.signal);
+    for await (const j of events(r)) if (j.progress) (me.progress = j.progress, me.show ? me.show() : tell());
+    me.read = true;
+  })().catch(() => {}).finally(() => {
+    me.over = true;
+    tell();
+    awake();
+  });
+  tell();
+  awake();
+}
+async function catchUp(text, me, n) { // waits for the rest if the question begins like this
+  const e = early;
+  if (!e || e.over) return;
+  if (!covers(text, e)) return e.stop.abort();
+  e.show = () => (me.progress = e.progress, paint(n));
+  e.show();
+  const left = () => e.stop.abort();
+  me.stop.signal.addEventListener('abort', left);
+  await e.end;
+  me.stop.signal.throwIfAborted();
+}
+
+async function answer(x, up, first, more) { // more: this answer goes on
+  const n = more || put(x, up.id, 'assistant', {model: engine?.model?.file}), stop = new AbortController(), at = {begun: null};
+  const wait = new Promise(done => at.begun = done), me = {stop, start: performance.now()};
+  n.cut = n.halt = n.problem = undefined;
+  live.set(n, me);
+  awake();
   if (talk === x) draw();
   (async () => {
-    const seed = settings.seed === '' ? {} : {seed: Number(settings.seed) + (first ? 0 : n.id)}, think = engine?.model?.thoughts === 'choice';
+    const seed = settings.seed === '' ? {} : {seed: Number(settings.seed) + (first ? 0 : n.id)}, messages = history(x, up.id);
+    await catchUp(JSON.stringify(messages), me, n);
     const r = await call('/v1/chat/completions', {
-      messages: [...(settings.system.trim() ? [{role: 'system', content: settings.system}] : []), ...path(x, up.id).map(o => ({role: o.role, content: said(o)}))],
+      messages: more ? [...messages, {role: 'assistant', content: n.text}] : messages, continue_final_message: !!more,
       stream: true, stream_options: {include_usage: true, include_progress: true}, user: x.id, temperature: settings.temperature, top_p: settings.top_p,
-      top_k: settings.top_k, max_tokens: settings.max_tokens, ...seed, ...(think && {reasoning_effort: settings.think ? 'high' : 'none'}),
+      top_k: settings.top_k, max_tokens: settings.max_tokens, ...seed, ...effort(),
     }, stop.signal);
-    const from = r.body.pipeThrough(new TextDecoderStream()).getReader(), me = live.get(n);
-    for (let rest = ''; ;) {
-      const {done, value} = await from.read();
-      if (done) break;
-      rest += value;
-      for (let i; (i = rest.indexOf('\n\n')) >= 0; rest = rest.slice(i + 2)) {
-        const line = rest.slice(6, i);
-        if (line === '[DONE]') continue;
-        const j = JSON.parse(line);
-        if (j.error) throw failure(j.error);
-        const delta = j.choices?.[0]?.delta;
-        if (j.progress) me.progress = j.progress;
-        if (delta?.reasoning_content) {
-          n.thoughts = (n.thoughts || '') + delta.reasoning_content;
-          me.thinking ||= performance.now();
-        }
-        if (delta?.content) {
-          n.text += delta.content;
-          if (me.thinking && !n.spent) n.spent = Math.round((performance.now() - me.thinking) / 1000);
-        }
-        if (delta?.content || delta?.reasoning_content) at.begun();
-        if (j.choices?.[0]?.finish_reason === 'length') n.cut = true;
-        if (j.usage) n.use = {...j.usage, ...j.zerodram};
-        paint(n);
+    for await (const j of events(r)) {
+      const delta = j.choices?.[0]?.delta;
+      if (j.progress) me.progress = j.progress;
+      if (delta?.reasoning_content) {
+        n.thoughts = (n.thoughts || '') + delta.reasoning_content;
+        me.thinking ||= performance.now();
       }
+      if (delta?.content) {
+        n.text += delta.content;
+        if (me.thinking && !n.spent) n.spent = Math.round((performance.now() - me.thinking) / 1000);
+      }
+      if (delta?.content || delta?.reasoning_content) at.begun();
+      if (j.choices?.[0]?.finish_reason === 'length') n.cut = true;
+      if (j.usage) n.use = {...j.usage, ...j.zerodram};
+      paint(n);
     }
+    const u = n.use, old = settings.rates?.[n.model];
+    if (u?.completion_tokens > 40 && settings.count < 2 && live.size < 2) (settings.rates = {...settings.rates, [n.model]: old ? .7 * old + .3 * rate(u) : rate(u)}, keep());
   })().catch(e => {
-    if (e.name !== 'AbortError') n.problem = reason(e);
+    if (e.name === 'AbortError') n.halt = true;
+    else n.problem = reason(e);
   }).finally(() => {
     at.begun();
     live.delete(n);
+    awake();
     write(x);
     if (talk === x) draw();
     list();
@@ -947,6 +1004,7 @@ function send() {
   ask(talk, up);
   list();
 }
+const rate = u => (u.completion_tokens - 1) / Math.max(1e-3, (u.total_ms - u.first_ms) / 1000); // tokens per second
 const writing = x => [...live.keys()].filter(n => x.nodes[n.id] === n);
 const stopping = () => {
   const now = writing(talk);
@@ -1007,7 +1065,7 @@ function message(x, n) {
       const u = n.use, facts = [];
       if (u) {
         facts.push(t('tokens', number(u.completion_tokens)));
-        if (u.completion_tokens > 1) facts.push(t('speed', number((u.completion_tokens - 1) / Math.max(1e-3, (u.total_ms - u.first_ms) / 1000), 1)));
+        if (u.completion_tokens > 1) facts.push(t('speed', number(rate(u), 1)));
         facts.push(t('first', span(u.first_ms)));
         if (u.experts) facts.push(t('found', number(100 * (1 - u.experts_read / u.experts))));
       }
@@ -1015,9 +1073,12 @@ function message(x, n) {
         down = true;
         answer(x, x.nodes[n.up]);
       }), h('span', {class: 'small'}, facts.join(' · '))].filter(Boolean));
-      const note = n.problem || (n.cut && (u && engine && u.total_tokens >= engine.settings.context - 1 ? t('full') : t('cut')));
+      const full = u && engine?.settings && u.total_tokens >= engine.settings.context - 1, note = n.problem || (n.cut ? t(full ? 'full' : 'cut') : n.halt && t('halted'));
       warning?.remove();
-      if (note) body.after(warning = h('p', {class: 'problem'}, note));
+      if (note) body.after(warning = h('p', {class: n.problem || full ? 'problem' : 'small'}, note, n.text && !full && n.id === x.at && (n.cut || n.halt) && [' ', h('button', {type: 'button', class: 'link', onclick: () => {
+        down = true;
+        answer(x, x.nodes[n.up], true, n);
+      }}, t('goon'))]));
     } else if (state !== now) {
       work.lastChild.textContent = now === 'wait' ? t(engine?.model?.experts ? 'seek' : 'begin') + '…' : '';
       if (!work.parentNode) foot.replaceChildren(...[work, which].filter(Boolean));
@@ -1109,11 +1170,14 @@ async function restock() {
     progress();
     if (!before && engine && !engine.model && !engine.opening && !engine.fixed && b.models.some(f => f.file === settings.model)) use(settings.model); // as last time
     const fresh = before && a.models.find(m => m.state === 'here' && before.models.some(o => o.id === m.id && moving(o)));
+    if (fresh) app?.postMessage('ready');
     if (fresh && engine && !engine.model && !engine.opening) use(fresh.file); // the first one
+    awake();
   } catch {}
   const quick = stock?.models.some(moving);
   if (quick || shopping()) restock.timer = setTimeout(restock, quick ? 700 : 4000);
 }
+const advised = () => stock.models.find(m => m.good <= (engine?.computer?.memory || 8e9) * .75 && (m.state === 'here' || stock.free < 0 || stock.free + m.done > m.bytes));
 const clock = s => s < 90 ? number(Math.ceil(s)) + ' s' : s < 5400 ? number(Math.round(s / 60)) + ' min' : number(s / 3600, 1) + ' h';
 function progress() {
   const all = stock.models.filter(moving);
@@ -1124,7 +1188,13 @@ function progress() {
     card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : '');
   }
   const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + goal(m), 0);
-  $('loading').textContent = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
+  const share = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
+  $('loading').textContent = share;
+  if (share !== (progress.last || '')) app?.postMessage('load' + (progress.last = share)); // for the icon of the app
+}
+function awake() { // the computer does not go to sleep while there is work
+  const work = !!(live.size || stock?.models.some(moving) || early && !early.over);
+  if (work !== !!awake.now) app?.postMessage((awake.now = work) ? 'busy' : 'idle');
 }
 async function order(what) {
   try {
@@ -1153,12 +1223,12 @@ function erase(file, name, size, mine) {
 const about = n => bytes(n).replace(/[.,]0+(?= )/, '');
 const usable = m => !m.id || m.state === 'here' || m.ready && m.done > m.bytes * .75; // before that too much would have to come first
 function card(m) { // of the list, or a file that nobody knows
-  const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]);
+  const now = engine?.model?.file === m.file, best = advised(), here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === (best || stock.models[0]));
   const most = m.done + stock.free - stock.spare, part = short > 0 && m.experts && most > m.bytes * .75, held = !here && m.limit && m.done > goal(m) * .97; // only the experts that are used most
   const uses = now ? h('span', {class: 'using'}, icon('done'), t('using')) : usable(m) && plain(t('use'), () => use(m.file), here || held);
   load.disabled = short > 0 && !part;
-  return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker)), m.id && h('p', {}, m[LANG] || m.en),
-    h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
+  return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker), m === best && h('span', {class: 'advised'}, t('advised'))), m.id && h('p', {}, m[LANG] || m.en),
+    h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes), (here || now) && settings.rates?.[m.file] && ' · ' + t('rated', number(settings.rates[m.file]))),
     moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
     m.error ? h('p', {class: 'problem'}, m.error) : here || held ? '' : usable(m) && m.state !== 'checking' ? h('p', {class: 'small'}, t('already')) : !moving(m) && short > 0 && h('p', {class: 'small'}, part ? t('partroom', bytes(most)) : t('noroom', bytes(short)))),
   !fixed && h('div', {class: 'acts'}, here || held ? [uses, tool('bin', t('erase'), () => erase(m.file, title(m.file), m.done || m.bytes, !m.id))]
@@ -1200,6 +1270,7 @@ async function choose() {
 
 // ----------------------------------------------------------------------------------------------------------- the sides
 function select(x) {
+  if (x !== talk) early?.stop.abort();
   talk = x;
   view = 'talk';
   down = true;
@@ -1408,6 +1479,8 @@ function panel(all) {
 }
 
 async function change(what) { // other settings: the engine opens the model again
+  early?.stop.abort();
+  early = null;
   engine = {...engine, opening: true, model: null};
   mark = null;
   rates.length = 0;
@@ -1433,12 +1506,16 @@ const tokens = text => Math.ceil(text.length / 3.4);
 const face = f => f.thumb ? h('img', {src: f.thumb, alt: ''}) : icon(f.picture ? 'image' : 'file');
 const chip = f => h('button', {type: 'button', class: 'file', title: t('sees'), onclick: () => peek(f)}, face(f), h('span', {class: 'grow'}, h('b', {}, f.name), h('span', {class: 'small num'}, pages(f))));
 const peek = f => show(f.name, h('div', {class: 'in'}, h('p', {class: 'small'}, f.picture ? t('seen') : t('sees')), h('pre', {}, f.text)), true);
+const told = f => f.error || (!f.ready ? f.pages ? t('page', number(f.page), number(f.pages)) : t('scanning') + '…' : [pages(f), early?.files.includes(f) && (early.read ? t('known') : !early.over && early.progress &&
+  t('ahead', number(early.progress.done / early.progress.total * 100)))].filter(Boolean).join(' · '));
+const tell = () => files.forEach((f, i) => $('chosen').children[i] && ($('chosen').children[i].querySelector('.num').textContent = told(f)));
 function chosen() {
   $('chosen').replaceChildren(...files.map(f => h('div', {class: 'file' + (f.error ? ' bad' : '')}, face(f), h('span', {class: 'grow'}, h('b', {title: f.name}, f.name),
-    h('span', {class: 'small num'}, f.error || (f.ready ? pages(f) : f.pages ? t('page', number(f.page), number(f.pages)) : t('scanning') + '…')), !f.ready && h('div', {class: 'track' + (f.pages ? '' : ' busy')}, h('i', {style: false}))),
+    h('span', {class: 'small num'}, told(f)), !f.ready && h('div', {class: 'track' + (f.pages ? '' : ' busy')}, h('i', {style: false}))),
   tool('close', t('remove'), () => {
     f.stop.abort();
     files = files.filter(x => x !== f);
+    foresee();
     chosen();
     buttons();
   }))));
@@ -1572,6 +1649,7 @@ function take(from) {
     files = [...files, f];
     read(file, f).catch(e => f.error = reason(e)).finally(() => {
       f.ready = true;
+      foresee();
       chosen();
       buttons();
     });
@@ -1658,7 +1736,7 @@ $('side').append(h('header', {}, logo(), h('b', {class: 'grow'}, 'ZeroDRAM'), to
     talks.clear();
     $('box').close();
     select(fresh());
-  }}, t('wipe'))))), h('span', {class: 'grow'}), h('span', {class: 'small num', id: 'version'})));
+  }}, t('wipe'))))), h('span', {class: 'grow'}), h('a', {class: 'small num', id: 'version', title: t('news'), target: '_blank', rel: 'noopener', href: 'https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases'})));
 $('bar').append(tool('menu', t('side'), flip('side'), {id: 'sider'}), h('span', {id: 'title', class: 'grow'}), tool('ghost', t('temporary'), () => select(fresh(!talk.temporary)), {id: 'ghost'}),
   h('button', {id: 'used', type: 'button', class: 'num', title: t('motor'), onclick: flip('engine')}, icon('chip'), h('span')));
 $('ideas').append(...WORDS[LANG].ideas.map(([name, s]) => h('button', {type: 'button', title: s, onclick: () => {
@@ -1688,6 +1766,7 @@ $('ask').onsubmit = e => {
 $('text').oninput = () => {
   size();
   buttons();
+  foresee();
 };
 $('text').onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {

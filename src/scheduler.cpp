@@ -133,7 +133,7 @@ std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt, Options o, s
                       std::to_string(limits.context));
     for (int64_t t : prompt)
         if (t < 0 || t >= m->h.vocab) throw std::invalid_argument("invalid token");
-    if (!(o.temperature >= 0 && o.temperature <= 100 && o.top_p >= 0 && o.top_p <= 1) || o.limit < 1)
+    if (!(o.temperature >= 0 && o.temperature <= 100 && o.top_p >= 0 && o.top_p <= 1) || o.limit < 0)
         throw std::invalid_argument("invalid sampling options");
     o.top_k = o.top_k <= 0 ? 1024 : std::min(o.top_k, 1024);
     o.top_k = int(std::min<int64_t>(o.top_k, m->h.vocab));
@@ -530,7 +530,10 @@ void Scheduler::pass() {
                 continue;
             }
             if (s->waits) continue;
-            (s->tokens.size() - s->fed == 1 ? writers : readers).push_back(s.get());
+            if (!s->due())
+                finish(*s, Answer::LENGTH);
+            else
+                (s->tokens.size() - s->fed == 1 ? writers : readers).push_back(s.get());
         }
     if (writers.empty() && readers.empty()) return;
     const size_t D = size_t(m->h.dim);
@@ -554,9 +557,9 @@ void Scheduler::pass() {
         states.resize(std::max<size_t>(1, all) * D);
     };
     // A long prompt that is alone.
-    if (writers.empty() && readers.size() == 1 && readers[0]->tokens.size() - readers[0]->fed > ROWS / 4) {
+    if (writers.empty() && readers.size() == 1 && readers[0]->due() > ROWS / 4) {
         Seat& s = *readers[0];
-        const int n = int(std::min<size_t>(s.tokens.size() - s.fed, LONG));
+        const int n = int(std::min<size_t>(s.due(), LONG));
         piece.push_back({&s, 0, n, n, nullptr});
         arrange();
         if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit)) {
@@ -570,7 +573,7 @@ void Scheduler::pass() {
         s.answer->fed.store(int(s.fed), std::memory_order_relaxed);
     } else {
         size_t others = 0;
-        for (Seat* s : readers) others += s->tokens.size() - s->fed;
+        for (Seat* s : readers) others += s->due();
         // More rows would need more memory.
         const int room = m->feed && !others && writers.size() < size_t(FEW) ? FEW : ROWS;
         for (Seat* s : writers) {
@@ -608,7 +611,7 @@ void Scheduler::pass() {
         }
         int left = ROWS - int(feed.size());
         for (Seat* s : readers) {
-            const int n = int(std::min<size_t>(size_t(left), s->tokens.size() - s->fed));
+            const int n = int(std::min<size_t>(size_t(left), s->due()));
             if (!n) break;
             piece.push_back({s, int(feed.size()), n, n, nullptr});
             feed.insert(feed.end(), s->tokens.begin() + int64_t(s->fed), s->tokens.begin() + int64_t(s->fed) + n);

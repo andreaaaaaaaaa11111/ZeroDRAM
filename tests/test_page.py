@@ -78,7 +78,9 @@ class Page(unittest.TestCase):
         self.assertNotRegex(plain, r'\s(style|on\w+)=')
         script = re.search('<script>(.*)</script>', text, re.S)[1]
         self.assertNotRegex(script, r'(inner|outer)HTML|insertAdjacent|document\.write|\beval\(|new Function|set\w*\(.style')
-        self.assertEqual({x for x in re.findall(r'https?://[\w.]+', text)}, {'http://www.w3.org'})
+        link = "id: 'version', title: t('news'), target: '_blank', rel: 'noopener', href: 'https://github.com/"  # opens in the browser
+        self.assertEqual(text.count(link), 1)
+        self.assertEqual({x for x in re.findall(r'https?://[\w.]+', text.replace(link, ''))}, {'http://www.w3.org'})
 
     @unittest.skipUnless(shutil.which('node'), 'node is missing')
     def test_text(self):

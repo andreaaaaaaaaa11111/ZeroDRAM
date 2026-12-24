@@ -83,6 +83,9 @@ A file counts like text: about 500 tokens per page. The page says so before you 
 * **Several answers at once.** ×2 to ×4 answers to the same question share every pass over the weights and the memory of the question, so
   they take much less time than one after another. The arrows below an answer show them.
 * **Branches.** Another answer or an edited question starts a new branch, and the old one stays. The engine keeps what both have in common.
+* **Reading ahead.** As soon as a file is there, or somebody begins to write, the model reads the file and the chat. So the answer to a document
+  of ten pages began after 0.3 seconds instead of 10.8 (Qwen3-30B-A3B, MacBook Air M4), because writing the question took longer than reading.
+* An answer that was stopped, or that reached its longest length, can go on.
 * Thoughts of models that think are folded above the answer. While a long text is read, a bar shows how far the model is.
 * Tables, lists, code with colours, and formulas. All of it is built as text and plain elements: whatever a model writes, it cannot run
   anything on the page, and it cannot load pictures.
@@ -101,6 +104,8 @@ them. A temporary chat is forgotten when the page is closed.
 
 | field | meaning |
 | --- | --- |
+| `max_tokens: 0` | the prompt is only read. The next request that begins like it finds this in the cache, and the page uses that to read ahead |
+| `continue_final_message` | `true`: the last message, by the assistant, is the beginning of the answer, and it goes on from there |
 | `reasoning_effort` | for models that leave the choice: `none`, or nothing, answers at once, every other value begins with thoughts. Thoughts come as `reasoning_content`, apart from `content` |
 | `stream_options.include_progress` | while a prompt is read: pieces with `"progress": {"done": 512, "total": 2048}` in tokens |
 | `stream_options.include_usage` | the last piece has `usage`, and `zerodram` with the time to the first token and in total, passes, experts used and read, and bytes read |
