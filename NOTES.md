@@ -288,6 +288,10 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * Same net as Qwen3-8B. Same options give 4.156 bits: its outputs react more strongly. In matrix D of layers 0, 4 and 5 single columns had sums of |numbers| that
   could leave 32 bits (a sum times 255 above 2^31 - 1); the file writer refused them. fcee2ae: such columns are rounded again with larger steps.
 * Chat: ChatML, " /think" or " /no_think" at the end of every user message, "You are a helpful and harmless assistant." as default system prompt.
+* Layers cannot be exchanged one by one: a file whose layers 0, 4 and 5 had been made again alone had a KL of .2750 on unused texts. The later layers had been
+  fitted to the states behind the old ones ("--correct 1": every layer corrects what the earlier ones did wrong). A complete new run repaired it.
+* Unused texts (KL, loss from 2.5778, same first choice, exam from .708): Q3_K_M 4.12 GB .2759, 2.6245, .818, .697; IQ4_XS 4.56 GB .1113, 2.6002, .886, .707;
+  Q4_K_M 5.02 GB .0651, 2.6009, .908, .711. Ours: results/raw/large-nemotron-v2.1.0.txt.
 
 ### DeepSeek-V4-Flash-0731 (284 B numbers, 166.9 GB)
 
@@ -296,3 +300,9 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
   ("weights out of range"): `valid` finds such columns and rounds them again with doubled steps.
 * The engine part (kind 3, format 8): src/deep.hpp, src/past.hpp. Records of 32 tokens per block, copies of the running sums every 256 tokens to go back.
 * Tokenizer: the names have the lowest numbers in the original; in our file all names come last, so tokens are renumbered when the file is written.
+* The patterns in tokenizer.json of V4 contain real line breaks, not escapes (from_deepseek accepts both since 72e8811).
+* Conversations of kind 3 live in the buffer of the experts and nowhere else. Those that do not fit together: idle ones go, then the one that began last
+  waits (Scheduler::less, 776eecf). Test: 8 long prompts, 3 sessions, smallest limit, the answers are those without a limit.
+* laps.py puts stop watches into a layer. Real layer 0 on the Xeon (8 threads): 5.7 ms per token, 3.5 of them for the 7 experts, .4 b, .6 o, .4 x, .3 attention, .3 mixing
+  of the branches. Synthetic layers of the real size on the M4 (4 threads): 3.7 ms per layer. So 43 layers take about 160 ms per token on the M4: with little
+  memory the disk decides (about 1.5 GB per token).
