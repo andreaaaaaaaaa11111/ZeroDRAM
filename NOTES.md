@@ -543,3 +543,16 @@ The decoder of DeepSeek-OCR has experts and a plain attention, so it is near to 
 the buffer wait for the network. When it fails both hear of it; the first one ends the pass, and the second one, if it wakes up late, wrote the old error into the
 next pass. With a reader that is 30 ms late on purpose: 163 of 175 rounds wrong, after the correction 0 of 58. The store now counts passes, and an error of an
 older pass makes the reader ask again. Way to look for such things: 404 instead of a dead connection, it fails at once and hundreds of rounds take seconds.
+
+## Three faults that the picture for the front page showed (Dec 24, 23:25)
+
+* **Qwen4 stopped after its thoughts.** Its tokenizer marks `<think>` and `</think>` as special, that of Qwen3 does not. A special token ends an answer here, so
+  the page, which lets the model think at first, showed thoughts and nothing else. All quality and speed tests of Qwen4 had asked for answers without
+  thoughts, and the synthetic model of the server tests marked the two as ordinary text. Now they are text in every file, whatever the tokenizer says, and the
+  synthetic models mark them as Qwen4 does. Lesson: look at one whole answer of every new model in the real page before anything is written about it.
+* The panel showed NaN tokens per second: two questions for the numbers within the same millisecond, 0 / 0.
+* The page knew only the kind "large", not "deep" and "hybrid": the limit read "no limit" where the program chooses half of the memory.
+
+Qwen4 also runs with less than the 3 GB that the texts named as the least: 5.5 tokens per second with 2 GB, 1.5 with 1 GB. Below about 1.3 GB the weights that
+every token needs do not fit: 1.4 GB are read for every token. The engine accepts limits from 384 MB (1.2 tokens per second for a short answer).
+Idea for 3.1: at 1 GB the attention, the recurrence and the routers could get the memory first, the experts only what remains, or fewer rows per pass.
