@@ -1,4 +1,4 @@
-"""python3 copy.py FROM TO [READERS [START]]: copies one large file with several readers at once (Drive gives each of them
+"""python3 fetch.py FROM TO [READERS [START]]: copies one large file with several readers at once (Drive gives each of them
 its own speed). START: that many bytes are already there."""
 import os
 import sys
