@@ -13,22 +13,23 @@ constexpr int ROWS = 256; // most rows of zd_run
 constexpr int PARTS = 8;  // most parts of the attention with one head of the cache, see Look
 
 // Attention of a few rows of a session with the heads that share a key/value head. The results replace the queries.
-// Threads can share the first and the third step: the scores for some cache panels, the weights as soon as all scores
-// are there, and the sums, for some dimensions (exact files) or panels (compact files, whose integers can be added in
-// any order).
+// Threads can share the scores, for some cache panels, and the sums, for some dimensions (exact files) or panels (compact
+// files, whose integers can be added in any order). The softmax lies between: in exact files for one thread, in compact
+// ones the threads share the powers, and one of them adds these in the order of the positions.
 struct Look {
     static constexpr int MOST = 32; // queries, rows times heads
     const zd_session* s;
     int l, r, e, j, end, panels, parts = 1;
     size_t stride;
     float *score, *scale;
-    int8_t* digit;
     int32_t* sum;
-    float unit[MOST];
+    float unit[MOST], top[MOST], most[PARTS][MOST]; // most: of the positions of a part
     std::atomic<int> left{1};
 
     // Positions that row i sees.
     int last(int i) const { return end - (e - r) + i + 1; }
+    // Compact files: rows of digits in the sums of a part. The matrix unit adds to 16 rows at once.
+    int rows(int group) const { return 2 * (((e - r) * group + 7) & ~7); }
 };
 
 // Before a pass with n rows: the memory that a long one needs, or the end of this.
@@ -967,6 +968,10 @@ struct Decoder {
         for (size_t i = 0; i < bytes; i += 64) __builtin_prefetch(p + i, 0, 2);
     }
 
+    static void soon(const Look& o, int panel, size_t from, size_t bytes) {
+        if (panel < o.panels && (o.s->file < 0 || panel < o.s->held)) soon(o.s->record(o.l, panel) + from, bytes);
+    }
+
     void ahead(const Look& o, int panel, int k, int part = 0, int parts = 1) const {
         if (panel >= o.panels || (o.s->file >= 0 && panel >= o.s->held)) return;
         const uint8_t* b = o.s->record(o.l, panel);
@@ -1018,8 +1023,7 @@ struct Decoder {
         o.score = reinterpret_cast<float*>(take(Q * o.stride * 4));
         if (!m.compact) return size_t(p - room);
         o.scale = reinterpret_cast<float*>(take(o.stride * 4));
-        o.digit = reinterpret_cast<int8_t*>(take(2 * Q * o.stride));
-        o.sum = reinterpret_cast<int32_t*>(take(size_t(parts) * 2 * Q * size_t(hd) * 4));
+        o.sum = reinterpret_cast<int32_t*>(take(size_t(parts * o.rows(group) * hd) * 4));
         return size_t(p - room);
     }
 
@@ -1047,41 +1051,71 @@ struct Decoder {
         const Slot& t = m.l[size_t(o.l)].slot[size_t(o.j)];
         const int all = (o.panels + C - 1) / C;
         alignas(64) int8_t open[C * R * WIDE], q[2 * Look::MOST * WIDE];
+        alignas(64) uint8_t turned[2 * Look::MOST * WIDE];
         alignas(16) uint8_t room[Slot::scales + 16 * 256];
         float unit[Look::MOST], ks[C * R];
         for (int h = 0; h < Q; h++)
-            unit[h] = digits(head(o.r + h / group, o.j * group + h % group), q + h * hd, q + (Q + h) * hd, hd);
+            unit[h] = digits(head(o.r + h / group, o.j * group + h % group), q + 2 * h * hd, q + (2 * h + 1) * hd, hd);
+        const auto product16 = m.isa->keys;
+        for (int h = 0; h < Q && product16; h += 8) beside(q + 2 * h * hd, 2 * std::min(8, Q - h), hd, turned + 2 * h * hd);
         if (!part) std::copy_n(unit, Q, o.unit);
+        float* most = o.most[part];
+        std::fill_n(most, Q, -std::numeric_limits<float>::infinity());
         for (int p = all * part / o.parts * C; p < std::min(o.panels, all * (part + 1) / o.parts * C); p += C) {
             const int u = std::min(C, o.panels - p);
             for (int i = 0; i < u; i++) {
+                soon(o, p + i + C, t.at, Slot::scales + size_t(t.keys));
                 const uint8_t* b = o.s->read(o.l, p + i, t.at, Slot::scales + size_t(t.keys), room);
                 halves(b, 0, ks + i * R);
                 halves(b, R, o.scale + (p + i) * R);
                 keys(t, b + Slot::scales, open + i * R * hd);
             }
-            neon_scores(q, 2 * Q, size_t(hd), size_t(hd), open, size_t(R * hd), size_t(u), a.acc, C * R);
+            for (int h = 0; h < Q && product16; h += 8)
+                product16(turned + 2 * h * hd, size_t(hd / 4), open, size_t(u + 1) & ~size_t(1), a.acc + h * C * R, C * R);
+            if (!product16) neon_scores(q, 2 * Q, size_t(hd), size_t(hd), open, size_t(R * hd), size_t(u), a.acc, C * R);
             for (int h = 0; h < Q; h++) {
-                int32_t *hi = a.acc + h * C * R, *lo = hi + Q * C * R;
-                for (int i = 0; i < u * R; i += 4)
-                    vst1q_s32(lo + i, vmlaq_n_s32(vld1q_s32(lo + i), vld1q_s32(hi + i), 128));
-                rescale(lo, ks, o.score + size_t(h) * o.stride + p * R, u * R);
+                const int32_t* hi = a.acc + (product16 ? h : 2 * h) * C * R;
+                float* to = o.score + size_t(h) * o.stride + p * R;
+                const int in = o.last(h / group) - p * R;
+                most[h] = std::max(most[h], product16 ? rescale(hi, ks, to, u * R, in)
+                                                   : rescale(hi, hi + C * R, ks, to, u * R, in));
             }
         }
     }
 
+    // After the scores: what the powers are relative to.
     void weights(Look& o) const {
         const int Q = (o.e - o.r) * group;
-        for (int h = 0; h < Q; h++) {
-            float* v = o.score + size_t(h) * o.stride;
+        for (int h = 0; h < Q && m.compact; h++) o.top[h] = largest(o, h);
+        for (int h = 0; h < Q && !m.compact; h++) {
             const int t = o.last(h / group);
-            if (m.compact) {
-                o.unit[h] = weigh(v, o.scale, t, (o.end + 3) & ~3, o.unit[h] * root, o.digit + size_t(h) * o.stride,
-                                  o.digit + size_t(Q + h) * o.stride);
-                continue;
-            }
-            softmax(v, t, t, ALPHA);
+            softmax(o.score + size_t(h) * o.stride, t, t, ALPHA);
             std::memset(head(o.r + h / group, o.j * group + h % group), 0, HD * 4);
+        }
+    }
+
+    static float largest(const Look& o, int h) {
+        float x = o.most[0][h];
+        for (int k = 1; k < o.parts; k++) x = std::max(x, o.most[k][h]);
+        return x;
+    }
+
+    // Compact files: the powers of the scores of a part, without the scales of the values, and their largest product.
+    void powers(Look& o, int part) const {
+        const int Q = (o.e - o.r) * group, all = (o.panels + C - 1) / C;
+        const int from = all * part / o.parts * C * R, to = std::min(o.panels, all * (part + 1) / o.parts * C) * R;
+        for (int h = 0; h < Q; h++)
+            o.most[part][h] = zd::powers(o.score + size_t(h) * o.stride + from, o.scale + from,
+                                         std::clamp(o.last(h / group) - from, 0, to - from), o.top[h], o.unit[h] * root);
+    }
+
+    // The end of the softmax. unit: what one unit of the integers stands for, top: from a product to an integer.
+    void close(Look& o) const {
+        const int Q = (o.e - o.r) * group;
+        for (int h = 0; h < Q; h++) {
+            const float peak = std::max(1e-30f, largest(o, h));
+            o.top[h] = 16383.f / peak;
+            o.unit[h] = peak / 16383.f / added(o.score + size_t(h) * o.stride, o.last(h / group));
         }
     }
 
@@ -1106,28 +1140,41 @@ struct Decoder {
         const Slot& t = m.l[size_t(o.l)].slot[size_t(o.j)];
         const size_t from = t.at + Slot::scales + size_t(t.keys);
         const int all = (o.panels + C - 1) / C, len = (o.end + 3) & ~3;
-        alignas(64) int8_t open[C * R * WIDE];
-        alignas(16) uint8_t room[16 * 256];
+        alignas(64) int8_t open[C * R * WIDE], digit[2 * Look::MOST * C * R];
+        alignas(64) uint8_t room[16 * 256], turned[2 * Look::MOST * C * R];
         alignas(16) int32_t y[2 * Look::MOST * WIDE];
-        int32_t* sum = o.sum + size_t(part * 2 * Q * hd);
-        std::fill_n(sum, 2 * Q * hd, 0);
+        const int mine = o.rows(group) * hd;
+        int32_t* sum = o.sum + size_t(part) * size_t(mine);
+        std::fill_n(sum, mine, 0);
         for (int p = all * part / o.parts * C; p < std::min(o.panels, all * (part + 1) / o.parts * C); p += C) {
-            for (int i = 0; i < std::min(C, o.panels - p); i++)
+            for (int i = 0; i < std::min(C, o.panels - p); i++) {
+                soon(o, p + i + C, from, size_t(t.values));
                 values(t, o.s->read(o.l, p + i, from, size_t(t.values), room), open + i * R * R, C * R * R);
-            neon_scores(o.digit + p * R, 2 * Q, size_t(std::min(C * R, len - p * R)), o.stride, open, C * R * R,
-                        size_t(2 * S), y, size_t(hd));
+            }
+            for (int h = 0; h < Q; h++)
+                whole(o.score + size_t(h) * o.stride + p * R, o.scale + p * R, std::min(C * R, o.last(h / group) - p * R),
+                      C * R, o.top[h], digit + 2 * h * C * R, digit + (2 * h + 1) * C * R);
+            if (m.isa->values) {
+                for (int h = 0; h < Q; h += 8) {
+                    beside(digit + 2 * h * C * R, 2 * std::min(8, Q - h), C * R, turned);
+                    m.isa->values(turned, size_t(C * R / 4), open, C * R * R, 2 * S, sum + 2 * h * hd);
+                }
+                continue;
+            }
+            neon_scores(digit, 2 * Q, size_t(std::min(C * R, len - p * R)), size_t(C * R), open, C * R * R, size_t(2 * S),
+                        y, size_t(hd));
             for (int i = 0; i < 2 * Q * hd; i += 4) vst1q_s32(sum + i, vaddq_s32(vld1q_s32(sum + i), vld1q_s32(y + i)));
         }
     }
 
     void finish(Look& o) const {
         if (!m.compact) return;
-        const int Q = (o.e - o.r) * group, all = 2 * Q * hd;
+        const int Q = (o.e - o.r) * group, all = o.rows(group) * hd;
         for (int k = 1; k < o.parts; k++)
             for (int i = 0; i < all; i += 4)
                 vst1q_s32(o.sum + i, vaddq_s32(vld1q_s32(o.sum + i), vld1q_s32(o.sum + k * all + i)));
         for (int h = 0; h < Q; h++)
-            merge(o.sum + h * hd, o.sum + (Q + h) * hd, o.unit[h], head(o.r + h / group, o.j * group + h % group), hd);
+            merge(o.sum + 2 * h * hd, o.sum + (2 * h + 1) * hd, o.unit[h], head(o.r + h / group, o.j * group + h % group), hd);
     }
 
     // Is this the faster way for so many rows?
@@ -1142,6 +1189,10 @@ struct Decoder {
             prepare(o, l, r, e, j, 1, a.share);
             scores(o, 0, a);
             weights(o);
+            if (m.compact) {
+                powers(o, 0);
+                close(o);
+            }
             sums(o, 0);
             finish(o);
             return;
@@ -1315,6 +1366,7 @@ struct Decoder {
             });
         };
         share(parts, [&](Look& o, int part, Arena& a) { scores(o, part, a); }, [&](Look& o) { weights(o); });
+        if (m.compact) share(parts, [&](Look& o, int part, Arena&) { powers(o, part); }, [&](Look& o) { close(o); });
         share(less, [&](Look& o, int part, Arena&) { sums(o, part); }, [&](Look& o) { finish(o); });
     }
 

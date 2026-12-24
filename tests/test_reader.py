@@ -105,17 +105,20 @@ class Reader(unittest.TestCase):
             self.assertIn(line, pages[0]['text'])
         self.assertIn('Second "page" \\ here', pages[1]['text'])
 
+    def assertSeen(self, page):
+        """The words are right. A program that reads pictures may miss a space."""
+        for line in LINES:
+            self.assertIn(line.replace(' ', ''), page['text'].replace(' ', ''))
+
     def test_scan(self):
         pages = self.read('scan.pdf', pdf([[], []], (self.picture, 1190, 1684)))
         self.assertEqual([(p['page'], p['pages'], p['seen']) for p in pages], [(1, 2, True), (2, 2, True)])
-        for line in LINES:
-            self.assertIn(line, pages[1]['text'])
+        self.assertSeen(pages[1])
 
     def test_picture(self):
         page, = self.read('photo.JPG', self.picture)
         self.assertTrue(page['seen'])
-        for line in LINES:
-            self.assertIn(line, page['text'])
+        self.assertSeen(page)
 
     @unittest.skipUnless(MAC, 'only macOS brings a reader for office files along')
     def test_office(self):

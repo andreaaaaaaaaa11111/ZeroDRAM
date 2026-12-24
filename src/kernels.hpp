@@ -101,6 +101,11 @@ struct Isa {
     // p: [16][stride]. v: [n][64], n up to CHUNK. y: [16][64]. tmp: 16*(n+16) floats. Long sums come in pieces, see
     // Sum.
     void (*pv)(const float* p, size_t stride, int rows, const float* v, size_t n, float* y, float* tmp, int sum);
+    // The attention of a few rows, or null if neon_scores is the better way. x: [groups][16 rows][4], every two rows are the
+    // digits of one, and the unit is busy with 64 columns at once. keys: an even count of panels [groups][32][4], into
+    // acc [8][stride]. values: `halves` panels, an even count, `half` bytes apart, are added to acc [16][32*halves].
+    void (*keys)(const uint8_t* x, size_t groups, const int8_t* w, size_t panels, int32_t* acc, size_t stride) = nullptr;
+    void (*values)(const uint8_t* x, size_t groups, const int8_t* w, size_t half, int halves, int32_t* acc) = nullptr;
 };
 
 // The numbers of one panel. sum null: zeros. scale null: the rows have two scales.

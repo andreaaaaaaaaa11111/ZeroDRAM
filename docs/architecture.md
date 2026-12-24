@@ -135,6 +135,13 @@ turn, one on a slow core kept the others from working for three quarters of the 
 memory that the attention has used just before, and whoever finishes the missing one adds all that follow it. With eight threads,
 Qwen3-30B-A3B reads 4,096 tokens in a third less time, and the sums are the same.
 
+After a long text, the attention takes much of the time of the next token: with 4,096 tokens in the cache a query of every head is
+compared with 4,096 keys, and as many values are added. In files with a compact cache these are sums of integers, which can be added
+in any order, so all threads share one head: each takes some blocks of 128 positions. The products of a block, 16 rows of digits
+with 64 columns at a time, are what the matrix unit of Apple chips is made for; it does them about eight times as fast as the
+instructions of a core. The powers of the softmax are shared as well. Only their sum, whose order matters, belongs to one thread. This
+way Qwen3-30B-A3B writes a token after 4,096 others in 28 ms instead of 35, with the same bits.
+
 ## Source files
 
 | file | content |

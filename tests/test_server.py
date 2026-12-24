@@ -362,7 +362,7 @@ class Exchange(unittest.TestCase):
     def close(self):
         self.process.terminate()
         log = self.process.communicate(timeout=20)[1].decode()
-        self.assertEqual(self.process.returncode, 0, log[-3000:])
+        self.assertEqual(self.process.returncode, 0, log[:9000])
 
     def change(self, status=200, **k):
         got, content = Server.call(k, '/engine')

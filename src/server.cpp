@@ -334,11 +334,16 @@ public:
         if (host) settings.memory = host->chosen ? 0 : s.memory;
     }
 
-    // Waits while the model is exchanged. Empty: none is open.
+    // Waits while the model is exchanged. Empty: none is open. An exchange waits until nobody holds it any more.
     std::shared_ptr<Host> get() {
         std::unique_lock<std::mutex> g(lock);
         ready.wait(g, [&] { return !busy; });
-        return host;
+        if (!host) return nullptr;
+        users++;
+        return {host.get(), [this](Host*) {
+                    std::lock_guard<std::mutex> h(lock);
+                    if (!--users) ready.notify_all();
+                }};
     }
 
     bool opening() {
@@ -354,31 +359,33 @@ public:
     // Ends the answers that are being written and opens the model with other settings. If that is not possible, the old
     // one comes back. Without a model: only closes the old one.
     void change(const Settings& next) {
-        std::shared_ptr<Host> old;
+        std::unique_ptr<Host> old;
         {
             std::lock_guard<std::mutex> g(lock);
             if (busy) throw Refusal{409, "another change is on its way"};
             busy = true;
             old = std::move(host);
-            host = nullptr;
         }
         std::string error;
         const auto open = [&](const Settings& s) {
             try {
-                auto h = std::make_shared<Host>(s, s.limits.sessions);
+                auto h = std::make_unique<Host>(s, s.limits.sessions);
                 h->work();
                 return h;
             } catch (const std::exception& e) {
                 if (error.empty()) error = e.what();
-                return std::shared_ptr<Host>();
+                return std::unique_ptr<Host>();
             }
         };
         if (old) {
             old->scheduler->end();
-            while (old.use_count() > 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            {
+                std::unique_lock<std::mutex> g(lock);
+                ready.wait(g, [&] { return !users; });
+            }
             old->close();
         }
-        std::shared_ptr<Host> h = next.model.empty() ? nullptr : open(next);
+        std::unique_ptr<Host> h = next.model.empty() ? nullptr : open(next);
         const bool good = h || next.model.empty();
         if (!good && old) h = open(settings);
         {
@@ -404,7 +411,8 @@ private:
     std::mutex lock;
     std::condition_variable ready;
     bool busy = false;
-    std::shared_ptr<Host> host;
+    int users = 0; // of host
+    std::unique_ptr<Host> host;
     Settings settings; // as asked for
 };
 

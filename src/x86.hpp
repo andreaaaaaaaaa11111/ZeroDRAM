@@ -11,6 +11,7 @@ using int16x8_t = __m128i;
 using uint16x8_t = __m128i;
 using int32x4_t = __m128i;
 using uint32x4_t = __m128i;
+using int64x2_t = __m128i;
 using uint64x2_t = __m128i;
 using float32x4_t = __m128;
 using float16x8_t = __m128i;
@@ -93,6 +94,7 @@ ARM __m128 vcombine_f32(__m128 a, __m128 b) { return _mm_movelh_ps(a, b); }
 // Other names for the same bits.
 SAME(vreinterpretq_s8_u8) SAME(vreinterpretq_s8_s16) SAME(vreinterpretq_s8_s32) SAME(vreinterpretq_s8_u32)
 SAME(vreinterpretq_s16_u8) SAME(vreinterpretq_s16_u16) SAME(vreinterpretq_s16_s32) SAME(vreinterpretq_s32_s16)
+SAME(vreinterpretq_s32_s8) SAME(vreinterpretq_s64_s32) SAME(vreinterpretq_u8_s64)
 SAME(vreinterpretq_s32_u32) SAME(vreinterpretq_u8_s16) SAME(vreinterpretq_u8_u32) SAME(vreinterpretq_u8_u64)
 SAME(vreinterpretq_u16_u8) SAME(vreinterpretq_u32_s32) SAME(vreinterpretq_u32_u8) SAME(vreinterpret_u32_u8)
 SAME(vreinterpret_u8_u32)
@@ -115,6 +117,7 @@ TWO(vaddq_u64, _mm_add_epi64) TWO(vsubq_u8, _mm_sub_epi8) TWO(vsubq_s16, _mm_sub
 TWO(vqaddq_u16, _mm_adds_epu16) TWO(vminq_u16, _mm_min_epu16) TWO(vpaddq_s16, _mm_hadd_epi16)
 TWO(vzip1q_u8, _mm_unpacklo_epi8) TWO(vzip2q_u8, _mm_unpackhi_epi8) TWO(vzip1q_s16, _mm_unpacklo_epi16)
 TWO(vzip2q_s16, _mm_unpackhi_epi16) TWO(vzip1q_s32, _mm_unpacklo_epi32) TWO(vzip2q_s32, _mm_unpackhi_epi32)
+TWO(vzip1q_s64, _mm_unpacklo_epi64) TWO(vzip2q_s64, _mm_unpackhi_epi64)
 #undef TWO
 ARM __m128i vmvnq_u8(__m128i a) { return _mm_xor_si128(a, _mm_set1_epi8(-1)); }
 ARM __m128i vbslq_u8(__m128i m, __m128i a, __m128i b) {

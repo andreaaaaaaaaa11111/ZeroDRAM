@@ -61,9 +61,9 @@ Arena::Arena(const Header& h) {
                         take(R * std::max(size_t(CHUNKS), D) * 4), take(Q * HD * R * 4), take(Q * R * P * 4),
                         take(Q * R * HD * 4), take(16 * (P + 32) * 4), take(K / 2),
                         take(h.kind ? 0 : Exact::most(int(h.kv))),
-                        // Four rows with all heads, see prepare().
-                        take(4 * size_t(h.kv) * (P * (6 * size_t(h.heads / h.kv) + 4) + 256) +
-                             4 * size_t(h.heads * PARTS * 2) * wide * 4),
+                        // See prepare(): up to four rows with all heads, and in compact files, with up to two rows, the sums.
+                        take(4 * size_t(h.kv) * (P * (4 * size_t(h.heads / h.kv) + 4) + 256) +
+                             size_t(2 * h.kv * PARTS * 2 * ((h.heads / h.kv + 7) & ~7)) * wide * 4),
                         take(h.experts ? CHUNKS * K : 0), take(h.experts ? CHUNKS * size_t(h.hidden) * 4 : 0),
                         take(h.experts ? CHUNKS * D * 4 : 0)};
     raw = Map(n);
