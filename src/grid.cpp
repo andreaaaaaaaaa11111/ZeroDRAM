@@ -17,6 +17,17 @@ inline uint8x16_t parity(uint8x16_t a, uint8x16_t b, uint8x16_t c) {
 #endif
 }
 
+// The bits of a where the mask has ones, and those of b elsewhere. In loops, compilers make three instructions of
+// vbslq_u8 if they know the mask.
+inline uint8x16_t choice(uint8x16_t mask, uint8x16_t a, uint8x16_t b) {
+#if defined(__aarch64__)
+    __asm__("bif %0.16b, %1.16b, %2.16b" : "+w"(a) : "w"(b), "w"(mask));
+    return a;
+#else
+    return vbslq_u8(mask, a, b);
+#endif
+}
+
 // y+2^(b-1) of a block, so with 2 bits the parity is the sign. 8 bits: minus 128. More bits: o has the lowest 7, h the
 // others.
 template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t* p, uint8x16_t* o, uint8x16_t* h) {
@@ -47,12 +58,11 @@ template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t*
                               o[7],
                               vextq_u8(o[0], o[0], 4),
                               vextq_u8(o[1], o[1], 4),
-                              vextq_u8(o[2], o[2], 4)},
-                     one = vdupq_n_u8(1);
+                              vextq_u8(o[2], o[2], 4)};
+    const uint8x16_t one = vdupq_n_u8(1);
     UNROLL
-    for (int j = 0; j < 8; j++) {
-        o[j] = vsliq_n_u8(f[j + 1], vbslq_u8(one, parity(f[j], f[j + 3], f[j + 4]), f[j + 1]), 1);
-    }
+    for (int j = 0; j < 8; j++)
+        o[j] = vsliq_n_u8(f[j + 1], choice(one, parity(f[j], f[j + 3], f[j + 4]), f[j + 1]), 1);
     if constexpr (B == 8)
         for (int j = 0; j < 8; j++) o[j] = veorq_u8(o[j], vdupq_n_u8(128));
     if constexpr (B > 8) unpack<B - 7>(p + 16 * L, h);
