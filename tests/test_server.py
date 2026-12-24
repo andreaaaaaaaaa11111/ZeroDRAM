@@ -374,11 +374,15 @@ class Exchange(unittest.TestCase):
         """An exchange ends the answers of the old model, and nobody gets a mixture."""
         self.change(model='a.zdram')
         out, stop = [], threading.Event()
+        self.addCleanup(stop.set)
 
         def ask():
             while not stop.is_set():
                 status, content = self.answer()
                 out.append((status, json.loads(content)))
+
+        def good():
+            return {x['choices'][0]['message']['content'] for status, x in out[:] if status == 200}
 
         threads = [threading.Thread(target=ask) for _ in range(6)]
         for t in threads:
@@ -389,11 +393,15 @@ class Exchange(unittest.TestCase):
             self.assertIn(status, (200, 409))
             refused += status == 409
             time.sleep(.03)
+        for name in 'ab':  # a slow computer may not have finished any answer of one of them
+            self.change(model=name + '.zdram')
+            end = time.monotonic() + 40
+            while self.want[name] not in good() and time.monotonic() < end:
+                time.sleep(.05)
         stop.set()
         for t in threads:
             t.join()
-        good = [x['choices'][0]['message']['content'] for status, x in out if status == 200]
-        self.assertEqual(set(good), {self.want['a'], self.want['b']})
+        self.assertEqual(good(), {self.want['a'], self.want['b']})
         self.assertTrue(all(status in (200, 503) for status, _ in out))
         self.assertEqual(refused, 0)
 
