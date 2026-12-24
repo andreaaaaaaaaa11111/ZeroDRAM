@@ -377,3 +377,53 @@ So for the same reads the rule costs a third to a half of the divergence of the 
 * From the network (shelf.py: 6 MB/s, .3 s for every request; the 30B with 90 % of its file on the disk, 4 GB of memory): the first question loads 261 experts,
   388 MB: 51 s to the first word, then .6 tokens per second. So this is for the experts that are missing now and then, not for half of a model.
 * `--local`: the missing experts are not asked, the best ones that are there take their place. Same idea as pruning by use (REAP and others). Quality: below.
+
+  The 30B without the network, always the most used experts, 8 texts of 128 tokens of each kind, divergence and same first choice against the whole file:
+
+  | part on the disk | chat | English books | other languages | Python | tables | mean | same first choice |
+  |---|---|---|---|---|---|---|---|
+  | 50 % | 3.56 | 2.99 | 2.89 | 4.88 | 2.13 | 3.29 | .30 |
+  | 60 % | 2.20 | 2.06 | 1.91 | 3.62 | 1.15 | 2.19 | .42 |
+  | 75 % | .89 | .73 | .81 | 2.09 | .54 | 1.01 | .63 |
+  | 90 % | .34 | .63 | .43 | .92 | .27 | .52 | .74 |
+
+  Bad, although with 90 % only 4 % of the uses are missing: the experts that are rarely asked matter very much when they are. Three experts that react to the first
+  token (layer, expert: 1,68 2,92 3,82) always kept: 75 % 1.07 .31 .59 1.99 .52, no real help. So --local is for emergencies, and the program begins to use a file
+  from three quarters on.
+* With a fast network (50 MB/s, .05 s for every request), limit 4 GB, 60 tokens each: with 90 % of the file first word after 8.4, 7.4, 5.0, 3.7 s, then 4.0, 1.5, 4.7,
+  8.3 tokens per second; with 75 % 22.4, 20.4, 13.7 s and 1.4, .65, 1.5 tokens per second.
+* V4 on a computer with less than 114 GB of free disk: no way that is worth it. An SSD at the USB port is.
+
+### Qwen4-35B-A3B (Dec 24)
+
+113.6 GB in 55 files -> 12.6 to 13.5 GB and the n-gram table (3.84 GB with 8 numbers per row). Layers with the weights of the original before them, texts of 9 kinds.
+
+| | size | KL | loss | same first choice | exam |
+|---|---|---|---|---|---|
+| trial A: step 1e-5, dense 2, table 2e-5, 128 rows | 10.889 GB, 2.485 bits | .3300 | 2.0646 -> 2.1159 | .804 | .770 -> .758 of 265 |
+| trial B: 3e-5, 2, 3e-5 | stopped at layer 20: error .1685, same experts .595 | | | | |
+| 8e-6, 2, 1.6e-5, 1024 rows | 12.583 GB, 2.871 bits | .2395 | 2.0606 -> 2.0928 | .841 | .777 -> .755 of 489 |
+
+The last one kind by kind (KL, loss, same first choice): chat .1018 1.6712 -> 1.6929 .897; other languages .4047 3.1241 -> 3.1778 .770; code .2163 1.3655 -> 1.3420 .910;
+math .1427 1.0301 -> 1.0659 .906; web .1696 2.3503 -> 2.3935 .819; wiki .4017 2.8226 -> 2.8845 .742; exam .2465 1.7028 -> 1.8093 .840. The divergence of this model is large
+even where the loss hardly changes (hyper-connections and gates multiply small errors), so loss and exam count.
+
+## Long prompts (Dec 24)
+
+`tilebench.cpp`: products of 256 rows with a panel, T products per second of all threads together. s: matrix unit (SME2), n: sdot, m: usmmla.
+s 1.92, ss 2.31, 8 s 2.29; n .20, 8 n .98; m .24, 8 m 1.16, 10 m 1.24; s and 7 m 2.12; smmmsmmm 3.01. One thread per cluster keeps the matrix unit busy.
+
+The 30B, 4,096 tokens, limit 4.5 GB, 8 threads (`stopwatch.py` puts stop watches into a copy of the source):
+
+| ms | in | attention | out | experts | whole, ms per token |
+|---|---|---|---|---|---|
+| experts wait for their turn (2.3) | 1446 | 4109 | 940 | 8811 | 3.89 |
+| results that come too early are put aside | 1424 | 4082 | 932 | 3856 | 2.64 |
+
+Before, 52 of 70 seconds of the threads went into waiting for the turn. Now the products reach 1.8 T per second, 80 % of what the matrix unit can do, attention 1.6.
+What is left:
+
+* Matrix unit and other cores at the same time (smmmsmmm): up to a quarter less time, but the threads would have to know their cluster.
+* Attention, real texts: of the weights in two digits, 63 % of the groups of 4 positions x 16 rows have no first digit and 6 % none at all. A kernel with a list of groups
+  would save a fifth of the products of the attention: 6 % of the time with 4,096 tokens, perhaps 15 % with 16,384.
+* Passes of 4,096 instead of 1,024 rows for the kind of Qwen4: 7 % less time for four times the memory. No.
