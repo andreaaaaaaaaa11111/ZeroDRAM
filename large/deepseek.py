@@ -525,6 +525,13 @@ def ordered(S, net, i):
     return s
 
 
+def pinned(*shape, dtype):
+    """Main memory that the GPU reads directly. With pin_memory=True its size would be rounded up to a power of two."""
+    x = torch.empty(*shape, dtype=dtype)
+    torch.cuda.check_error(int(torch.cuda.cudart().cudaHostRegister(x.data_ptr(), x.numel() * x.element_size(), 0)))
+    return x
+
+
 def rows8(x):
     """Rows of 8-bit numbers with a size of their own, as the engine keeps them."""
     unit = x.abs().amax(-1, keepdim=True) / 127 + 1e-30
@@ -550,7 +557,7 @@ def run(files, S, train, test, names, o):
     f = lambda x: x.float().cpu().numpy()
     rate, start, step, resid = Report(), time.time(), o.step, S['resid'].to(dev)
     half = torch.bfloat16
-    store = lambda: torch.empty(N, BRANCHES, D, dtype=half, pin_memory=True)
+    store = lambda: pinned(N, BRANCHES, D, dtype=half)
     X, Y = store(), store()  # teacher X, student Y
     log(f'{N} tokens, states ready after {time.time() - start:.0f} s')
     table, head, ends = files('embed.weight')[:, resid], files('head.weight')[:, resid], Head(files, net)
