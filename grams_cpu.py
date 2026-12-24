@@ -12,6 +12,9 @@ import torch
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get('LARGE', '/content/zd/large'))
+import compress  # noqa: E402
+if not torch.cuda.is_available():
+    compress.dev = 'cpu'
 import qwen4  # noqa: E402
 
 model, book, out = sys.argv[1:4]
