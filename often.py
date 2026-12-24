@@ -1,31 +1,26 @@
-"""Writes how often the experts are used into the file of a large model, which becomes version 7: often.py FILE TABLE.
-TABLE: text, numbers as in zerodram.large.frequency (uint16, layers x experts) in hexadecimal, then their SHA-256."""
-import hashlib
+"""How many uses of experts a part of a model file covers, if it has those that are used most for their size.
+
+    often.py FILE.zdram"""
 import struct
 import sys
 
 import numpy as np
 
-from zerodram.convert import FIRST, HEADER, seal
-from zerodram.large import MORE, checksum
-
-path, table = sys.argv[1:]
-digits, digest = open(table).read().split()
-b = bytes.fromhex(digits)
-assert hashlib.sha256(b).hexdigest() == digest
-often = np.frombuffer(b, '<u2').astype('<i8')
-with open(path, 'r+b') as f:
-    head = f.read(FIRST)
-    top = struct.unpack_from(HEADER, head)
-    more = struct.unpack_from('<' + MORE, head, struct.calcsize(HEADER))
-    print(top[:8], more)
-    count, far, directory = top[4] * more[1], more[3], more[8]
-    assert top[1] in (6, 7) and count == len(often)
-    f.seek(directory)
-    entries = np.frombuffer(f.read(16 * count), [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')]).copy()
-    entries['at'] = entries['at'] // 16384 * 16384 + often
-    f.seek(directory)
-    f.write(entries.tobytes())
-    f.seek(8)
-    f.write(struct.pack('<i', 7))
-seal(path, far, checksum)
+with open(sys.argv[1], 'rb') as f:
+    h = f.read(320)
+    layers, size, small = (struct.unpack_from('<q', h, at)[0] for at in (32, 88, 96))
+    experts, top, far = struct.unpack_from('<3q', h, 256)
+    at, = struct.unpack_from('<q', h, 304)
+    f.seek(at)
+    x = np.frombuffer(f.read(int(layers * experts) * 16), np.dtype([('place', '<i8'), ('bytes', '<u4'), ('check', '<u4')]))
+often = x['place'] & (16384 - 1)
+p = np.where(often > 0, 2. ** ((often - 16383) / 1024), 0)
+b = x['bytes'].astype(float)
+print(f'{layers} layers, {experts} experts, {top} for a token, file {size / 1e9:.1f} GB, experts {b.sum() / 1e9:.1f} GB, '
+      f'uses per token {p.sum():.1f}, {(p * b).sum() / 1e9:.2f} GB')
+order = np.argsort(-p / b)
+c, u, v = b[order].cumsum(), p[order].cumsum(), (p * b)[order].cumsum()
+for share in (.1, .2, .3, .4, .5, .6, .7, .75, .8, .85, .9, .95):
+    k = np.searchsorted(c, share * b.sum())
+    print(f'{share:4.0%} of the experts, {(size - b.sum() + c[k]) / 1e9:6.1f} GB of the file: {u[k] / u[-1]:7.2%} of the uses, '
+          f'{u[-1] - u[k]:7.2f} missing per token = {(v[-1] - v[k]) / 1e6:7.1f} MB')
