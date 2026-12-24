@@ -256,7 +256,7 @@ class Thoughts(Server):
         cls.old, os.environ['ZERODRAM_MODEL'] = os.environ.get('ZERODRAM_MODEL'), ''
         cls.folder = tempfile.TemporaryDirectory()
         os.environ['ZERODRAM_MODEL'] = path = cls.folder.name + '/thinks.zdram'
-        text = synthetic.tokenizer(np.random.default_rng(5), modern=True, frames=deepseek('<|im_start|>', '<|im_end|>', True))
+        text = synthetic.tokenizer(np.random.default_rng(5), modern=True, frames=deepseek('<|im_start|>', '<|im_end|>'))
         synthetic.compact(path, seed=6, kv=1, calm=True, text=text[0])
         super().setUpClass()
 

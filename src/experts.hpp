@@ -1,11 +1,13 @@
 // The experts of a large model. A token needs only a few of them in every layer, so they stay in the file, and a buffer
 // of limited size holds those that are used most. The buffer consists of frames with room for any expert, but only the
-// pages that an expert needs take memory: nothing has to move, and a frame that gets the next expert keeps its pages.
-// While there is room and no pass waits for the disk, the experts come that are used most in all kinds of texts.
+// pages that an expert needs take memory: nothing has to move, and a frame that gets a larger expert keeps its pages.
+// While there is room and no pass waits for the disk, the experts come that are used most in all kinds of texts. If the
+// system runs out of memory, the buffer gives a part back.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
 #include "uses.hpp"
+#include <chrono>
 #include <deque>
 #include <functional>
 
@@ -34,16 +36,22 @@ public:
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
     const uint8_t* take(int e);
     void drop(int e);
-    // A pass has come to its end, or not. tokens: its rows.
+    // A pass begins: what is left of an interrupted one is void. tokens: its rows.
     void clear(int tokens);
+    // It has come to its end, or not.
+    void rest();
 
     // So many experts can be in use at the same time.
     int fit() const { return most.load(std::memory_order_relaxed); }
 
-    // Largest size of the buffer.
+    // Largest size of the buffer now, and what the system has got back.
     size_t bytes() const {
         std::lock_guard<std::mutex> g(lock);
         return all * size_t(PAGE);
+    }
+    size_t returned() const {
+        std::lock_guard<std::mutex> g(lock);
+        return away * size_t(PAGE);
     }
 
     // For every expert whether it is in memory (128) and how many passes have used it, modulo 128. With this order of
@@ -92,12 +100,14 @@ private:
     // Whom a new expert may replace: nobody, those that the pass does not need, or everybody who is not in use.
     enum Claim { NOBODY, IDLE, ANYBODY };
 
-    void shrink(int f, size_t size);
+    void empty(int f);
     int worst() const;
     void evict(int id);
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
     void read();
+    bool pressed();
+    void breathe();
 
     int file;
     const uint8_t* base;
@@ -111,6 +121,13 @@ private:
     std::vector<int> idle; // frames without an expert
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
     size_t floor = 0, window = 0;        // of `all`, see lend
+    size_t away = 0;                     // pages that the system has got back
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point look{}, calm{};    // the next time to look at the system, the last time that it needed memory
+    std::chrono::seconds patience{QUIET};
+    bool grown = false, busy = false;    // since then; a pass is running
+    int64_t seen = -1;                   // see displaced()
+    static constexpr int QUIET = 30;
     std::atomic<int> most{1 << 20};
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful

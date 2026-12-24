@@ -1,6 +1,7 @@
 // A model that is open and ready to answer, and what the program says about it. The server can exchange it.
 #pragma once
 #include "scheduler.hpp"
+#include "system.hpp"
 
 namespace zd {
 struct Settings {
@@ -34,9 +35,8 @@ struct Host {
 
 // Memory of this computer, 0 if it is not known.
 int64_t installed();
-// Memory of this process in bytes without the pages of files, now and at most so far. -1: unknown. Linux gives the second
-// number only together with these pages, so it is unknown while a weight file is used in place.
-int64_t footprint();
+// The most memory that this process has had, without the pages of files. -1: unknown, as Linux gives this number only
+// together with these pages, while a weight file is used in place.
 int64_t footprint_peak(const zd_model*);
 // Number of the weights of a model.
 double weights(const Header&);

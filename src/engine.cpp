@@ -191,6 +191,7 @@ int zd_session::claim(int panels) {
     if (all <= lent) return panels;
     if (!ram.p) ram = Map(pages(cap / R)); // the same unit as for `lent`
     if (!m->store->lend(all - lent)) return held;
+    Map::reuse(ram.p + lent, all - lent);
     lent = all;
     return panels;
 }
@@ -1560,6 +1561,18 @@ struct Decoder {
             }
     }
 
+    // From the beginning to the end of a pass the buffer for experts gives nothing back to the system.
+    struct Turn {
+        Store* store;
+
+        Turn(Store* s, int rows) : store(s) {
+            if (store) store->clear(rows);
+        }
+        ~Turn() {
+            if (store) store->rest();
+        }
+    };
+
     // The pass on a GPU. The table of the input tokens stays in the file, so its rows come from here.
     void graphics(const int32_t* cancel) {
         Gpu& gpu = *m.card->operator->();
@@ -1577,7 +1590,7 @@ struct Decoder {
             }
         });
         need(!broken, "the weight file is damaged or cannot be read");
-        if (m.store) m.store->clear(n);
+        const Turn turn(m.store.get(), n);
         std::vector<GpuRow> row;
         for (int r = 0; r < n; r++) {
             const Line& q = line[size_t(r)];
@@ -1616,7 +1629,7 @@ struct Decoder {
         codes = z.work.p + own + wide;
         plain = also ? codes + packed : nullptr;
         extra = codes + packed + also;
-        if (m.store) m.store->clear(n);
+        const Turn turn(m.store.get(), n);
 
         struct Undo {
             std::vector<Branch>& branch;

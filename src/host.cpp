@@ -9,9 +9,6 @@
 #include <fstream>
 #include <sys/stat.h>
 #include <unistd.h>
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#endif
 
 namespace zd {
 namespace {
@@ -82,36 +79,12 @@ double weights(const Header& h) {
            double(h.layers) * double(h.dim) * (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
 }
 
-#if defined(__APPLE__)
-static task_vm_info_data_t memory() {
-    task_vm_info_data_t v;
-    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&v), &n) != KERN_SUCCESS) {
-        v.phys_footprint = uint64_t(-1);
-        v.ledger_phys_footprint_peak = -1;
-    }
-    return v;
-}
-
-int64_t footprint() { return int64_t(memory().phys_footprint); }
-
-int64_t footprint_peak(const zd_model*) { return memory().ledger_phys_footprint_peak; }
-#else
-static int64_t memory(std::string_view key) {
-    std::ifstream f("/proc/self/status");
-    std::string k;
-    int64_t v;
-    while (f >> k) {
-        if (k == key && f >> v) return v * 1024;
-        f.ignore(1000, '\n');
-    }
-    return -1;
-}
-
-int64_t footprint() { return memory("RssAnon:"); }
-
-int64_t footprint_peak(const zd_model* m) { return m->feed ? memory("VmHWM:") : -1; }
+int64_t footprint_peak([[maybe_unused]] const zd_model* m) {
+#ifndef __APPLE__
+    if (!m->feed) return -1; // it counts what is in memory of the weight file, too
 #endif
+    return footprint_peak();
+}
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }
 
@@ -125,6 +98,7 @@ std::string memory_and_work(Host& h) {
     const auto t = h.scheduler->totals();
     const auto n = number;
     return "\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) + "," +
+           n("returned", m->store ? int64_t(m->store->returned()) : 0) + "," +
            n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," + n("conversations", t.cache) +
            "," + n("conversations_on_disk", t.filed) + "," + n("scratch_reserved", v[1] + d[1]) + "," + n("gpu", v[10]) +
            "},\"sessions\":{" + n("open", t.sessions) + "," + n("active", t.active) + "," + n("waiting", t.waiting) +

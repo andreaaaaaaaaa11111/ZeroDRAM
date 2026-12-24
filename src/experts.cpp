@@ -1,10 +1,14 @@
 // See experts.hpp.
 #include "experts.hpp"
+#include "system.hpp"
 #include <algorithm>
 #include <cstring>
 #include <numeric>
+#include <utility>
 
 namespace zd {
+static std::atomic<int64_t> feigned{0}, passed{0}; // see zd_press
+
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
@@ -26,13 +30,17 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     // Twice as many frames as experts of the usual size fit.
     frame.resize(std::min(size_t(count), 2 * all * size_t(count) / sum + 1));
     buffer = Map(frame.size() * width * size_t(PAGE));
-    for (size_t i = frame.size(); i--;) idle.push_back(int(i));
+    for (size_t i = frame.size(); i--;) {
+        Map::renew(place(int(i)), width * size_t(PAGE));
+        idle.push_back(int(i));
+    }
     std::vector<float> worth(entry.size());
     for (int i = 0; i < count; i++)
         worth[size_t(i)] = std::exp2(float(files[i].often()) / 1024) / float(entry[size_t(i)].size);
     usual.resize(size_t(count));
     std::iota(usual.begin(), usual.end(), 0);
     std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
+    seen = displaced() + feigned;
     for (int i = 0; i < READERS; i++) reader.emplace_back([this] { read(); });
 }
 
@@ -146,15 +154,70 @@ void Store::clear(int tokens) {
     hopes.clear();
     for (auto& e : entry) e.wishes = e.hope = 0;
     use.fade(tokens);
+    breathe();
+    busy = true;
 }
 
-// Gives back pages of a frame that are more than size.
-void Store::shrink(int i, size_t size) {
+void Store::rest() {
+    std::lock_guard<std::mutex> g(lock);
+    busy = false;
+}
+
+// Has the system taken pages away from this process since the last time, or is nothing left?
+bool Store::pressed() {
+    const int64_t n = displaced() + feigned.load(std::memory_order_relaxed), before = std::exchange(seen, n);
+    return exhausted() ||
+           (before >= 0 && n - before > int64_t(std::min<size_t>(16 << 20, (all + away) * size_t(PAGE) / 64)));
+}
+
+// A system without free memory packs pages of its programs, and takes many of this buffer, as most experts are rarely
+// used. They hardly get smaller, and it takes longer to unpack them than to read them again. So the buffer gives an eighth
+// back when this happens. After a quiet time it grows again in small steps, up to the limit. Called with the lock, but not
+// during a pass, which relies on fit().
+void Store::breathe() {
+    const auto now = Clock::now() + std::chrono::milliseconds(passed.load(std::memory_order_relaxed));
+    if (now < look) return;
+    look = now + std::chrono::milliseconds(100);
+    const size_t whole = all + away, stays = floor + window;
+    if (pressed()) {
+        const size_t n = std::min(whole / 8, all > stays ? all - stays : 0);
+        if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(32 * QUIET));
+        all -= n;
+        away += n;
+        most = int(all / width) - READERS;
+        filled = usual.size();
+        for (size_t i = idle.size(); i-- && used > all;) empty(idle[i]);
+        while (used > all) {
+            const int id = worst();
+            if (id < 0) break;
+            evict(id);
+            empty(idle.back());
+        }
+        calm = now;
+        look = now + std::chrono::seconds(1); // the system needs some time to notice
+        seen = -1;
+        return;
+    }
+    if (away && now - calm > patience) {
+        const size_t n = std::min(away, whole / 64 + 1);
+        all += n;
+        away -= n;
+        most = int(all / width) - READERS;
+        grown = true;
+        filled = 0;
+        work.notify_one();
+        look = now + std::chrono::seconds(1);
+        if (!away) patience = std::chrono::seconds(QUIET);
+    }
+}
+
+// Gives back the memory of a free frame.
+void Store::empty(int i) {
     Frame& f = frame[size_t(i)];
-    if (f.pages <= size) return;
-    Map::release(place(i) + size * size_t(PAGE), (f.pages - size) * size_t(PAGE));
-    used -= f.pages - size;
-    f.pages = uint32_t(size);
+    if (!f.pages) return;
+    Map::renew(place(i), width * size_t(PAGE));
+    used -= f.pages;
+    f.pages = 0;
 }
 
 // What an expert is worth to the pass: it is planned, foreseen, or neither.
@@ -188,23 +251,28 @@ void Store::evict(int id) {
 
 size_t Store::spare(bool deep) const {
     std::lock_guard<std::mutex> g(lock);
-    const size_t stays = floor + (deep ? 0 : window);
-    return buffer.n && all > stays ? (all - stays) * size_t(PAGE) : 0;
+    const size_t stays = floor + (deep ? 0 : window), n = all + away;
+    return buffer.n && n > stays ? (n - stays) * size_t(PAGE) : 0;
 }
 
 bool Store::lend(size_t bytes, bool deep) {
     const size_t n = (bytes + size_t(PAGE) - 1) / size_t(PAGE);
     std::unique_lock<std::mutex> g(lock);
-    if (!buffer.n || all < n + floor + (deep ? 0 : window)) return false;
+    const size_t whole = n + floor + (deep ? 0 : window);
+    if (!buffer.n || all + away < whole) return false;
+    if (all < whole) { // every pass needs it, so the system has to do without it
+        away -= whole - all;
+        all = whole;
+    }
     all -= n;
     most = int(all / width) - READERS;
     // First the pages of free frames.
-    for (size_t i = idle.size(); i-- && used > all;) shrink(idle[i], 0);
+    for (size_t i = idle.size(); i-- && used > all;) empty(idle[i]);
     while (used > all) {
         const int id = worst();
         if (id >= 0) {
             evict(id);
-            shrink(idle.back(), 0);
+            empty(idle.back());
         } else {
             // What the last pass has foreseen is still on its way.
             need(!failed, "cannot read the experts from the weight file");
@@ -233,17 +301,16 @@ void Store::map(uint8_t* out) const {
 bool Store::reserve(int id, Claim claim) {
     Entry& e = entry[size_t(id)];
     for (;;) {
-        // The free frame whose pages are of most use, then those of the others if they are too many.
+        // The free frame with the most pages, but not with too many, then the pages of the others if there is no room.
         if (!idle.empty()) {
-            const auto best = std::max_element(idle.begin(), idle.end(), [&](int a, int b) {
-                return std::min(frame[size_t(a)].pages, e.size) < std::min(frame[size_t(b)].pages, e.size);
-            });
+            const auto fits = [&](int f) { return frame[size_t(f)].pages <= e.size ? int64_t(frame[size_t(f)].pages) : -1; };
+            const auto best = std::max_element(idle.begin(), idle.end(), [&](int a, int b) { return fits(a) < fits(b); });
             const int f = *best;
-            const size_t more = e.size - std::min(frame[size_t(f)].pages, e.size);
-            if (frame[size_t(f)].pages > e.size) shrink(f, e.size);
+            if (fits(f) < 0) empty(f);
+            const size_t more = e.size - frame[size_t(f)].pages;
             for (int o : idle) {
                 if (used + more <= all) break;
-                if (o != f) shrink(o, 0);
+                if (o != f) empty(o);
             }
             if (used + more <= all) {
                 used += more;
@@ -291,7 +358,10 @@ void Store::read() {
         int id = -1;
         bool extra = false;
         try {
-            work.wait(g, [&] { return stop || next(id, extra); });
+            while (!stop && !next(id, extra)) {
+                work.wait_for(g, std::chrono::seconds(1));
+                if (!busy) breathe();
+            }
         } catch (...) { // no memory
             failed = true;
             done.notify_all();
@@ -328,4 +398,10 @@ void Store::read() {
 
 extern "C" uint32_t zd_checksum(const void* p, int64_t bytes) {
     return zd::checksum(static_cast<const uint8_t*>(p), size_t(bytes));
+}
+
+// For tests: as if the system had packed so many bytes of this process, and as if so much time had passed.
+extern "C" void zd_press(int64_t bytes, int64_t ms) {
+    zd::feigned += bytes;
+    zd::passed += ms;
 }

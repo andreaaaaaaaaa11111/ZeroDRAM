@@ -150,6 +150,9 @@ int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n, const uin
                   uint8_t* out, uint32_t* at);
 /* CRC-32C. */
 uint32_t zd_checksum(const void*, int64_t bytes);
+/* For tests: as if the system had packed so many bytes of this process because it needs memory, and as if so much time had
+   passed for the buffer that holds the experts of a model. */
+void zd_press(int64_t bytes, int64_t milliseconds);
 
 #ifdef __cplusplus
 }

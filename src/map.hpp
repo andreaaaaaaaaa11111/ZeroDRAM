@@ -41,13 +41,32 @@ struct Map {
 
     // Zeros again, without memory.
     void clear() {
-        if (p) release(p, n);
+        if (p) renew(p, n);
     }
 
-    // The same for some pages.
-    static void release(void* at, size_t size) {
+    // The same for a part that has been renewed before as a whole: a mapping of its own. For other parts this is not enough
+    // on a Mac: their pages do not belong to the process any more, but macOS keeps them, and even moves them to the disk,
+    // until all of the old mapping is gone.
+    static void renew(void* at, size_t size) {
         if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
             throw std::bad_alloc();
+    }
+
+    // Any pages: the system may take them when it needs memory. They need reuse() before they are written again, and may
+    // contain anything until then.
+    static void release(void* at, size_t size) {
+#ifdef __APPLE__
+        const int how = MADV_FREE_REUSABLE;
+#else
+        const int how = MADV_DONTNEED;
+#endif
+        if (size && madvise(at, size, how)) throw std::bad_alloc();
+    }
+
+    static void reuse([[maybe_unused]] void* at, [[maybe_unused]] size_t size) {
+#ifdef __APPLE__
+        if (size) madvise(at, size, MADV_FREE_REUSE);
+#endif
     }
 };
 } // namespace zd
