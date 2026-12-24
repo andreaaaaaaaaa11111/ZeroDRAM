@@ -1095,6 +1095,15 @@ int zd_skip(zd_model* m, float least) {
     });
 }
 
+int zd_prefer(zd_model* m, float margin) {
+    return guard([&] {
+        need(m && m->h.experts, "only models with experts can prefer some");
+        need(!m->card, "the experts on a GPU are always the best ones");
+        need(margin >= 0 && margin <= 100, "the margin is too large");
+        m->prefer = margin;
+    });
+}
+
 int zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, int most, int64_t* token, float* chance) {
     int count = -1;
     guard([&] {

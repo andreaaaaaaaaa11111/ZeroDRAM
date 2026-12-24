@@ -10,7 +10,7 @@ import numpy as np
 import synthetic
 import test_server
 import zerodram as zd
-from test_engine import WAYS, largest_error, opened, same, tokens
+from test_engine import WAYS, largest_error, opened, prefers, same, tokens
 from zerodram.large import expert, write_large
 from zerodram.text import deepseek, named
 
@@ -164,6 +164,9 @@ class Deep(unittest.TestCase):
             self.assertEqual(len(s), 40)
             s.rewind(39)
             self.assertTrue(same(s.append(ids[39:40]), want))
+
+    def test_prefer(self):
+        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256))
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))

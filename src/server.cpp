@@ -514,15 +514,15 @@ private:
         const bool opening = house.opening();
         const std::shared_ptr<Host> h = opening ? nullptr : house.get();
         const Settings s = h ? h->settings : house.wanted();
-        char skip[32];
-        std::snprintf(skip, sizeof skip, "%.4g", h ? double(h->model->skip) : s.skip);
+        char trade[64];
+        std::snprintf(trade, sizeof trade, ",\"skip\":%.4g,\"prefer\":%.4g", h ? double(h->model->skip) : s.skip, s.prefer);
         const std::string& file = s.model;
         Source::Now part;
         const bool some = !file.empty() && access(file.c_str(), F_OK) && Source::look(file, part) && !part.whole;
         return "{\"version\":\"" ZD_VERSION "\",\"opening\":" + std::string(yes(opening)) + ",\"fixed\":" +
                yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
-               yes(h ? h->chosen : !s.memory) + ",\"skip\":" + skip + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
+               yes(h ? h->chosen : !s.memory) + trade + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
                "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
                ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
                quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
@@ -545,12 +545,13 @@ private:
                 std::none_of(all.begin(), all.end(), [&](const Found& x) { return x.file == f->text; }))
                 throw Refusal{404, "there is no such weight file"};
             const std::string path = house.library.folder + "/" + f->text;
-            if (path != s.model) s.skip = 0, s.local = false; // they belong to the model
+            if (path != s.model) s.skip = s.prefer = 0, s.local = false; // they belong to the model
             s.model = path;
         }
         s.memory = int64_t(number(j, "memory", double(s.memory), 0, 1e13));
         if (s.memory && s.memory < 1000000) throw Refusal{400, "memory must be a number of bytes"};
         s.skip = number(j, "skip", s.skip, 0, .12);
+        s.prefer = number(j, "prefer", s.prefer, 0, 3);
         if (const Json* v = j.get("local")) s.local = v->type == Json::BOOL && v->yes;
         s.threads = int(number(j, "threads", s.threads, 0, 64));
         s.limits.context = int(number(j, "context", s.limits.context, 0, 1 << 20));
@@ -607,7 +608,7 @@ private:
         if (file.empty()) throw Refusal{400, "get, stop or remove?"};
         if (Settings s = house.wanted(); s.model == house.library.folder + "/" + file) { // it is open
             s.model.clear();
-            s.skip = 0;
+            s.skip = s.prefer = 0;
             house.change(s);
         }
         house.library.remove(file);

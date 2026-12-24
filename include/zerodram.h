@@ -42,8 +42,15 @@ zd_model* zd_open_gpu(const char* file, int threads, int flags, int64_t memory, 
 
 /* For models with experts: those whose share in the result for a token is smaller than `least` are left out. The file
    names such a share, too, and the larger one counts. Fewer experts are read and computed, so this gives up some quality
-   for speed, most of all with little memory. It is the only option that changes results. Not while a call works. */
+   for speed, most of all with little memory. Not while a call works. */
 int zd_skip(zd_model*, float least);
+
+/* For models with experts and a memory limit: a token takes the group of experts that is in memory already. Another one is
+   read only if its score is higher by more than `margin`, for example 1, times the standard deviation of the scores. The
+   better ones that a token went without are read when the disk has nothing else to do, so the group follows the subject.
+   Not in passes with more than eight tokens, as for a prompt. The results depend on what is in memory at the moment: the same text can give
+   others the next time. 0: always the best experts. This and zd_skip are the only options that change results. */
+int zd_prefer(zd_model*, float margin);
 
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);

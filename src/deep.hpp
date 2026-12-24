@@ -452,14 +452,15 @@ struct Deep : Branched {
 
     // ------------------------------------------------------------------------------------------------ experts
     // The experts of a row from the scores of the router, by number, and their shares. -1: left out. The shared one is
-    // the last. sure: by how much each is better than the first one that is not taken.
+    // the last. sure: by how much each is better than the first one that is not taken. real: the scores for the shares, if
+    // others decide who is taken.
     void choose(const DeepLayer& f, const uint8_t* gone, int64_t token, const float* score, int* expert, float* share,
-                float* sure) const {
+                float* sure, const float* real = nullptr) const {
         const int E = int(m.h.experts), T = int(m.h.top);
         float v[1024], w[1024];
         for (int e = 0; e < E; e += 4) {
             const F x = soft(vld1q_f32(score + e));
-            vst1q_f32(v + e, x);
+            vst1q_f32(v + e, real ? soft(vld1q_f32(real + e)) : x);
             vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
         }
         for (int e = 0; gone && e < E; e++)
@@ -508,7 +509,13 @@ struct Deep : Branched {
             times(router, p, s, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
         single([&](int r, Arena&) {
-            choose(f, m.without(l), line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
+            const float* s = score + size_t(r) * size_t(E);
+            const auto decide = [&](const float* by, const float* real) {
+                choose(f, m.without(l), line[size_t(r)].token, by, pick + r * T, share + r * T, nullptr, real);
+            };
+            decide(s, nullptr);
+            if (loose && !f.hash)
+                prefer(s, l * (E + 1), pick + r * T, true, [&](const float* v) { decide(v, s); });
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
         x = y;
@@ -558,7 +565,12 @@ struct Deep : Branched {
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((i * n + first + r) * T);
                 if (f.hash) std::fill_n(score[r], E, 0.f);
-                choose(f, m.without(l + i), line[size_t(first + r)].token, score[r], &pick[to], share, &sure[to]);
+                const auto decide = [&](const float* by, const float* real) {
+                    choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real);
+                };
+                decide(score[r], nullptr);
+                if (loose && !f.hash)
+                    prefer(score[r], (l + i) * (E + 1), &pick[to], false, [&](const float* v) { decide(v, score[r]); });
             }
         });
         order.clear();
@@ -582,6 +594,7 @@ struct Deep : Branched {
 
     // ------------------------------------------------------------------------------------------------ a pass
     void pass(const int32_t* cancel) {
+        loose = m.prefer > 0 && direct;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
         Branched::begin();

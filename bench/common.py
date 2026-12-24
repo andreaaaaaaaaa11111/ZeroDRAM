@@ -80,22 +80,35 @@ def call(program, *args):
     return dict(json.loads(text), **{k: counted[k] for k in ('disk_read', 'energy_mj') if k in counted})
 
 
-def cached(path):
-    """The share of a file that is in the cache of the system. This does not read the file."""
-    libc = C.CDLL(None, use_errno=True)
+def mapped(path, name, *more):
+    """Calls a function of the system with the address of a file and its size."""
+    libc, n = C.CDLL(None, use_errno=True), os.path.getsize(path)
     libc.mmap.restype = C.c_void_p
     libc.mmap.argtypes = C.c_void_p, C.c_size_t, C.c_int, C.c_int, C.c_int, C.c_longlong
     libc.mincore.argtypes = C.c_void_p, C.c_size_t, C.c_char_p
+    libc.msync.argtypes = C.c_void_p, C.c_size_t, C.c_int
     libc.munmap.argtypes = C.c_void_p, C.c_size_t
     with open(path, 'rb') as f:
-        n = os.path.getsize(path)
         p = libc.mmap(None, n, mmap.PROT_READ, mmap.MAP_SHARED, f.fileno(), 0)
-    pages = C.create_string_buffer(-(-n // mmap.PAGESIZE))
-    failed = libc.mincore(p, n, pages)
+    failed = getattr(libc, name)(p, n, *more)
     libc.munmap(p, n)
     if failed:
-        raise OSError(C.get_errno(), 'mincore')
+        raise OSError(C.get_errno(), name)
+
+
+def cached(path):
+    """The share of a file that is in the cache of the system. This does not read the file."""
+    pages = C.create_string_buffer(-(-os.path.getsize(path) // mmap.PAGESIZE))
+    mapped(path, 'mincore', pages)
     return round(sum(b & 1 for b in pages.raw) / len(pages), 3)
+
+
+def forget(path):
+    """The system drops what it has of a file, so that nothing of an earlier measurement helps the next one."""
+    if sys.platform == 'darwin':
+        return mapped(path, 'msync', 2)  # MS_INVALIDATE
+    with open(path, 'rb') as f:
+        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
 def known(texts):

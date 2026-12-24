@@ -72,6 +72,8 @@ class Gpu(Tools):
                     states.append(zd.run([(s, ids)])[0])
         self.assertTrue(same(states[0], states[2]) and same(states[1], states[3]))
         self.assertFalse(same(states[0], states[1]))
+        with self.assertRaises(zd.Error):
+            zd.Model(path, 2, gpu=0, prefer=1)
 
     def test_branches(self):
         rng = np.random.default_rng(3)

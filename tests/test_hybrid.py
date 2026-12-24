@@ -8,7 +8,7 @@ import numpy as np
 import hybrids
 import zerodram as zd
 from test_deep import crowd, history, numbers, text
-from test_engine import WAYS, largest_error, opened, same, tokens
+from test_engine import WAYS, largest_error, opened, prefers, same, tokens
 from zerodram.large import expert, gated, write_large
 
 
@@ -116,6 +116,9 @@ class Hybrid(unittest.TestCase):
                     s.append(tokens(9, 60)[40:])  # there is no room for them
                 s.rewind(39)
                 self.assertTrue(same(s.append(tokens(9, 40)[39:]), h))
+
+    def test_prefer(self):
+        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256))
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))

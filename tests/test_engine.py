@@ -60,6 +60,28 @@ def parts():
         at.value += size.value
 
 
+def prefers(case, path):
+    """Tokens that take the experts in memory instead of better ones: this can change their states if the memory is small,
+    but nothing else."""
+    ids = tokens(1, 100)
+
+    def run(m):
+        with m.session(100) as s:
+            many = s.append(ids[:40])
+            return many, np.stack([s.append([t]) for t in ids[40:]])
+
+    with zd.Model(path, 2) as m:
+        want = run(m)
+    for memory, prefer in (0, 1), (1, 0), (1, 1), (1, 100):
+        with case.subTest(prefer=prefer, memory=memory), zd.Model(path, 2, 0, memory, prefer=prefer) as m:
+            many, few = run(m)
+            case.assertTrue(same(many, want[0]) and np.isfinite(few).all())
+            case.assertEqual(same(few, want[1]), not (memory and prefer))
+    for x in -1, 101:
+        with case.assertRaises(zd.Error):
+            zd.Model(path, prefer=x)
+
+
 def start(threads):
     for t in threads:
         t.start()
@@ -327,6 +349,12 @@ class Engine(Tools):
         for path, skip in (path, .25), (path, -.1), (self.model(), .1), (self.model('large', experts=0), .1):
             with self.assertRaises(zd.Error):
                 zd.Model(path, skip=skip)
+
+    def test_prefer(self):
+        prefers(self, self.model('large', seed=3, calm=True))
+        for path in self.model(), self.model('large', experts=0):
+            with self.assertRaises(zd.Error):
+                zd.Model(path, prefer=1)
 
     def states(self, *a, **k):
         path, ids, *a = a

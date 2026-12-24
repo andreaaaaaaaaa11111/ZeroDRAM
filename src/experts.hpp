@@ -40,6 +40,10 @@ public:
     bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
+    // The same if it is on its way.
+    bool near(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) >= COMING; }
+    // A pass does without this expert, see zd_prefer. It may come when there is nothing else to read.
+    void want(int e);
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
     // more: other rows of the pass take it, too, and this is not the first time.
     const uint8_t* take(int e, bool more = false);
@@ -63,6 +67,13 @@ public:
     size_t returned() const {
         std::lock_guard<std::mutex> g(lock);
         return away * size_t(PAGE);
+    }
+
+    // Pages of the file that the buffer keeps in memory, now and at most so far. The system does not count them for the
+    // process.
+    size_t outside(bool peak) const {
+        std::lock_guard<std::mutex> g(lock);
+        return base && buffer.n ? (peak ? top : used) * size_t(PAGE) : 0;
     }
 
     // For every expert whether it is in memory (128) and how many passes have used it, modulo 128. With this order of
@@ -147,7 +158,7 @@ private:
     std::vector<int> idle; // frames without an expert
     std::vector<int> gone; // experts whose pages must leave the memory, if the file is mapped
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
-    size_t floor = 0;                    // of `all`, never lent
+    size_t floor = 0, top = 0;           // of `all`, never lent. The largest `used`
     size_t part[3]{}, lent[3]{};         // pages that only these borrow, and what they have now
     size_t away = 0;                     // pages that the system has got back
     using Clock = std::chrono::steady_clock;
@@ -164,6 +175,7 @@ private:
     std::atomic<int> most{1 << 20}, here{0}; // here: experts in the buffer
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful
+    std::vector<int> wanted;      // after these, the last one first
     std::vector<int> hopes;
     std::vector<int> usual; // all experts, those with the most uses for their size first
     size_t filled = 0;      // so many of them have been looked at. All: there is no more room

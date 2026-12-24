@@ -96,6 +96,7 @@ struct Decoder {
     int n = 0;                  // rows
     int total = 0;              // length of the prompt in the prompt domain, otherwise 0
     bool direct = false;        // a few rows, multiplied with packed weights
+    bool loose = false;         // the pass has only a few rows and prefers experts that are in memory, see zd_prefer
     std::atomic<bool> broken{false};
     Row few[FEW] = {};
     float* x = nullptr;       // [n][D]: residual stream
@@ -304,6 +305,32 @@ struct Decoder {
         }
     }
 
+    // The option zd_prefer: a row takes experts that are in memory instead of others that are not much better. expert: the
+    // best ones. If some of them are not there, `again` chooses with other scores. first: the first expert of the layer.
+    // want: these others are useful for the next tokens. Else it is a forecast.
+    template <class F>
+    void prefer(const float* score, int first, const int* expert, bool want, F&& again) {
+        const int E = int(m.h.experts), K = int(m.h.top);
+        int best[32];
+        std::copy_n(expert, K, best);
+        const auto near = [&](int e) { return e < 0 || m.store->near(first + e); };
+        if (std::all_of(best, best + K, near)) return;
+        float v[1024], sum = 0, square = 0;
+        for (int e = 0; e < E; e++) {
+            sum += score[e];
+            square += score[e] * score[e];
+        }
+        const float less = m.prefer * std::sqrt(std::max(0.f, square / float(E) - sum / float(E) * (sum / float(E))));
+        for (int e = 0; e < E; e++) v[e] = near(e) ? score[e] : score[e] - less;
+        again(v);
+        for (int i = 0; want && i < K; i++)
+            if (!near(best[i]) && std::find(expert, expert + K, best[i]) == expert + K) m.store->want(first + best[i]);
+    }
+
+    void prefer(const float* score, const uint8_t* gone, int first, int* expert, float* share, bool want) {
+        prefer(score, first, expert, want, [&](const float* v) { choose(v, 1, gone, expert, share, score); });
+    }
+
     // Layers of experts. Every row goes to the `top` experts with the highest scores of the router and adds their
     // results, weighted by the softmax of these scores, in the order of the experts.
 
@@ -321,8 +348,8 @@ struct Decoder {
     std::vector<User> user;
 
     // The experts of c rows from their scores [c][experts]. -1: its share is too small.
-    // gone: experts that cannot be asked, or null.
-    void choose(const float* score, int c, const uint8_t* gone, int* expert, float* share) const {
+    // gone: experts that cannot be asked, or null. real: the scores for the shares, if others decide who is taken.
+    void choose(const float* score, int c, const uint8_t* gone, int* expert, float* share, const float* real = nullptr) const {
         const int E = int(m.h.experts), K = int(m.h.top);
         for (int r = 0; r < c; r++, score += E, expert += K, share += K) {
             // The best ones so far, sorted. Equal scores: the lower number first.
@@ -338,12 +365,16 @@ struct Decoder {
                 share[i] = v;
                 expert[i] = e;
             }
-            const float top = share[0];
+            float top = share[0];
             for (int i = 1; i < K; i++) // by number
                 for (int j = i; j && expert[j] < expert[j - 1]; j--) {
                     std::swap(expert[j], expert[j - 1]);
                     std::swap(share[j], share[j - 1]);
                 }
+            if (real) {
+                for (int i = 0; i < K; i++) share[i] = real[expert[i]];
+                top = *std::max_element(share, share + K);
+            }
             float sum = 0;
             for (int i = 0; i < K; i++) {
                 share[i] = vgetq_lane_f32(power(vdupq_n_f32((share[i] - top) * 1.44269504f)), 0);
@@ -367,6 +398,8 @@ struct Decoder {
             times(f.m[2], p, a, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
         rows([&](int r, int c, Arena&) { choose(score + size_t(r) * size_t(E), c, m.without(l), pick + r * K, share + r * K); });
+        for (int r = 0; r < n && loose; r++)
+            prefer(score + size_t(r) * size_t(E), m.without(l), l * E, pick + r * K, share + r * K, true);
         mixture(l, E, pick, share, more);
     }
 
@@ -453,8 +486,12 @@ struct Decoder {
         int* pick = reinterpret_cast<int*>(score + size_t(count) * size_t(E));
         float* share = reinterpret_cast<float*>(pick + count * K);
         const auto some = [&](int r, int c) {
-            for (const int end = r + c; r < end; r++)
-                choose(score + size_t(r) * size_t(E), 1, m.without(l + r / n), pick + r * K, share + r * K);
+            for (const int end = r + c; r < end; r++) {
+                const int t = l + r / n;
+                choose(score + size_t(r) * size_t(E), 1, m.without(t), pick + r * K, share + r * K);
+                if (loose)
+                    prefer(score + size_t(r) * size_t(E), m.without(t), t * E, pick + r * K, share + r * K, false);
+            }
         };
         if (direct)
             some(0, count);
@@ -1418,6 +1455,7 @@ struct Decoder {
     }
 
     void pass(Spill* spill, const int32_t* cancel) {
+        loose = m.prefer > 0 && direct;
         const int L = int(m.h.layers), qp = A / R;
         if (m.feed) m.feed->start(0);
         for (int l = 0; l < L; l++) {

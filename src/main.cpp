@@ -33,8 +33,12 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
-                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
-                  option that changes them, with --local. The file names a share as well, and the larger one counts
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The file
+                  names a share as well, and the larger one counts
+--prefer X        models with experts and --memory: a token takes the group of experts that is in memory, and others
+                  only if they are better by X, from 0 to 3. With 1 answers are nearly twice as fast if there is
+                  little memory, and change a bit, not always in the same way. All other options except --skip
+                  and --local leave them as they are
 --local           models of which only a part was downloaded, see --disk: nothing comes from the network. The experts that
                   are missing are not asked, the best ones of the others take their place. The answers are not those
                   of the whole model
@@ -149,6 +153,8 @@ struct Arguments {
                 disk = int64_t(number(k, x, .001, 1e8) * 1e6);
             else if (k == "--skip")
                 settings.skip = number(k, x, 0, .12);
+            else if (k == "--prefer")
+                settings.prefer = number(k, x, 0, 3);
             else if (k == "--threads")
                 settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -244,7 +250,7 @@ void memory(zd_model* m, Scheduler& s, FILE* f) {
     const auto t = s.totals();
     const int64_t most = footprint_peak(m);
     std::fprintf(f, "memory of this program: %s now, %s at most so far. Weights: %s. Conversations: %s%s\n",
-                 size(footprint()).c_str(), most < 0 ? "unknown" : size(most).c_str(),
+                 size(footprint(m)).c_str(), most < 0 ? "unknown" : size(most).c_str(),
                  v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                       : ("the file of " + size(v[0]) + " is in the cache of the system").c_str(),
                  size(t.cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
@@ -348,7 +354,7 @@ int run(Host& h, Arguments& a) {
                                          : "failed",
             n.prompt, n.written, n.passes, (long long)w.guessed, (long long)w.right, (long long)w.drafted,
             (long long)w.drafted_right, n.first * 1e3,
-            n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(),
+            n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(m),
             (long long)footprint_peak(m), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
         return state == Answer::FAILED;
     }
@@ -452,7 +458,7 @@ int bench(Host& host, const Arguments& a) {
             "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%lld,\"experts\":%lld,\"experts_read\":"
             "%lld,\"gpu_bytes\":%lld,\"experts_copied\":%lld}\n",
             quote(a.settings.model).c_str(), zd_tier(m), m->threads, host.opening * 1e3, n, prompt, early, n, late,
-            (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
+            (long long)footprint(m), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
             (long long)zd_filed(s), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
     else
         std::printf(
@@ -460,7 +466,7 @@ int bench(Host& host, const Arguments& a) {
             "second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, "
             "at most %s\nweights in memory %s, conversation %s%s\n",
             host.name.c_str(), m->threads, zd_tier(m), host.opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
-            1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
+            1e3 / early, n, late, 1e3 / late, size(footprint(m)).c_str(),
             footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                  : ("none (the file of " + size(v[0]) + " is in the cache of the system)").c_str(),

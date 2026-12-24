@@ -382,7 +382,7 @@ class Exchange(unittest.TestCase):
             self.assertEqual(about['model']['file'], f'{name}.zdram')
             self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want[name])
         for status, k in ((404, dict(model='d.zdram')), (404, dict(model='../a.zdram')), (400, dict(model='broken.zdram')),
-                          (400, dict(memory=1000)), (400, dict(skip=.5)), (400, dict(threads=-1)), (400, dict(memory='x'))):
+                          (400, dict(memory=1000)), (400, dict(skip=.5)), (400, dict(prefer=9)), (400, dict(prefer=1)), (400, dict(threads=-1)), (400, dict(memory='x'))):
             with self.subTest(k):
                 self.change(status, **k)
                 self.assertEqual(Server.get('/engine')['model']['file'], 'b.zdram')

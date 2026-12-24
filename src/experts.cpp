@@ -115,6 +115,15 @@ void Store::foresee(const int* expert, int count) {
     work.notify_all();
 }
 
+void Store::want(int id) {
+    std::lock_guard<std::mutex> g(lock);
+    use.add(id, 1.f);
+    if (entry[size_t(id)].state != OUT || (source && !source->has(id))) return;
+    if (wanted.size() == 256) wanted.erase(wanted.begin(), wanted.begin() + 128);
+    wanted.push_back(id);
+    work.notify_one();
+}
+
 const uint8_t* Store::take(int id, bool more) {
     Entry& e = entry[size_t(id)];
     if (!more) uses.fetch_add(1, std::memory_order_relaxed);
@@ -153,7 +162,7 @@ void Store::drop(int id, bool more) {
         std::lock_guard<std::mutex> g(lock);
         Entry& e = entry[size_t(id)];
         if (e.wishes && !more) e.wishes--;
-        some = !--e.pins && !(first.empty() && later.empty());
+        some = !--e.pins && !(first.empty() && later.empty() && wanted.empty());
     }
     if (some) work.notify_one();
 }
@@ -187,8 +196,9 @@ void Store::rest() {
 // How many pages the buffer should give back. The system takes pages away from its programs when it needs memory: as many as
 // it has taken since the last time, and three times more so that it can stop. A few now and then are normal. While the
 // buffer fills up, the system only makes room for it: then it is enough that it does not get larger, which is one page.
+// Pages of the file are taken before those of programs: then only the word of the system counts.
 size_t Store::pressure(Clock::time_point now) {
-    const int64_t n = displaced() + feigned.load(std::memory_order_relaxed), taken = seen < 0 ? 0 : n - seen;
+    const int64_t n = (base ? 0 : displaced()) + feigned.load(std::memory_order_relaxed), taken = seen < 0 ? 0 : n - seen;
     const double steps = std::clamp(std::chrono::duration<double>(now - since) / STEP, 1., 10.);
     const size_t whole = all + away, more = used - std::min(used, before);
     seen = n;
@@ -278,8 +288,8 @@ void Store::bring(int id) {
     const size_t n = (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE);
 #ifdef __APPLE__
     if (base) {
-        radvisory wanted{off_t(f.at()), int(n)};
-        fcntl(file, F_RDADVISE, &wanted);
+        radvisory piece{off_t(f.at()), int(n)};
+        fcntl(file, F_RDADVISE, &piece);
         const uint8_t* const p = where(id);
         for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
         return;
@@ -407,6 +417,7 @@ bool Store::reserve(int id, Claim claim) {
             }
             if (used + more <= all) {
                 used += more;
+                top = std::max(top, used);
                 frame[size_t(f)] = {id, e.size};
                 e.frame = f;
                 idle.erase(best);
@@ -440,6 +451,13 @@ bool Store::next(int& id, bool& extra) {
         if (entry[size_t(id)].state != OUT) continue;
         if (reserve(id, IDLE)) return true;
         later.clear();
+    }
+    while (!wanted.empty()) {
+        id = wanted.back();
+        wanted.pop_back();
+        if (entry[size_t(id)].state != OUT) continue;
+        if (reserve(id, IDLE)) return true;
+        wanted.clear();
     }
     while (!filling && filled < usual.size()) {
         id = usual[filled++];

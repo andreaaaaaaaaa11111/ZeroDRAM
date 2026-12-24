@@ -9,6 +9,10 @@
 #include "branched.hpp"
 #include "flow.hpp"
 #include <numeric>
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <sys/mman.h>
+#endif
 
 namespace zd {
 namespace {
@@ -166,6 +170,33 @@ struct Hybrid : Branched {
 
     // ------------------------------------------------------------------------------------------------ n-grams
     std::vector<int64_t> entry; // [n][grams]: rows of the table
+    bool early = false;         // they are known, and the disk is reading them
+    std::vector<int64_t> page;  // of the mapped file that rows of the table keep in memory. 0: none
+    static constexpr int PAGES = 1024;
+
+    // Few tokens: asks for their rows when the pass begins, so they come during the first layers. Only where the file is
+    // mapped although there is a memory limit, see zd_model::distant.
+    void announce() {
+        early = false;
+#ifdef __APPLE__
+        if (!m.distant.n || !direct || !m.hy.grams) return;
+        const HybridFile& f = m.hy;
+        const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes;
+        page.resize(PAGES);
+        entry.resize(size_t(n * f.grams));
+        single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * f.grams)]); });
+        for (int64_t row : entry) {
+            const int64_t p = (f.gram + row / each * SHEET) / PAGE;
+            int64_t& old = page[size_t(uint64_t(p) * 0x9e3779b97f4a7c15u >> 54)];
+            if (old == p) continue;
+            if (old) msync(m.distant.p + old * PAGE, size_t(PAGE), MS_INVALIDATE);
+            radvisory wanted{off_t(p * PAGE), int(PAGE)};
+            fcntl(m.feed->fd(), F_RDADVISE, &wanted);
+            old = p;
+        }
+        early = true;
+#endif
+    }
 
     // The rows of the table for a token, from the last two or three tokens.
     void words(const Flow& past, int pos, int64_t* o) const {
@@ -184,8 +215,9 @@ struct Hybrid : Branched {
     void read(int64_t row, float* o) const {
         const HybridFile& f = m.hy;
         const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes;
-        alignas(64) uint8_t page[SHEET];
-        const uint8_t* p = m.sheet(f.gram + row / each * SHEET, page);
+        alignas(64) uint8_t room[SHEET];
+        const int64_t at = f.gram + row / each * SHEET;
+        const uint8_t* p = early ? m.distant.p + at : m.sheet(at, room);
         uint32_t sum;
         std::memcpy(&sum, p + SHEET - 4, 4);
         need(crc32c(p, SHEET - 4) == sum, "the table of the weight file is damaged");
@@ -205,8 +237,10 @@ struct Hybrid : Branched {
     // Adds to the branches what the table knows.
     void lexical(HybridLayer& f) {
         const int many = m.hy.grams;
-        entry.resize(size_t(n * many));
-        single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * many)]); });
+        if (!early) {
+            entry.resize(size_t(n * many));
+            single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * many)]); });
+        }
         // A disk answers many small questions at the same time nearly as fast as one.
         z.pool.run(n * many, [&](int i, int) {
             try {
@@ -657,6 +691,7 @@ struct Hybrid : Branched {
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((from + r) * T);
                 choose(o.score[r], 1, m.without(l), &guess[to], &sure[to]);
+                if (loose) prefer(o.score[r], m.without(l), l * N, &guess[to], &sure[to], false);
                 guess[to + size_t(T) - 1] = -1;
             }
         };
@@ -717,6 +752,7 @@ struct Hybrid : Branched {
         single([&](int r, Arena&) {
             const float* score = second(r);
             choose(score, 1, m.without(l), pick + r * T, share + r * T);
+            if (loose) prefer(score, m.without(l), l * (E + 1), pick + r * T, share + r * T, true);
             pick[r * T + T - 1] = E; // the one that all tokens use
             share[r * T + T - 1] = vgetq_lane_f32(sigmoid(vdupq_n_f32(score[E])), 0);
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
@@ -770,8 +806,10 @@ struct Hybrid : Branched {
     }
 
     void pass(const int32_t* cancel) {
+        loose = m.prefer > 0 && direct;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
+        announce();
         begin();
         single([&](int r, Arena&) {
             turned(m.at<float>(m.h.cos), m.at<float>(m.h.sin), line[size_t(r)].pos, &angle[size_t(r) * 3 * PAIRS]);

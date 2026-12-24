@@ -319,7 +319,7 @@ const WORDS = {
     model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', asked: 'Reading the question', search: 'Looking for the right passages', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
-    rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
+    rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', tradehint: 'Faster: it mostly uses the group of experts that is in memory already and waits less for the disk. Answers can change a bit.', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads', others: 'For other programs', othershint: 'Programs that know the interface of OpenAI can use the open model at this address.',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
     temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
@@ -378,7 +378,7 @@ const WORDS = {
     model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', asked: 'Leggo la domanda', search: 'Cerco i passi giusti nel file', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
-    rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
+    rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', tradehint: 'Più veloce: usa soprattutto il gruppo di esperti già in memoria e aspetta meno il disco. Le risposte possono cambiare un po’.', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread', others: 'Per altri programmi', othershint: 'I programmi che conoscono l\'interfaccia di OpenAI possono usare il modello aperto a questo indirizzo.',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
     temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
@@ -1504,7 +1504,7 @@ async function poll() {
         heat.map = map;
       }
     } else mark = null;
-    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.settings.local !== e.settings.local || old.opening !== e.opening);
+    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.settings.prefer !== e.settings.prefer || old.settings.local !== e.settings.local || old.opening !== e.opening);
     if (!old || old.model?.file !== e.model?.file || old.opening !== e.opening) {
       if (e.model) settings.model = e.model.file;
       keep();
@@ -1565,9 +1565,10 @@ function panel(all) {
       slider.value = e.settings.memory ? Math.log(e.settings.memory / least) / scale * 200 : 200;
       slider.oninput = () => $('wanted').textContent = wanted(size());
       slider.onchange = () => change({memory: size()});
-      const cut = h('input', {type: 'range', min: 0, max: 5, step: 1, 'aria-label': t('trade'), id: 'cut'}), low = m.share || 0, steps = [0, 1, 2, 3, 4, 5].map(i => Math.round((low + (.12 - low) * i / 5) * 1000) / 1000);
-      cut.value = steps.reduce((best, x, i) => Math.abs(x - e.settings.skip) < Math.abs(steps[best] - e.settings.skip) ? i : best, 0);
-      cut.onchange = () => change({skip: +cut.value ? steps[cut.value] : 0});
+      const cut = h('input', {type: 'range', min: 0, max: 5, step: 1, 'aria-label': t('trade'), id: 'cut'}), by = e.settings.gpu ? 'skip' : 'prefer', low = m.share || 0,
+        steps = [0, 1, 2, 3, 4, 5].map(i => by === 'prefer' ? 3 * i / 10 : Math.round((low + (.12 - low) * i / 5) * 1000) / 1000);
+      cut.value = steps.reduce((best, x, i) => Math.abs(x - e.settings[by]) < Math.abs(steps[best] - e.settings[by]) ? i : best, 0);
+      cut.onchange = () => change({[by]: +cut.value ? steps[cut.value] : 0});
       const place = location.origin + '/v1', copier = tool('copy', t('copy'), () => copy(place, copier));
       const n = m.note || {}, fact = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)], longest = e.settings.context;
       const length = h('select', {'aria-label': t('context'), id: 'longest'}, ...[...new Set([10, 11, 12, 13, 14, 15, 16, 17].map(i => 2 ** i).filter(x => x < m.positions).concat(m.positions, longest))]
@@ -1581,7 +1582,7 @@ function panel(all) {
             h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && m.kind === 'large' ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
               h('span', {}, m.kind === 'large' ? bytes(most) : t('nolimit')))]),
         m.experts && h('section', {}, h('h3', {}, t('experts'), h('span', {class: 'num', id: 'share'})), h('canvas', {id: 'map', role: 'img', 'aria-label': t('maphint')}), h('p', {class: 'small', id: 'about'}, t('maphint')),
-          !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast'))),
+          !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast'))), by === 'prefer' && h('p', {class: 'small'}, t('tradehint')),
             e.here && [h('label', {class: 'check'}, h('input', {type: 'checkbox', id: 'local', checked: e.settings.local, onchange: x => change({local: x.target.checked})}), t('local')), h('p', {class: 'small'}, t('localhint', bytes(e.here), bytes(m.bytes)))]]),
         h('section', {}, h('h3', {}, t('rate'), h('span', {class: 'num', id: 'speed'})), h('canvas', {id: 'rate'}), h('dl', {class: 'facts', id: 'facts'})),
         h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),

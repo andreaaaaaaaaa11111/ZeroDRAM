@@ -58,6 +58,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
     model = load(a.model, large, a.gpu);
     opening = now() - start;
     if (a.skip > 0) need(!zd_skip(model.get(), float(a.skip)), zd_error());
+    if (a.prefer > 0) need(!zd_prefer(model.get(), float(a.prefer)), zd_error());
     if (!a.draft.empty()) draft = load(a.draft, small, -1); // a small model computes on the CPU
     least = OWN + model->least + (draft ? draft->least : 0);
     if (a.memory && model->feed) a.memory = std::max(a.memory, least);
@@ -97,11 +98,13 @@ double weights(const zd_model& m) {
            double(h.layers) * double(h.dim) * (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
 }
 
-int64_t footprint_peak([[maybe_unused]] const zd_model* m) {
+int64_t footprint(const zd_model* m) { return footprint() + (m->store ? int64_t(m->store->outside(false)) : 0); }
+
+int64_t footprint_peak(const zd_model* m) {
 #ifndef __APPLE__
     if (!m->feed) return -1; // it counts what is in memory of the weight file, too
 #endif
-    return footprint_peak();
+    return footprint_peak() + (m->store ? int64_t(m->store->outside(true)) : 0);
 }
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }
@@ -115,7 +118,7 @@ std::string memory_and_work(Host& h) {
     if (h.draft) zd_stats(h.draft.get(), d);
     const auto t = h.scheduler->totals();
     const auto n = number;
-    return "\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) + "," +
+    return "\"memory\":{" + n("process", footprint(m)) + "," + n("process_peak", footprint_peak(m)) + "," +
            n("returned", m->store ? int64_t(m->store->returned()) : 0) + "," +
            n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," + n("conversations", t.cache) +
            "," + n("conversations_on_disk", t.filed) + "," + n("scratch_reserved", v[1] + d[1]) + "," + n("gpu", v[10]) +

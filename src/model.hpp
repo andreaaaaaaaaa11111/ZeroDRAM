@@ -344,7 +344,8 @@ struct zd_model {
     zd::Map held, hints;           // with a memory limit: pieces and the table of guesses, if they stay in memory
     const uint8_t* base = nullptr; // where offset 0 of the file would be
     zd::Header h{};
-    float skip = 0; // experts with a smaller share are left out
+    float skip = 0;   // experts with a smaller share are left out
+    float prefer = 0; // so much better must be one that is not in memory
     std::vector<uint8_t> gone; // those that are not on this computer and are not asked, see ZD_LOCAL. Empty: there are none
 
     const uint8_t* without(int64_t layer) const {

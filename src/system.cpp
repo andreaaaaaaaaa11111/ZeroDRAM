@@ -1,6 +1,7 @@
 #include "system.hpp"
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #else
 #include <fstream>
 #include <string>
@@ -22,7 +23,12 @@ static task_vm_info_data_t info() {
 int64_t footprint() { return int64_t(info().phys_footprint); }
 int64_t footprint_peak() { return info().ledger_phys_footprint_peak; }
 int64_t displaced() { return int64_t(info().compressed_lifetime); }
-bool exhausted() { return false; }
+
+bool exhausted() {
+    int level = 0; // 1: normal, 2: programs should give memory back, 4: critical
+    size_t n = sizeof level;
+    return !sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &n, nullptr, 0) && level > 1;
+}
 #else
 static int64_t info(const char* file, std::string_view key) {
     std::ifstream f(file);
