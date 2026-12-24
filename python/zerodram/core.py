@@ -96,7 +96,7 @@ class Model:
         self.dll.zd_info(self.h, a.ctypes.data)
         (self.layers, self.dim, self.hidden, self.kv_heads, self.heads, self.vocab, self.positions, self.bytes, kind,
          cache, self.head, self.experts, self.top) = a.tolist()
-        self.kind = ('exact', 'compact', 'large')[kind]
+        self.kind = ('exact', 'compact', 'large', 'deep')[kind]
         self.cache_bytes = cache / 32  # of one token of a conversation
         self.tier = self.dll.zd_tier(self.h).decode()
 

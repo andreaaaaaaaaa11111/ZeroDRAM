@@ -3,6 +3,7 @@
     deepseek.py check MODEL --data TEXTS.npz                              the loss of the original
     deepseek.py statistics MODEL --data TEXTS.npz --statistics FILE.pt
     deepseek.py run MODEL --data TEXTS.npz --statistics FILE.pt --parts FOLDER
+    deepseek.py join MODEL --parts FOLDER --out FILE.zdram
 
 The states of all texts are in main memory (100 GB), the weights of two layers and what the experts of a layer need are on
 the GPU (70 GB). Finished layers stay in the folder: a run that has ended early goes on after the last one of them."""
@@ -827,10 +828,46 @@ def run(files, S, train, test, names, o):
         log(f'{o.parts} is complete')
 
 
+def join(o):
+    """Writes the file from the finished layers."""
+    from zerodram.large import write_large
+    from zerodram.text import from_deepseek
+    start, load = time.time(), lambda k: pickle.load(open(f'{o.parts}/{k}.pickle', 'rb'))
+    m, (section, new) = load('whole'), from_deepseek(f'{o.model}/tokenizer.json')
+    c, count = m['config'], len([x for x in os.listdir(o.parts) if x.endswith('.npy')])
+    layers, often = [], []
+    for i in range(count):
+        x = load(i)
+        half = [x['ha'][0], x['hf'][0]] + [x[k] for k in ('n1', 'z1', 'n2', 'z2', 'qn', 'zb', 'ao', 'zo', 'kn')]
+        half += [x[k] for k in ('cn', 'place', 'icn', 'iplace') if k in x]
+        full = [x['ha'][1], x['hf'][1], x['sink']] + ([x['bias']] if x['hash'] is None else [])
+        table = x['hash']
+        if table is not None:
+            table = table.copy()
+            table[new] = x['hash']
+        layers.append(dict(m=[x['a'], x['b'], *x['o'], x['x'], x['r']], half=half, full=full, hash=table, ratio=x['kind']))
+        often.append(x['often'])
+    tables = [(w, kind, scale, new[tokens]) for w, kind, scale, tokens in (m['table'], m['first'])]
+    m.update(kv=1, heads=c['n_heads'], head=c['head_dim'], hidden=c['moe_inter_dim'], eps=1e-6,
+             top=c['n_activated_experts'], count=c['n_routed_experts'], share=o.share, often=np.stack(often), layers=layers,
+             table=tables[0], first=tables[1], speed=m['speeds'][0],
+             deep=dict(query=c['q_lora_rank'], rank=c['o_lora_rank'], choice=c['index_topk'], limit=c['swiglu_limit'],
+                       scale=c['route_scale'], mixer=(m['mix'], m['base']), speed=m['speeds'][1]))
+
+    def experts():
+        for i in range(count):
+            with open(f'{o.parts}/{i}.experts', 'rb') as f:
+                yield from (f.read(n) for n in np.load(f'{o.parts}/{i}.npy'))
+    note = dict(kind='large', source=o.name or os.path.basename(o.model), license=o.license, origin=o.origin,
+                changes='weights rounded and fitted anew', options=m['note'])
+    size = write_large(o.out, m, experts(), o.positions, section, note, os.cpu_count())
+    log(f'{o.out}: {size / 1e9:.2f} GB, {time.time() - start:.0f} s')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0],
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument('what', choices=['check', 'statistics', 'run'])
+    p.add_argument('what', choices=['check', 'statistics', 'run', 'join'])
     p.add_argument('model', help='folder of the original')
     p.add_argument('--data', help='texts of texts.py')
     p.add_argument('--length', type=int, default=1024, help='tokens of a text')
@@ -853,7 +890,15 @@ def main():
     p.add_argument('--correct', type=float, default=1, help='share of the earlier errors that a layer corrects')
     p.add_argument('--group', type=int, default=16, help='experts at the same time')
     p.add_argument('--every', type=int, default=1, help='layers between tests')
+    p.add_argument('--out', help='the file')
+    p.add_argument('--share', type=float, default=0, help='experts with a smaller part in a result are left out')
+    p.add_argument('--positions', type=int, default=65536, help='longest conversation')
+    p.add_argument('--name')
+    p.add_argument('--license', default='MIT')
+    p.add_argument('--origin', default='')
     o = p.parse_args()
+    if o.what == 'join':
+        return join(o)
     torch.backends.cuda.matmul.allow_tf32 = True
     files, data = Files(o.model), np.load(o.data)
     answers(files)

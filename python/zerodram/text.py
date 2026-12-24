@@ -45,15 +45,18 @@ def section(tokens, merges, special, start, end, template):
     return struct.pack('<6i', specials, singles, joins, start, end, 24 + len(body)) + body
 
 
+DEEPSEEK = (r'\p{N}{1,3}', '[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+',
+            r'''[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|'''
+            r'\s*[\r\n]+|\s+(?!\S)|\s+')
 QWEN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|"
         r"\s+(?!\S)|\s+")
 
 
-def named(tokens, merges, names, start=0, end=0, system='', frames=()):
+def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
     """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
     first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers of those around the
     messages of a chat like that of Qwen. system: the message in front of a chat without one. frames, for other chats: the
-    nine texts that src/text.hpp describes."""
+    nine texts that src/text.hpp describes. rules: how a text is split, 1: like Qwen, 2: like DeepSeek."""
     byte, number = characters(), {t: i for i, t in enumerate(tokens)}
     singles = len(tokens) - len(merges)
     need(0 < singles <= 256 and all(len(t) == 1 and t in byte for t in tokens[:singles]), 'single bytes must come first')
@@ -72,7 +75,7 @@ def named(tokens, merges, names, start=0, end=0, system='', frames=()):
     body += b''.join(string(s) for s in (*frames, system))
     need(len(frames) in (0, 9), 'nine texts around the messages')
     mark = -2 if frames else -1
-    return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, 1, 36 + len(body)) + body
+    return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, rules, 36 + len(body)) + body
 
 
 def deepseek(first, last):
@@ -137,6 +140,27 @@ def filled(texts, system, chat, think=False):
     if system and chat[0][0] != 'system':
         chat.insert(0, ('system', system))
     return first + ''.join(around[r][0] + c + around[r][1] for r, c in chat) + texts[8 if think and texts[8] else 7]
+
+
+def from_deepseek(path):
+    """tokenizer.json of DeepSeek V4: the section for the file, and the new number of every token. The names come last
+    there, in the original three are the first ones."""
+    data = json.loads(Path(path).read_text())
+    model, steps = data['model'], data['pre_tokenizer']['pretokenizers']
+    need(model['type'] == 'BPE' and (data.get('normalizer') or {}).get('normalizers', []) == [] and
+         [s.get('pattern', {}).get('Regex') for s in steps] == [*DEEPSEEK, None] and steps[-1]['type'] == 'ByteLevel' and
+         not steps[-1]['add_prefix_space'], 'expected the patterns of DeepSeek')
+    names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
+    known = {i for i, *_ in names}
+    plain = sorted((i, s) for s, i in model['vocab'].items() if i not in known)
+    new = np.empty(len(plain) + len(names), '<i8')
+    order = [i for i, _ in plain] + [i for i, *_ in names]
+    need(sorted(order) == list(range(len(new))), 'tokens without a number')
+    new[order] = np.arange(len(new))
+    merges = [tuple(x) if isinstance(x, list) else tuple(x.split(' ')) for x in model['merges']]
+    texts = {i: s for i, s, _ in names}
+    return named([s for _, s in plain], merges, [(int(new[i]), s, special) for i, s, special in names],
+                 frames=deepseek(texts[0], texts[1]), rules=2), new
 
 
 def from_json(path, config=None):

@@ -66,7 +66,7 @@ struct NamedFile {
     int32_t mark; // -1 or -2. An older section has a positive number here
     int32_t singles, merges, named, names;
     int32_t start, end; // 0 with mark -2
-    int32_t split;
+    int32_t split;      // Text::Rules
     int32_t bytes;
 };
 
@@ -114,7 +114,8 @@ private:
     const uint8_t *singles = nullptr, *pairs = nullptr;
     // Tokens: with names, single bytes from `lowest` on, merges from `first` on.
     int64_t named = 0, lowest = 0, first = 0, merges = 0;
-    bool wide = false, modern = false; // modern: as for Qwen 2
+    bool wide = false, modern = false; // modern: some tokens at the end have names
+    enum Rules { GPT2, QWEN, DEEPSEEK } rules = GPT2;
 
     // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.

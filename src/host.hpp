@@ -39,10 +39,10 @@ int64_t installed();
 // together with these pages, while a weight file is used in place.
 int64_t footprint_peak(const zd_model*);
 // Number of the weights of a model.
-double weights(const Header&);
+double weights(const zd_model&);
 // Bytes of weights that were read from the disk since the model was opened.
 int64_t bytes_read(const zd_model&);
-extern const char* const KIND_NAME[3];
+extern const char* const KIND_NAME[4];
 
 // JSON
 std::string memory_and_work(Host&);                             // memory, sessions and work so far

@@ -26,7 +26,8 @@ inline void need(bool v, const char* s) {
 // they are read, used and forgotten together. All numbers are little endian, offsets count from the start of the file.
 // Kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. Kind 2 is for large
 // models: the same, but with weight blocks as in grid.hpp, normalised queries and keys, and layers of experts. Storage 0
-// is plain, 1 is coded. docs/format.md describes the format.
+// is plain, 1 is coded. Kind 3 is the same as kind 2 with the layers of DeepSeek V4, see DeepFile. docs/format.md
+// describes the format.
 struct MatrixFile {
     int64_t tree;     // directory of the panels
     float unit, base; // of the scales and the biases of the columns, or the lengths in a token table
@@ -63,6 +64,29 @@ struct LayerFile {
     int64_t cache;              // kind 1: widths, [kv heads][keys, values][16]
     float q, k, v, so, g, u, d; // kind 0: scales of the products
     int32_t pad;
+};
+
+// Files of kind 3: what follows the header.
+struct DeepFile {
+    int64_t layer;      // [layers] DeepLayerFile
+    int64_t mixer;      // the last mixing of the four branches: [4 dim][4] in half precision
+    float base[4];      // and what is added there
+    int64_t cos, sin;   // like those of the header, for layers with older vectors
+    int32_t query;      // inputs of the second matrix
+    int32_t parts;      // of what the attention returns, each with a matrix of its own
+    int32_t rank;       // outputs of each
+    int32_t choice;     // a query sees so many of the older vectors
+    float limit, scale; // of the gates of the experts, and the sum of the shares
+    int32_t rest[4];
+};
+
+struct DeepLayerFile {
+    static constexpr int PARTS = 8, COUNT = PARTS + 4;
+    MatrixFile m[COUNT]; // see DeepLayer
+    int64_t half;        // vectors in half precision
+    int64_t whole;       // and with 32 bits
+    int64_t hash;        // the experts of every token [vocab][top], or 0
+    int32_t ratio, rest; // tokens of an older vector: 0, 4 or 128
 };
 
 // Lies before a panel of a layer, kind 1.
@@ -109,9 +133,11 @@ struct ExpertHead {
 
 constexpr int64_t HEAD = 4096; // the weights start here
 static_assert(sizeof(Header) == 320 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
-              sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16);
+              sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16 && sizeof(DeepFile) == 88 &&
+              sizeof(DeepLayerFile) == 224);
 class Spill;
 class Store;
+struct PastShape;
 class Card;
 
 // Panels of a matrix that lie in one piece of the file.
@@ -165,6 +191,22 @@ struct Layer {
     const float16_t *nq = nullptr, *nk = nullptr;
 };
 
+// A layer of DeepSeek V4. The state of a token has four branches, and a small function of the whole state says how they
+// are mixed before a block and where its result goes. Matrices: 0: from the input of the attention to a compressed query,
+// the vector that is key and value at once, and what makes the older vectors and their index. 1: from the compressed query
+// to the queries and those for the index. 2 to 9: the results of 8 heads each. 10: from these to the state. 11: the
+// router.
+struct DeepLayer {
+    Matrix m[DeepLayerFile::COUNT];
+    int ratio;
+    // Weights of the mixing [4 dim][24] for both blocks, scales and what is subtracted for the inputs of the products.
+    const float16_t *mix[2], *n1, *z1, *n2, *z2, *qn, *zq, *ao, *zo, *kn;
+    // Older vectors: scale, what is added to the weights of the tokens [ratio][..], and the same for the index.
+    const float16_t *cn, *place, *icn, *iplace;
+    const float *base[2], *sink, *bias; // of the mixing, the score of an empty vector [heads], of the choice of experts
+    const uint8_t* hash;
+};
+
 // The place of every token in the table.
 struct Index {
     const void* p = nullptr;
@@ -178,12 +220,14 @@ struct Index {
 // An expert in memory.
 struct Expert {
     const ExpertHead* h;
-    const float16_t* mean;
-    Tree t[2]; // gate/up, down
+    const float16_t *mean, *size; // of the hidden units. size: only in files of kind 3
+    Tree t[2];                    // gate/up, down
 
-    Expert(const uint8_t* p, int dim, int hidden)
-        : h(reinterpret_cast<const ExpertHead*>(p)), mean(reinterpret_cast<const float16_t*>(h + 1)) {
-        const uint32_t* at = reinterpret_cast<const uint32_t*>(mean + hidden);
+    Expert(const uint8_t* p, int dim, int hidden, bool sized)
+        : h(reinterpret_cast<const ExpertHead*>(p)),
+          mean(reinterpret_cast<const float16_t*>(h + 1)),
+          size(sized ? mean + hidden : nullptr) {
+        const uint32_t* at = reinterpret_cast<const uint32_t*>(mean + (sized ? 2 : 1) * hidden);
         for (int i = 0; i < 2; i++) {
             t[i].base = p;
             t[i].k = i ? hidden : dim;
@@ -251,6 +295,10 @@ struct zd_model {
     zd::Header h{};
     float skip = 0; // experts with a smaller share are left out
     std::vector<zd::Layer> l;
+    zd::DeepFile d{};               // files of kind 3, with their layers
+    std::vector<zd::DeepLayer> deep;
+    int shared = 0;                 // experts that every token uses, after the others of a layer
+    std::unique_ptr<zd::PastShape> shape; // of their conversations
     zd::Matrix table{};
     zd::Index where;
     zd::Matrix first{}; // large models: the token table of the input, if it is another one. It stays in the file

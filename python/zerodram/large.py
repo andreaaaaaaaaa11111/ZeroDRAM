@@ -1,6 +1,7 @@
 """Files of large models (kind 2, format 7). Their weights are in blocks of whole numbers with a step of their own
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
-experts, which stay in the file until a token needs them. See docs/format.md."""
+experts, which stay in the file until a token needs them. DeepSeek V4 has other layers (kind 3, format 8). See
+docs/format.md."""
 import json
 import os
 import struct
@@ -13,7 +14,10 @@ from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, sea
 from .core import Error, last_error, library
 
 VERSION = 7
+DEEP = 8
 MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
+DEEP_MORE = '<2q4f2q4i2f4i'  # and what it has in files of kind 3
+DEEP_LAYER = '<' + 'q2f' * 12 + '3q2i'
 PAGE = 16384  # experts start at multiples of this
 VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
 
@@ -43,7 +47,7 @@ def blocks(w, kind, numbers, start=0):
 def expert(gate, down, mean):
     """The bytes of an expert. gate, down: (numbers, kind, scale, bias) as for `blocks`, with a scale and a bias per
     column. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
-    units."""
+    units. In files of kind 3 the factors of the hidden units follow."""
     units, parts, places = [], [], []
     at = top = (16 + 2 * len(mean) + 4 * ((gate[0].shape[1] + down[0].shape[1]) // 32) + 15) // 16 * 16
     for w, kind, scale, bias in (gate, down):
@@ -102,12 +106,16 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     first: the same for the input, or None if both are the same table.
     layers: dicts with m, the matrices (numbers, kind, scale, bias), VECTORS (nq and nk [kv heads, head], zd only in
     ordinary layers) and cache [kv heads, streams, 16].
+    deep: files of kind 3 (kv is 1, head 512, and the last expert of every layer is the shared one). query, rank, choice,
+    limit, scale: see DeepFile in src/model.hpp. mixer: the last mixing [4 dim, 4] and its base. speed: of layers with older
+    vectors. Then the layers have 12 matrices, half and full (the vectors that the file holds with 16 and 32 bits, in the
+    order of zd_model::open), ratio, and hash [tokens, top] or None.
     experts: results of `expert` for all experts of the first layer, then those of the next one."""
     path = Path(path)
     temporary = path.with_suffix('.tmp')
     w, kind, scale, tokens = m['table']
     dim, vocab = w.shape
-    layers, wide = m['layers'], vocab > 65536
+    layers, wide, deep = m['layers'], vocab > 65536, m.get('deep')
     need(vocab % 32 == 0 and dim % 32 == 0, 'unsupported geometry')
 
     def places(tokens):
@@ -127,21 +135,34 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         table = at + f.put(data, 16) // 16, unit, long
         records, directories = [], []
         for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
-            front = f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
+            front = 0 if deep else f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
             directories.append([(at + f.put(data, 16) // 16, u, v) for data, at, u, v in parts])
             records.append(front)
         f.at = f.small = (f.at + 63) // 64 * 64
         head = dict(table=(f.put(table[0].view('u1')), *table[1:]), place=f.put(places(tokens)),
                     norm=f.put(m['norm'].astype('<f4')), input=f.put(m['input'].astype('<f4')))
         # the turn of a position is the sum of two turns
-        t = rotary(128 * ((positions + 127) // 128), m['speed'])[:, np.r_[:128, :positions:128]]
+        turns = lambda speed: rotary(128 * ((positions + 127) // 128), speed)[:, np.r_[:128, :positions:128]]
+        t = turns(m['speed'])
         head.update(cos=f.put(t[0]), sin=f.put(t[1]))
+        flat = lambda x, kind: np.concatenate([np.asarray(v, kind).ravel() for v in x])
+        if deep:
+            t, (mixer, base) = turns(deep['speed']), deep['mixer']
+            last = f.put(np.asarray(mixer, '<f2')), *map(float, base), f.put(t[0]), f.put(t[1])
         b = b''
         for l, front, parts in zip(layers, records, directories):
             matrices = [(f.put(at.view('u1')), u, v) for at, u, v in parts] + [(0, 1., 1.)] * (4 - len(parts))
+            if deep:
+                b += struct.pack(DEEP_LAYER, *(x for y in matrices for x in y), f.put(flat(l['half'], '<f2')),
+                                 f.put(flat(l['full'], '<f4')),
+                                 0 if l['hash'] is None else f.put(np.ascontiguousarray(l['hash'], 'u1')), l['ratio'], 0)
+                continue
             cache = f.put(l['cache'].astype('u1'))
             b += struct.pack(LAYER, *(x for y in matrices for x in y), front, cache, *[1.] * 7, 0)
         head['layer'] = f.put(b)
+        if deep:
+            tail = struct.pack(DEEP_MORE, head.pop('layer'), *last, deep['query'], 8, deep['rank'], deep['choice'],
+                               deep['limit'], deep['scale'], *[0] * 4)
         if text:
             head['text'] = f.put(text)
         if note:
@@ -156,7 +177,8 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         if m['top']:
             experts = iter(experts)
             count = m['count']
-            directory = f.put(np.zeros((len(layers) * count, 2), '<i8'))
+            number = len(layers) * (count + bool(deep))
+            directory = f.put(np.zeros((number, 2), '<i8'))
         far = (f.at + 1024 + FIRST - 1) // FIRST * FIRST  # reads can go beyond the last item
         f.f.truncate(far)
         f.at = far
@@ -174,7 +196,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
             first = first, unit, 1.
             f.at = f.put(data, 1) + len(data)
         if m['top']:
-            entries = np.zeros(len(layers) * count, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
+            entries = np.zeros(number, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
             for i in range(len(entries)):
                 b = np.frombuffer(next(experts), 'u1')
                 entries[i] = f.put(b, PAGE), len(b), checksum(b)
@@ -187,10 +209,11 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         f.f.truncate(size)
         items = 'codes', 'place', 'norm', 'input', 'cos', 'sin', 'turn', 'layer', 'text', 'note'
         f.f.seek(0)
-        f.f.write(struct.pack(HEADER, MAGIC, VERSION, 2, 0, len(layers), dim, m['hidden'], m['kv'], m['heads'], vocab,
+        f.f.write(struct.pack(HEADER, MAGIC, DEEP if deep else VERSION, 3 if deep else 2, 0, len(layers), dim, m['hidden'], m['kv'], m['heads'], vocab,
                               positions, size, f.small, *head['table'], *(head.get(k, 0) for k in items), 1., m['eps'], 0,
                               0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
-                                                          directory, m.get('share', 0), 0))
+                                                          directory, m.get('share', 0), 0)
+                  + (tail if deep else b''))
         f.f.flush()
         seal(temporary, far, checksum)
     verify(temporary, m)

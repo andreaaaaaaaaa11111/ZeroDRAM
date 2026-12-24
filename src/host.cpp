@@ -20,7 +20,7 @@ int64_t file_size(const std::string& path) {
 }
 } // namespace
 
-const char* const KIND_NAME[3] = {"exact", "compact", "large"};
+const char* const KIND_NAME[4] = {"exact", "compact", "large", "deep"};
 
 int64_t installed() {
     const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
@@ -73,7 +73,16 @@ void Host::close() {
     model.reset();
 }
 
-double weights(const Header& h) {
+double weights(const zd_model& m) {
+    const Header& h = m.h;
+    if (m.shape) {
+        double n = double(h.dim) * double(h.vocab) * 2;
+        for (const DeepLayer& l : m.deep) {
+            for (const Matrix& w : l.m) n += double(w.t.k) * double(w.t.panels) * R;
+            n += double(h.dim) * (3 * double(h.hidden) * double(h.experts + 1) + 2 * 4 * 24);
+        }
+        return n;
+    }
     const double heads = double((h.heads + h.kv) * (h.kind == 2 ? h.head : int64_t(HD))), E = double(h.experts);
     return double(h.dim) * double(h.vocab) * (h.first.tree ? 2 : 1) +
            double(h.layers) * double(h.dim) * (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
@@ -114,8 +123,8 @@ std::string describe(const zd_model& m, const std::string& file) {
     char share[32];
     std::snprintf(share, sizeof share, "%.4g", double(h.share));
     return "{\"file\":" + quote(file) + ",\"kind\":\"" + KIND_NAME[h.kind] + "\",\"storage\":\"" +
-           (h.storage ? "coded" : "plain") + "\"," + n("bytes", h.bytes) + "," + n("weights", int64_t(weights(h))) + "," +
-           n("layers", h.layers) + "," + n("dim", h.dim) + "," + n("experts", h.experts) + "," + n("top", h.top) +
+           (h.storage ? "coded" : "plain") + "\"," + n("bytes", h.bytes) + "," + n("weights", int64_t(weights(m))) + "," +
+           n("layers", h.layers) + "," + n("dim", h.dim) + "," + n("experts", h.experts + m.shared) + "," + n("top", h.top + m.shared) +
            ",\"share\":" + share + "," + n("vocab", h.vocab) + "," + n("positions", h.positions) +
            ",\"tokenizer\":" + (m.text.ready() ? "true" : "false") + "," + n("guesses", m.guesses.entries) +
            ",\"thoughts\":\"" + (m.text.choice() ? "choice" : m.text.thinks() ? "own" : "none") +

@@ -433,8 +433,8 @@ private:
         if (!h) throw Refusal{503, "no model is open"};
         if (at == "/health") return json("{\"status\":\"ok\"," + memory_and_work(*h) + "}");
         if (at == "/engine/experts") {
-            const Header& x = h->model->h;
-            std::string o(size_t(x.layers * x.experts), '\0');
+            const zd_model& m = *h->model;
+            std::string o(size_t(m.h.layers * (m.h.experts + m.shared)), '\0');
             if (h->model->store) h->model->store->map(reinterpret_cast<uint8_t*>(o.data()));
             return line.reply(200, "application/octet-stream", o, keep);
         }

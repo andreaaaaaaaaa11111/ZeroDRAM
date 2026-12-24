@@ -1,0 +1,109 @@
+"""Models with the layers of DeepSeek V4 (files of kind 3): four branches, older vectors for 4 or 128 tokens."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import synthetic
+import zerodram as zd
+from test_engine import WAYS, largest_error, opened, same, tokens
+
+
+class Deep(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder, cls.models = tempfile.TemporaryDirectory(), {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def model(self, **shape):
+        key = str(sorted(shape.items()))
+        if key not in self.models:
+            path = Path(self.folder.name) / f'{len(self.models)}.zdram'
+            self.models[key] = path, synthetic.deep(path, **shape)
+        path, self.source = self.models[key]
+        return path
+
+    def test_against_numpy(self):
+        """With a single layer many tokens agree closely. In the others an input is rounded to the other side: a unit of a
+        byte. With more layers this happens to all tokens."""
+        for seed, (ratios, most, close) in enumerate((((0,), .02, .2), ((4,), .02, .1), ((128,), .02, .2),
+                                                      ((0, 4, 128, 4), .08, 0))):
+            for hashed in range(2):
+                path, ids = self.model(seed=seed, ratios=ratios, hashed=hashed, share=.2, calm=True), tokens(seed, 280)
+                reference = synthetic.DeepReference(self.source)
+                want = reference.run(ids)
+                with self.subTest(ratios=ratios, hashed=hashed), zd.Model(path, 2) as m, m.session(300) as s:
+                    h = np.concatenate([zd.run([(s, x)])[0] for x in (ids[:150], ids[150:])])
+                    error = largest_error(h, want)
+                    self.assertLess(np.median(error), most)
+                    self.assertGreaterEqual(np.mean(error < 1e-4), close)
+                    self.numbers(m)
+
+    def numbers(self, m):
+        """All weights as the engine reads them."""
+        x, E = self.source, self.source['count'] + 1
+        want = [(-1, 0, x['table'][0]), (-1, 1, x['first'][0])]
+        want += [(l, i, w[0]) for l, f in enumerate(x['layers']) for i, w in enumerate(f['m'])]
+        want += [(e // E, 12 + 2 * (e % E) + i, w[0]) for e, parts in enumerate(x['experts'])
+                 for i, w in enumerate(parts[:2])]
+        for layer, i, w in want:
+            k, n = w.shape
+            o = np.empty((n // 32, k // 4, 32, 4), 'i2')
+            self.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
+            self.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
+
+    def test_same_bits(self):
+        """A token gets the same state in every way to come to it: alone, in a prompt, next to other texts, after a cut,
+        in a copy."""
+        path, ids = self.model(seed=9, positions=2048), tokens(9, 700)
+        with zd.Model(path, 3) as m, m.session(700) as s:
+            want = np.concatenate([zd.run([(s, ids[i:i + 100])])[0] for i in range(0, 700, 100)])
+        for number, way in enumerate(WAYS):
+            with self.subTest(way=way), opened(path, *way) as m:
+                # A limit has room for 2,048 tokens.
+                self.history(m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
+                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
+
+    def history(self, m, ids, want, rng, most, steps=60):
+        open_ = [m.session(700)]
+        for _ in range(steps):
+            i, what = rng.integers(len(open_)), rng.random()
+            s = open_[i]
+            n, left = len(s), len(ids) - len(s)
+            if what < .3 and left:
+                k = min(left, int(rng.integers(1, 300)))
+                self.assertTrue(same(s.append(ids[n:n + k]), want[n + k - 1]))
+            elif what < .7:
+                some = [s for s in open_ if len(s) < 690 and rng.random() < .7]
+                parts = [(s, ids[len(s):len(s) + int(rng.integers(1, 9 if rng.random() < .7 else 3))]) for s in some]
+                before = [len(s) for s in some]
+                for n, (_, x), h in zip(before, parts, zd.run(parts) if parts else []):
+                    self.assertTrue(same(h, want[n:n + len(x)]))
+            elif what < .8:
+                s.rewind(int(rng.integers(0, n + 1)))
+            elif what < .92 and len(open_) < most:
+                open_.append(s.fork())
+            elif len(open_) > 1:
+                open_.pop(i).close()
+        for s in open_:
+            s.close()
+
+    def test_failures(self):
+        path, ids = self.model(seed=9), tokens(9, 60)
+        with zd.Model(path, 2) as m, m.session(50) as s:
+            want = s.append(ids[:40])
+            with self.assertRaises(zd.Error):
+                s.append(ids[40:])  # there is no room for them
+            with self.assertRaises(zd.Error):
+                s.tree(ids[:2], [-1, -1])
+            self.assertEqual(len(s), 40)
+            s.rewind(39)
+            self.assertTrue(same(s.append(ids[39:40]), want))
+
+
+if __name__ == '__main__':
+    unittest.main()

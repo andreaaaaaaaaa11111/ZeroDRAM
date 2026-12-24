@@ -346,12 +346,12 @@ int info(Host& host, const Arguments& a) {
         "%s\n%s weights, %s storage: %s, %.2f bits per weight (%.1f million weights)\n%lld layers of %lld dimensions, "
         "%lld tokens, up to %lld positions\none conversation: %s%.0f bytes per token\nkernels: %s. checksum verified\n",
         a.settings.model.c_str(), h.kind ? KIND_NAME[h.kind] : "exact INT8", h.storage ? "coded" : "plain",
-        size(h.bytes).c_str(), double(h.bytes) * 8 / weights(h), weights(h) / 1e6, (long long)h.layers,
+        size(h.bytes).c_str(), double(h.bytes) * 8 / weights(*m), weights(*m) / 1e6, (long long)h.layers,
         (long long)h.dim, (long long)h.vocab, (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32,
         m->isa->name);
     if (h.experts)
-        std::printf("%lld experts in every layer, a token uses %s%lld of them\n", (long long)h.experts,
-                    m->skip > 0 ? "up to " : "", (long long)h.top);
+        std::printf("%lld experts in every layer, a token uses %s%lld of them%s\n", (long long)h.experts,
+                    m->skip > 0 ? "up to " : "", (long long)h.top, m->shared ? ", and one that all tokens share" : "");
     if (m->guesses.pages)
         std::printf("table of likely next tokens: %u entries, %s of the file\n", m->guesses.entries,
                     size(h.bytes - int64_t(h.guess) * GuessFile::PAGE).c_str());
