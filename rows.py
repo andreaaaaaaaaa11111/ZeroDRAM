@@ -1,19 +1,9 @@
-"""The divergence of every test text: rows.py KEEP MODEL TUNE (folder with rest.pt, for the table of the student)"""
-import sys
-
-import torch
-from transformers import AutoTokenizer
-
-sys.path.insert(0, '/content/zd2/large')
-from compress import dev
-
-k = torch.load(sys.argv[1], weights_only=False)
-s = torch.load(f'{sys.argv[3]}/rest.pt', weights_only=False, mmap=True)['ends']
-(h1, l1), (h2, l2) = [[x.to(dev).float() for x in y] for y in s]
-tok, T = AutoTokenizer.from_pretrained(sys.argv[2]), k['test'].shape[1]
-for r, name in enumerate(k['names'][:24]):
-    x, y = (k[n][r * T:r * T + T].to(dev).float() for n in ('want', 'states'))
-    p, q = ((x / x.square().mean(1, True).sqrt() * l @ h.T).log_softmax(-1) for x, h, l in ((x, h1, l1), (y, h2, l2)))
-    kl = (p.exp() * (p - q)).sum(-1)
-    text = [tok.decode(k['test'][r, a:a + 14]).replace('\n', ' ') for a in (0, 340, 680, 1000)]
-    print(name, '%.3f' % kl.mean(), ' '.join('%.2f' % v for v in kl.view(8, -1).mean(1)), text)
+"""rows.py FILE.jsonl NAME: rows of the table 'Speed and memory' in docs/results.md"""
+import json, sys
+for l in open(sys.argv[1]):
+    x = json.loads(l)
+    v, n = sorted(x['tokens_per_second_all']), x['tokens']
+    print('| %s | %g GB | %.1f (%.1f to %.1f) | %.1f | %.1f GB | %.1f GB | %.0f | %.0f | %s | disk %d' % (
+        sys.argv[2], x['limit_mb'] / 1000, x['tokens_per_second'], v[0], v[-1], x['first_ms'] / 1000, x['system_bytes'] / 1e9,
+        x['process_peak'] / 1e9, x['experts_used'] / n if 'experts_used' in x else -1, x['experts_read'] / n,
+        f"{x['bytes_read'] / n / 1e6:,.0f}", x['disk_mb_s']))
