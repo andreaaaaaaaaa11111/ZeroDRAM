@@ -536,3 +536,10 @@ The decoder of DeepSeek-OCR has experts and a plain attention, so it is near to 
 * On Linux there is more than the limit: after 16 tokens 2.2 GB of the file are in the cache of the system, after 64 tokens 2.6 GB. Probably read-ahead past the
   end of an expert, which `POSIX_FADV_DONTNEED` for the range does not reach. The system takes it back when it needs it. To try for 3.1: `POSIX_FADV_RANDOM` for
   the descriptor that reads experts, or `O_DIRECT` (frames begin at multiples of 16 KB already). Measure the speed with a fast disk, too.
+
+## A fault that only GitHub's machines showed (Dec 24, 22:18 UTC)
+
+`test_network` failed once on ubuntu-24.04 with g++: the connection was back, and the next pass still ended with "(52) Empty reply from server". Two readers of
+the buffer wait for the network. When it fails both hear of it; the first one ends the pass, and the second one, if it wakes up late, wrote the old error into the
+next pass. With a reader that is 30 ms late on purpose: 163 of 175 rounds wrong, after the correction 0 of 58. The store now counts passes, and an error of an
+older pass makes the reader ask again. Way to look for such things: 404 instead of a dead connection, it fails at once and hundreds of rounds take seconds.
