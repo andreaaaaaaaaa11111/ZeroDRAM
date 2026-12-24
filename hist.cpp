@@ -4,12 +4,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
+#include <chrono>
 #include <random>
+#include <thread>
 #include <vector>
 static void ok(int s) { if (s) { printf("error: %s\n", zd_error()); exit(1); } }
 int main(int c, char** v) {
     const int steps = atoi(v[2]), seed = atoi(v[3]), room = 400;
     const int more = getenv("FLAGS") ? atoi(getenv("FLAGS")) : 0;
+    // PRESS=1: the system seems to need memory at random times.
+    std::atomic<bool> stop{false};
+    std::thread others([&] {
+        std::mt19937 g(7);
+        while (getenv("PRESS") && !stop) {
+            zd_press(g() % 4 ? 0 : 1 << 30, g() % 2 ? 1100 : 40000000);
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+    struct End { std::atomic<bool>& stop; std::thread& t; ~End() { stop = true; t.join(); } } end{stop, others};
     zd_model* a = zd_open(v[1], 3, more, 0);
     int64_t info[13];
     zd_info(a, info);
