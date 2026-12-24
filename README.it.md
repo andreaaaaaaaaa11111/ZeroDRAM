@@ -41,6 +41,15 @@ La *divergenza* dice quanto le probabilità previste sono lontane da quelle dell
 *Esame* è la quota di risposte giuste a 979 domande di MMLU. I file per llama.cpp devono entrare tutti in memoria per
 girare a velocità normale.
 
+**Due modelli che ragionano prima di rispondere**, con 8 miliardi di parametri ciascuno:
+
+| modello | originale | file | divergenza | esame | esame dell'originale |
+| --- | --- | --- | --- | --- | --- |
+| DeepSeek-R1-0528-Qwen3-8B | 16,4 GB | 3,6 GB | 0,096 | 69,2% | 68,9% |
+| Nemotron-Cascade-8B di NVIDIA | 16,4 GB | 4,3 GB | 0,169 | 69,7% | 70,8% |
+
+Non hanno esperti. Ogni token ha bisogno di tutti i pesi, quindi sono veloci solo con un limite grande quanto il loro file.
+
 [docs/large.md](docs/large.md) spiega come funziona, [docs/results.md](docs/results.md#large-models) contiene tutti i numeri, anche quelli
 delle GPU e dei processori x86-64 (in inglese).
 

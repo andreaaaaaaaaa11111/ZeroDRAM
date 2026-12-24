@@ -1,0 +1,62 @@
+DeepSeek-R1-0528-Qwen3-8B, December 24, 2026, NVIDIA A100 (80 GB).
+large/compress.py compare --after 4: texts that no decision has used. KL and loss in nats per token, original -> file.
+
+deepseek-r1-8b.zdram: 3.59 GB, cuda (NVIDIA A100-SXM4-80GB): the engine itself with the finished file
+chat KL 0.1035 loss 1.9534 -> 1.9713 same first choice 0.868
+world KL 0.1195 loss 2.1682 -> 2.2362 same first choice 0.833
+code KL 0.0379 loss 0.7519 -> 0.7584 same first choice 0.946
+math KL 0.0318 loss 0.8394 -> 0.8619 same first choice 0.955
+web KL 0.0825 loss 2.2604 -> 2.2732 same first choice 0.864
+wiki KL 0.2402 loss 2.5232 -> 2.5480 same first choice 0.799
+mmlu KL 0.1300 loss 2.0243 -> 2.0413 same first choice 0.871
+think KL 0.0342 loss 1.1068 -> 1.1180 same first choice 0.942
+all KL 0.0961 loss 1.6958 -> 1.7183 same first choice 0.884
+mmlu right answers 0.689 -> 0.692 of 979 questions
+
+DeepSeek-R1-0528-Qwen3-8B-UD-IQ3_XXS.gguf: 3.40 GB
+chat KL 0.2350 loss 1.9534 -> 2.0150 same first choice 0.791
+world KL 0.2790 loss 2.1682 -> 2.2665 same first choice 0.743
+code KL 0.1002 loss 0.7519 -> 0.7883 same first choice 0.907
+math KL 0.0893 loss 0.8394 -> 0.8891 same first choice 0.924
+web KL 0.1931 loss 2.2604 -> 2.3346 same first choice 0.787
+wiki KL 0.4620 loss 2.5232 -> 2.6456 same first choice 0.712
+mmlu KL 0.2831 loss 2.0243 -> 2.1201 same first choice 0.801
+think KL 0.0896 loss 1.1068 -> 1.1278 same first choice 0.899
+all KL 0.2120 loss 1.6958 -> 1.7629 same first choice 0.820
+mmlu right answers 0.689 -> 0.659 of 979 questions
+
+DeepSeek-R1-0528-Qwen3-8B-Q3_K_M.gguf: 4.12 GB
+chat KL 0.1256 loss 1.9534 -> 1.9777 same first choice 0.854
+world KL 0.1567 loss 2.1682 -> 2.2032 same first choice 0.811
+code KL 0.0549 loss 0.7519 -> 0.7413 same first choice 0.934
+math KL 0.0424 loss 0.8394 -> 0.8610 same first choice 0.945
+web KL 0.0956 loss 2.2604 -> 2.2945 same first choice 0.853
+wiki KL 0.2780 loss 2.5232 -> 2.6011 same first choice 0.777
+mmlu KL 0.1528 loss 2.0243 -> 2.0751 same first choice 0.857
+think KL 0.0410 loss 1.1068 -> 1.1045 same first choice 0.935
+all KL 0.1166 loss 1.6958 -> 1.7229 same first choice 0.871
+mmlu right answers 0.689 -> 0.677 of 979 questions
+
+DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf: 5.02 GB
+chat KL 0.0374 loss 1.9534 -> 1.9702 same first choice 0.917
+world KL 0.0427 loss 2.1682 -> 2.1751 same first choice 0.889
+code KL 0.0160 loss 0.7519 -> 0.7533 same first choice 0.967
+math KL 0.0126 loss 0.8394 -> 0.8516 same first choice 0.970
+web KL 0.0274 loss 2.2604 -> 2.2729 same first choice 0.919
+wiki KL 0.0829 loss 2.5232 -> 2.5551 same first choice 0.870
+mmlu KL 0.0470 loss 2.0243 -> 2.0306 same first choice 0.917
+think KL 0.0131 loss 1.1068 -> 1.1101 same first choice 0.959
+all KL 0.0342 loss 1.6958 -> 1.7085 same first choice 0.926
+mmlu right answers 0.689 -> 0.697 of 979 questions
+
+The file before its scales used the whole range of half precision (same weights, written by the version of 2.0):
+  chat KL 0.1300 loss 1.9534 -> 1.9936 same first choice 0.832
+  world KL 0.1490 loss 2.1682 -> 2.2581 same first choice 0.806
+  code KL 0.0502 loss 0.7519 -> 0.7604 same first choice 0.929
+  math KL 0.0420 loss 0.8394 -> 0.8814 same first choice 0.948
+  web KL 0.1113 loss 2.2604 -> 2.3301 same first choice 0.835
+  wiki KL 0.2913 loss 2.5232 -> 2.5893 same first choice 0.769
+  mmlu KL 0.1548 loss 2.0243 -> 2.0808 same first choice 0.854
+  think KL 0.0518 loss 1.1068 -> 1.1355 same first choice 0.920
+  all KL 0.1221 loss 1.6958 -> 1.7458 same first choice 0.860
+  mmlu right answers 0.689 -> 0.682 of 979 questions
