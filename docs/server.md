@@ -1,20 +1,59 @@
-# The chat page and the server
+# The app, the chat page and the server
+
+They are one thing: `zerodram serve` starts a server for this computer only, its page is the chat, and ZeroDRAM.app for the Mac is a
+window with that page and the program inside.
 
 ```bash
-zerodram serve models/qwen3-30b.zdram --memory 4000 --open
+zerodram serve --open                                    # the folder of the downloads
+zerodram serve models --open                             # another folder
+zerodram serve qwen3-30b.zdram --memory 4000 --open      # one model at once
 ```
 
-This starts a server for this computer only and opens its page in the browser. With a folder instead of a file, the page offers all
-models in it.
-
-## The page
-
-It is one file inside of the program. It loads nothing from anywhere, needs no account, and works without a network. Its language is
+The page is one file inside of the program. It loads nothing from anywhere, needs no account, and works without a network. Its language is
 English, or Italian if the browser prefers that.
 
-* **The engine at work.** The panel on the right shows the memory of the whole program against its limit, and for models with experts a
-  map: a row for every layer, a cell for every expert. Lit cells are in memory, the bright ones were used a moment ago. Below are the
-  tokens per second, how many experts were found in memory, and what was read from the disk.
+## Models
+
+The page *Models* lists those that can be downloaded, with the memory they need, compared with that of this computer, and their licence.
+They come from Hugging Face, each as one file. A download can be stopped and goes on later from where it was, also after a restart. At the end
+the checksum (SHA-256) of the whole file has to be the one in the program, otherwise the file is not used. `zerodram get` does the same in a
+terminal, and both use the same folder:
+
+* on a Mac `~/Library/Application Support/ZeroDRAM/models`,
+* on Linux `~/.local/share/zerodram/models`, or below `$XDG_DATA_HOME`,
+* another one with `ZERODRAM_FOLDER`.
+
+Weight files that you put there yourself appear as well. Deleting a model on the page deletes its file.
+
+## Files
+
+Up to 256 MB each: click on the paper clip, drop them on the page, or paste a picture.
+
+| | read by |
+| --- | --- |
+| text, code, CSV, Markdown, JSON | the page |
+| docx, xlsx, pptx, odt, ods, odp | the page: text, tables with their cells, slides |
+| PDF | `zerodram-reader`. Pages that are only pictures are recognised |
+| PNG, JPEG, TIFF, WebP, on a Mac also HEIC | `zerodram-reader`: text recognition, and on a Mac also codes and a few words about what the picture shows |
+| doc, rtf | `zerodram-reader`, only on a Mac |
+
+**The models cannot see.** They get the words that were recognised, marked as such, and nothing else of the picture. Click on a file to see what
+the model gets. A chart, a drawing or handwriting that is hard to read stays unknown to it, and the model may guess: ask it only for what is
+written there.
+
+`zerodram-reader` is a program of its own beside `zerodram`. On a Mac it uses the text recognition of the system. The first picture after an
+installation can take half a minute, because macOS prepares the recognition for the computer, the next ones less than a second. On Linux it
+calls `pdftotext`, `pdftoppm` (package `poppler-utils`) and `tesseract` (`tesseract-ocr`, and a package for each language, such as
+`tesseract-ocr-ita`), if they are installed. Files may come from anywhere, so on a Mac this program runs without network and can write
+nothing but its cache. No file leaves the computer, and none is stored by the server.
+
+A file counts like text: about 500 tokens per page. The page says so before you send if the files are longer than the conversation can be.
+
+## The chat
+
+* **The engine at work.** The button with the memory opens a panel: the memory of the whole program against its limit, and for models with
+  experts a map: a row for every layer, a cell for every expert. Lit cells are in memory, the bright ones were used a moment ago. Below are
+  the tokens per second, how many experts were found in memory, and what was read from the disk.
 * **Limits while it runs.** One slider sets the memory limit, from the smallest that is possible to all of the computer. The answers stay
   the same, only the speed changes. For models with experts a second one goes from precise to fast (`--skip`). The longest conversation
   can be changed below. The model is opened again for that, which takes a second or two.
@@ -24,7 +63,7 @@ English, or Italian if the browser prefers that.
 * Thoughts of models that think are folded above the answer. While a long text is read, a bar shows how far the model is.
 * Tables, lists, code with colours, and formulas. All of it is built as text and plain elements: whatever a model writes, it cannot run
   anything on the page, and it cannot load pictures.
-* Text files can be added to a question. Conversations can be renamed, searched, saved as Markdown and deleted, or not be kept at all.
+* Conversations can be renamed, searched, saved as Markdown and deleted, or not be kept at all.
 * Light and dark, on the telephone too.
 
 Keys: Enter sends, Shift+Enter starts a line, Escape stops the answer, ↑ in an empty field edits the last question, ⌘K or Ctrl+K searches,
@@ -52,15 +91,21 @@ And there is the engine itself:
 | `GET /engine` | the same, with the model and the settings |
 | `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `skip`, `threads`, `context`. The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |
+| `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are |
+| `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, `{"stop": …}` stops it, `{"remove": "qwen3-30b.zdram"}` deletes the file |
+| `POST /read` | the text of the document or picture in the body. The header `X-Name` has the name of the file, encoded as in an address. The answer is a line of JSON for each page, as soon as it is read: `{"page": 1, "pages": 3, "text": "…", "seen": true}`, with `seen` if the text was recognised in a picture |
 | `GET /engine/experts` | one byte for each expert, layer by layer. The highest bit: in memory. The others: how many passes used it, modulo 128 |
 
 A change ends the answers that are being written, because the model is opened again. If that fails, for example with a damaged file, the
 model from before comes back and the reply says why.
 
+A program that starts the server can pass `--tied`: the server then ends when its standard input ends, so it never outlives the program.
+
 ## Who can use it
 
 The server listens on this computer only. `--host` allows other computers, and then a key in `ZERODRAM_KEY` is required, which clients send as
-`Authorization: Bearer …`; the page asks for it. Such a server cannot be changed from outside: `POST /engine` is refused.
+`Authorization: Bearer …`; the page asks for it. Such a server cannot be changed from outside: `POST /engine` and `POST /library` are refused.
+The app always sets a key, new at every start, so that other programs and users of the computer cannot use its server.
 
 Web pages of others cannot use the server: requests with a foreign `Origin` or `Host` are refused, so a page in the same browser cannot reach it, not
 even with a name that suddenly points to this computer. There is no encryption of the connection. For use over a network put

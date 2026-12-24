@@ -267,7 +267,8 @@ agrees with it: at 8,192 places of these texts the divergence is 0.055 for the s
 
 This is the file of version 2.0, with which all speeds below were measured. The compressor of 2.1 keeps small scales more exactly. The same
 file written again has a divergence of 0.0539, a loss of 1.4707, 91.4% with the same best token, and 77.9% in the exam
-([large-30b-scales-v2.1.0.txt](../results/raw/large-30b-scales-v2.1.0.txt)).
+([large-30b-scales-v2.1.0.txt](../results/raw/large-30b-scales-v2.1.0.txt)). It has the same size and structure, and it is the one that can be
+downloaded.
 
 ### Speed and memory
 
