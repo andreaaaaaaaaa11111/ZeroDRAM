@@ -10,7 +10,7 @@ import numpy as np
 
 import synthetic
 import zerodram as zd
-from zerodram.text import DEEPSEEK, around, characters, deepseek, filled, from_deepseek
+from zerodram.text import DEEPSEEK, QWEN4, around, characters, deepseek, filled, from_deepseek, from_json
 
 WHITE = '\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
 SPLIT = re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?(?:[^\w{WHITE}]|_)+|[{WHITE}]+(?![^{WHITE}])|[{WHITE}]+")
@@ -33,13 +33,13 @@ def words(text):
     return [w for p in parts for w in ([p] if len(p) == 1 and is_number(p) else SPLIT.findall(p))]
 
 
-def modern(text):
-    """The rules of Qwen 2, on a string with one letter for every kind of character."""
-    text = unicodedata.normalize('NFC', text)
+def modern(text, marks=False):
+    """The rules of Qwen 2, on a string with one letter for every kind of character. marks: those of Qwen 4."""
+    text = text if marks else unicodedata.normalize('NFC', text)
     white, kinds, out, i = re.compile(f'[{WHITE}]'), '', [], 0
     for c in text:
         kinds += ('n' if c in '\r\n' else ' ' if c == ' ' else 's' if white.match(c) else
-                  dict(L='L', N='1').get(unicodedata.category(c)[0], '.'))
+                  dict(L='L', N='1', M='L' if marks else '.').get(unicodedata.category(c)[0], '.'))
     while i < len(text):
         end = re.compile("'(s|t|re|ve|m|ll|d)", re.I).match(text, i) or MODERN.match(kinds, i)
         out.append(text[i:end.end()])
@@ -87,6 +87,19 @@ def reference(parts, number, rank, name):
             token, i = min(pairs)
             t[i:i + 2] = [token]
         out += t
+    return out
+
+
+def ranked(parts, rank):
+    """The tokens of the parts of a text as tiktoken finds them. rank: of the bytes of every token."""
+    out = []
+    for w in parts:
+        w = bytes(b for b in w.encode() if bytes([b]) in rank)
+        t = [w] if w in rank else [bytes([b]) for b in w]
+        while pairs := [(rank[a + b], i) for i, (a, b) in enumerate(zip(t, t[1:])) if a + b in rank]:
+            _, i = min(pairs)
+            t[i:i + 2] = [t[i] + t[i + 1]]
+        out += [rank[x] for x in t]
     return out
 
 
@@ -251,6 +264,63 @@ class Tokens(unittest.TestCase):
                     self.assertEqual(m.chat(chat).tolist(), want + [rest])
                     text = filled(deepseek(names[0], names[1]), '', [x.values() for x in chat], True)
                     self.assertEqual(m.encode(text, special=True).tolist(), want + [think])
+
+    @unittest.skipUnless(jinja2, 'jinja2 is not installed')
+    def test_qwen4(self):
+        """The rules of Qwen 4. Some tokens are whole words that no merge makes, others need later tokens."""
+        code = characters()
+        name = {b: c for c, b in code.items()}
+        known = np.array([i for i in range(0x110000) if unicodedata.category(chr(i)) not in ('Cn', 'Cs', 'Co')])
+        split = [dict(type='Split', pattern=dict(Regex=QWEN4), behavior='Isolated', invert=False),
+                 dict(type='ByteLevel', add_prefix_space=False, trim_offsets=False, use_regex=False)]
+        late = 0
+        for seed in range(3):
+            rng = np.random.default_rng(seed)
+            _, texts, merges = synthetic.tokenizer(rng, missing=2 * seed, modern=True)
+            single = [t for t in texts if len(t) == 1]
+            more = set(texts[len(single):]) - set(rng.choice(texts[len(single):], 120))
+            while len(more) < len(merges):  # any words
+                more.add(''.join(name[b] for b in ''.join(rng.choice(PIECES) for _ in range(rng.integers(1, 5))).encode()))
+            more = [t for t in sorted(more) if len(t) > 1 and set(t) <= set(single)]
+            texts = single + [more[i] for i in rng.permutation(len(more))]
+            rank = {bytes(code[c] for c in t): i for i, t in enumerate(texts)}
+            merges = []
+            for word in list(rank)[len(single):]:  # the last merge that makes this token out of its bytes, if there is one
+                t = [bytes([b]) for b in word]
+                while pairs := [(rank[a + b], i) for i, (a, b) in enumerate(zip(t, t[1:])) if a + b in rank]:
+                    _, i = min(pairs)
+                    if len(t) == 2:
+                        merges.append([''.join(name[b] for b in x) for x in t])
+                        late += max(rank[x] for x in t) > rank[word]
+                    t[i:i + 2] = [t[i] + t[i + 1]]
+            n = len(texts)
+            self.assertLess(len(merges), n - len(single))
+            names = ['<|endoftext|>', '<|im_start|>', '<|im_end|>', '<think>', '</think>']
+            with tempfile.TemporaryDirectory() as d:
+                with open(d + '/tokenizer.json', 'w') as f:
+                    json.dump(dict(
+                        added_tokens=[dict(id=n + i, content=s, special=i < 3) for i, s in enumerate(names)], normalizer=None,
+                        pre_tokenizer=dict(type='Sequence', pretokenizers=split),
+                        model=dict(type='BPE', vocab={t: i for i, t in enumerate(texts)}, merges=merges, ignore_merges=True)), f)
+                with open(d + '/tokenizer_config.json', 'w') as f:
+                    json.dump({}, f)
+                with open(d + '/chat_template.jinja', 'w') as f:
+                    f.write(CHATS['choice'][0])
+                synthetic.large(d + '/m.zdram', seed=seed, text=from_json(d + '/tokenizer.json'), layers=1, experts=0)
+                with zd.Model(d + '/m.zdram', 1) as m:
+                    everything = ''.join(map(chr, rng.permutation(known)))
+                    samples = [everything[i:i + 500] for i in range(0, len(everything), 500)][seed::3]
+                    samples += [b.decode(errors='replace') for b in rank]
+                    for _ in range(1000):
+                        samples.append(''.join(rng.choice(MARKS if rng.random() < .3 else PIECES) for _ in range(rng.integers(0, 40))))
+                    for s in samples:
+                        ids = m.encode(s).tolist()
+                        self.assertEqual(ids, ranked(modern(s, True), rank), repr(s))
+                        self.assertEqual(m.decode_bytes(ids), bytes(b for b in s.encode() if bytes([b]) in rank))
+                    for word, i in rank.items():
+                        self.assertEqual(m.decode_bytes([i]), word)
+                    self.assertEqual(m.chat([dict(role='user', content='yes')]).tolist()[:1], [n + 1])
+        self.assertGreater(late, 0)
 
     def test_hostile_texts(self):
         """Long texts that would take minutes if every mark or name were compared with all others."""

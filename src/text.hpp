@@ -1,6 +1,7 @@
 // Text to tokens and back: byte-level BPE as used by SmolLM2 and Qwen, read from the weight file.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,7 +59,9 @@ struct TextFile {
 // The same for other models. Token numbers: single bytes, the merges, then from `named` on tokens with a name. The bytes
 // of the single byte tokens and the parts of the merges follow (32 bits, 4-byte aligned), then the names and the
 // default system message. The highest bit of the length of a name: the token is ordinary text. split 1: the text is cut
-// as for Qwen 2, after its characters have been composed.
+// as for Qwen 2, after its characters have been composed. 3: as for Qwen 4, where they stay as they are and marks count as
+// letters. There a merge can use later tokens, and its parts can be -1 and the number of a word that no merge makes: only
+// a whole word becomes this token. Those words come last, after the default system message.
 // With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
 // the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
 // that choice. Names of tokens in them are these tokens. The default system message comes last.
@@ -115,7 +118,7 @@ private:
     // Tokens: with names, single bytes from `lowest` on, merges from `first` on.
     int64_t named = 0, lowest = 0, first = 0, merges = 0;
     bool wide = false, modern = false; // modern: some tokens at the end have names
-    enum Rules { GPT2, QWEN, DEEPSEEK } rules = GPT2;
+    enum Rules { GPT2, QWEN, DEEPSEEK, QWEN4 } rules = GPT2;
 
     // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.
@@ -127,6 +130,8 @@ private:
 
     std::vector<uint16_t> table;
     std::vector<uint8_t> high;
+    std::vector<std::string> alone;                    // words that no merge makes
+    std::map<std::string, uint32_t, std::less<>> only; // their tokens
     uint32_t byte[256] = {}; // 1 + token of a byte, 0 if there is none
     std::vector<std::string> names;
     std::vector<bool> spoken; // the token with this name is ordinary text

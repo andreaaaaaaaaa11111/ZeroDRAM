@@ -8,6 +8,8 @@ namespace zd {
 namespace {
 #include "unicode.inc"
 
+constexpr uint32_t NONE = ~0u; // instead of a part
+
 enum Kind { OTHER, LETTER_, NUMBER_, SPACE_, MARK_, SIGN_ };
 
 template <size_t N> bool in(const uint32_t (&t)[N], uint32_t c) { return (std::upper_bound(t, t + N, c) - t) & 1; }
@@ -24,6 +26,8 @@ Kind finer(uint32_t c) {
     if (c < 128) return k == OTHER && c > 32 && c < 127 ? SIGN_ : k;
     return k != OTHER ? k : in(MARK, c) ? MARK_ : in(SIGN, c) ? SIGN_ : OTHER;
 }
+
+Kind marked(uint32_t c) { return finer(c) == MARK_ ? LETTER_ : kind(c); }
 
 // A character of a text.
 struct Char {
@@ -236,7 +240,7 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     modern = format == -1 || format == -2;
     if (modern) {
         const NamedFile* f = reinterpret_cast<const NamedFile*>(p);
-        need(f->bytes == bytes && (f->split == QWEN || f->split == DEEPSEEK) && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
+        need(f->bytes == bytes && (f->split == QWEN || f->split == DEEPSEEK || f->split == QWEN4) && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
              f->names > 0 && int64_t(f->singles) + f->merges <= f->named && int64_t(f->named) + f->names <= vocab);
         wide = true;
         rules = Rules(f->split);
@@ -302,6 +306,18 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         around[2] = around[4] = around[6] = close;
     }
     usual = text();
+    alone.clear();
+    only.clear();
+    if (rules == QWEN4) {
+        std::vector<uint32_t> token;
+        for (int64_t t = first; t < first + merges; t++) {
+            if (part(t, 0) != NONE) continue;
+            need(part(t, 1) == alone.size());
+            alone.push_back(text());
+            token.push_back(uint32_t(t));
+        }
+        for (size_t i = 0; i < alone.size(); i++) only.emplace(alone[i], token[i]);
+    }
     need(at == bytes);
     size_t size = 1024;
     while (size / 4 * 3 < size_t(merges)) size *= 2;
@@ -310,7 +326,9 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     high.assign(merges < 65535 ? 0 : size, 0);
     for (int64_t t = first; t < first + merges; t++) {
         const uint32_t a = part(t, 0), b = part(t, 1);
-        need(a >= lowest && b >= lowest && a < t && b < t);
+        if (rules == QWEN4 && a == NONE) continue;
+        const int64_t limit = rules == QWEN4 ? first + merges : t;
+        need(a >= lowest && b >= lowest && a < limit && b < limit);
         size_t h = slot(a, b);
         while (entry(h)) h = (h + 1) & (size - 1);
         const uint32_t v = uint32_t(t - first) + 1;
@@ -346,6 +364,7 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
 bool Text::same(const Text& o) const {
     return singles && o.singles && named == o.named && lowest == o.lowest && first == o.first && merges == o.merges &&
            wide == o.wide && modern == o.modern && rules == o.rules && names == o.names && spoken == o.spoken &&
+           alone == o.alone &&
            !std::memcmp(singles, o.singles, size_t(first - lowest)) &&
            !std::memcmp(pairs, o.pairs, size_t(merges) * (wide ? 8 : 4));
 }
@@ -360,6 +379,9 @@ uint32_t Text::join(uint32_t a, uint32_t b) const {
 
 // Merges the pair of lowest rank first, the leftmost one of equals, until no pair of neighbours has a token.
 void Text::word(std::string_view s, std::vector<int64_t>& out) const {
+    if (!only.empty()) {
+        if (const auto i = only.find(s); i != only.end()) return out.push_back(i->second);
+    }
     struct Part {
         uint32_t token;
         int prev, next;
@@ -410,7 +432,8 @@ void Text::word(std::string_view s, std::vector<int64_t>& out) const {
 // Calls cut(first, last) for the characters of every word.
 template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
     if (rules == DEEPSEEK) return deepseek(text, cut);
-    const std::vector<Char> c = characters(text);
+    const bool qwen = rules != GPT2;
+    const std::vector<Char> c = characters(text, rules == QWEN4 ? marked : kind);
     const size_t n = c.size() - 1;
     const auto is = [&](size_t i, char x) { return text[c[i].at] == x; };
     // 's 't 're 've 'm 'll 'd: how many characters?
@@ -419,11 +442,11 @@ template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
         static constexpr std::string_view tail[] = {"s", "t", "re", "ve", "m", "ll", "d"};
         for (auto t : tail) {
             const std::string_view x = text.substr(c[i].at + 1, t.size());
-            if (x == t || (rules == QWEN && x.size() == t.size() &&
+            if (x == t || (qwen && x.size() == t.size() &&
                            std::equal(x.begin(), x.end(), t.begin(), [](char a, char b) { return (a | 32) == b; })))
                 return 1 + t.size();
         }
-        return rules == QWEN && text.substr(c[i].at + 1, 2) == "\u017F" ? 2 : 0; // the long s is an s, too
+        return qwen && text.substr(c[i].at + 1, 2) == "\u017F" ? 2 : 0; // the long s is an s, too
     };
     const auto line = [&](size_t i) { return is(i, '\r') || is(i, '\n'); };
     for (size_t i = 0, e; i < n; i = e) {
@@ -435,7 +458,7 @@ template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
         if (const size_t m = k == OTHER ? short_form(i) : 0) {
             e = i + m;
         } else if (k == NUMBER_) { // stands alone
-        } else if (rules == QWEN) {
+        } else if (qwen) {
             // One other character and letters, a space and others with the ends of lines after them, spaces up to the
             // last end of a line, spaces.
             const Kind next = e < n ? c[e].kind : SPACE_;
@@ -507,8 +530,13 @@ void Text::decode(int64_t t, std::string& out) const {
             continue;
         }
         if (n > 510) return;
-        stack[n++] = part(a, 1);
-        stack[n++] = part(a, 0);
+        const uint32_t x = part(a, 0), y = part(a, 1);
+        if (x == NONE) {
+            out += alone[y];
+            continue;
+        }
+        stack[n++] = y;
+        stack[n++] = x;
     }
 }
 
