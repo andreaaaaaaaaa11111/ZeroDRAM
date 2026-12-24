@@ -283,6 +283,10 @@ ARM float vaddvq_f32(__m128 a) { // (0+1)+(2+3)
     a = _mm_hadd_ps(a, a);
     return _mm_cvtss_f32(_mm_hadd_ps(a, a));
 }
+ARM int32_t vaddvq_s32(__m128i a) {
+    a = _mm_hadd_epi32(a, a);
+    return _mm_cvtsi128_si32(_mm_hadd_epi32(a, a));
+}
 ARM __m128 vcvt_f32_f16(__m128i a) { return _mm_cvtph_ps(a); }
 ARM __m128i vcvt_f16_f32(__m128 a) { return _mm_cvtps_ph(a, _MM_FROUND_TO_NEAREST_INT); }
 ARM __m128i vdup_n_f16(float16_t v) { return _mm_set1_epi16(__builtin_bit_cast(int16_t, v)); }

@@ -246,7 +246,7 @@ struct Deep : Decoder {
             const int p = line[size_t(part[i].first)].pos;
             start[i + 1] = start[i] + (p + part[i].count) / f.ratio - p / f.ratio;
         }
-        ready.resize(size_t(start.back()) * size_t(SIZE));
+        ready.resize(size_t(start.back() + 1) * size_t(SIZE));
         z.pool.run(int(part.size()) * tasks, [&](int task, int) {
             Part& q = part[size_t(task / tasks)];
             const bool index = task % tasks == WIDE / STEP;
