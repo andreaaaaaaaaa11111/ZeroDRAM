@@ -163,16 +163,18 @@ void Store::rest() {
 }
 
 // How many pages the buffer should give back. The system takes pages away from its programs when it needs memory: as many as
-// it has taken since the last time, and three times more so that it can stop. A few now and then are normal.
+// it has taken since the last time, and three times more so that it can stop. A few now and then are normal. While the
+// buffer fills up, the system only makes room for it: then it is enough that it does not get larger, which is one page.
 size_t Store::pressure(Clock::time_point now) {
     const int64_t n = displaced() + feigned.load(std::memory_order_relaxed), taken = seen < 0 ? 0 : n - seen;
     const double steps = std::clamp(std::chrono::duration<double>(now - since) / STEP, 1., 10.);
-    const size_t whole = all + away;
+    const size_t whole = all + away, more = used - std::min(used, before);
     seen = n;
     since = now;
+    before = used;
     if (exhausted()) return whole / 8;
     if (double(taken) <= steps * double(std::min<size_t>(16 << 20, whole * size_t(PAGE) / 64))) return 0;
-    return std::min(whole / 8, size_t(4 * taken) / size_t(PAGE));
+    return more * size_t(PAGE) >= size_t(taken) / 4 ? 1 : std::min(whole / 8, size_t(4 * taken) / size_t(PAGE));
 }
 
 // A system without free memory packs pages of its programs, and takes many of this buffer, as most experts are rarely

@@ -127,6 +127,7 @@ private:
     std::chrono::seconds patience{QUIET};
     bool grown = false, busy = false;    // since then; a pass is running
     int64_t seen = -1;                   // displaced() at the time `since`
+    size_t before = 0;                   // and `used`
     Clock::time_point since{};
     static constexpr int QUIET = 10;
     static constexpr std::chrono::milliseconds STEP{100};
