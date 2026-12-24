@@ -280,11 +280,15 @@ class Layer:
             self.K = self.K[:, torch.cat([four, four[-1:] * 0 + B * len(resid) + resid])]
             self.pg, self.pn, self.pc = self.pg[:, resid], self.pn[:, resid], self.pc[four]
 
+    def away(self, M, W):
+        """The experts go back to main memory, which leaves the GPU more room."""
+        self.M, self.W = M.copy_(self.M), W.copy_(self.W)
+
     def m(self, e):
-        return self.M[e].float()
+        return self.M[e].to(dev, non_blocking=True).float()
 
     def d(self, e):
-        return self.W[e].float()
+        return self.W[e].to(dev, non_blocking=True).float()
 
 
 class Loader:
@@ -610,11 +614,15 @@ def run(files, S, train, test, names, o):
     scale = grams.scale.view(-1, 1)
     code = grams.code(o.book)
     es = torch.cat([code.encode((x.float() / scale).view(-1, UNIT).to(dev)).view(-1, 16, 24) for x in et.flatten(0, 1).split(1 << 12)])
-    et = et.flatten(2).flatten(0, 1)
+    if o.parts:  # they wait on the disk
+        disk = torch.from_file(f'{o.parts}/rows', True, et.numel(), dtype=et.dtype)
+        et = disk.copy_(et.flatten())
+    et = et.view(N, 16 * UNIT)
     log(f'n-grams rounded after {time.time() - start:.0f} s')
     size4 = scale.repeat(1, UNIT).flatten().to(dev)
 
     store = lambda: pinned(N, B, D, dtype=half) if o.rows > 640 else torch.empty(N, B, D, dtype=half, device=dev)
+    away = [pinned(E, *x, dtype=half) for x in ((D, 2 * net.hidden), (net.hidden, D))]
     X, Y = store(), store()  # teacher X, student Y
     table, head = files(P + 'embed_tokens.weight').float()[:, resid], files('lm_head.weight').float()[:, resid]
     likely = S['p'].to(dev).clamp(min=0) + o.floor
@@ -708,6 +716,7 @@ def run(files, S, train, test, names, o):
         s['gm'] = s['gm'].gather(1, back[pairs(s['hidden'])])
         s['up1'], s['up2'] = s['up1'][four], s['up2'][four]
         L.reorder(resid, s['hidden'])
+        L.away(*away)
         record = {}
         lap('load')
         if L.K is not None:
@@ -725,6 +734,8 @@ def run(files, S, train, test, names, o):
             q, kind, c, b = saved(fk)
             record.update(gram=(q, kind, c * f(fk.a[0, 0]), b), pg=f(L.pg.flatten()), pc=f((L.pc[:, 0] * L.pn.flatten()[:, None]).T))
             del m, et, es
+            if o.parts:
+                os.remove(f'{o.parts}/rows')
             lap('grams')
         fd, fu, xs, xt, ws, wt = gate(L.first, '1', s)
         lap('gate')
@@ -831,7 +842,7 @@ def run(files, S, train, test, names, o):
             del W, U, xx, xy
         lap('m')
         # the error that is left if the experts of the student work as those of the teacher
-        left = room()
+        left = fs  # takes its place
         for t in CH:
             want = up_(X[t]) + ft[t].float()[:, None] * wt[t][..., None]
             X[t], size[t] = want.to(half), want.square().mean((1, 2))
