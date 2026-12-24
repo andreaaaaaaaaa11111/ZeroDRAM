@@ -241,3 +241,58 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
   both files of about its size in every kind.
 * Digest of the results (bits.cpp) edacbd5107602ae4 on the A100 (all in its memory), with 3 GB + 2 GB and 1 GB + 1 GB, on the Xeon (AVX-512) without a limit and
   with 3 GB, on the Mac (SME2) with 4 GB.
+
+## Dec 24: what is in 2.1, and why
+
+### Speed of the final 30B file (Mac M4, 16 GB)
+
+* bench: prompt of 1,024 tokens 3,433 ms with 4 GB and 3,306 ms with 8 GB, next token 41.5/38.3 ms at 32 and 38.7/39.1 ms at 1,024, opening .93 s. Text of
+  2,707 tokens: first token after 10.8/11.4 s, then 8.1/21.3 tok/s.
+* Whole answers with 2.0, a new process each: 8 GB 15.85 tok/s (first token 1.8 s, 50 MB read per token), 4 GB 15.27 (124 MB), 2 GB 6.87 (338 MB), 1 GB
+  2.80 (776 MB), 400 MB 1.47, 200 MB 1.32. --skip .1: 21.75, 9.57, 3.79 tok/s with 4, 2, 1 GB; KL .0955 instead of .0549, exam .769 instead of .775.
+* Colab: A100 87.9 tok/s, with --gpu-memory 8000/4000/2000 48.6/32.7/19.4; Xeon with 8 threads 14.5.
+
+### Memory that macOS keeps without counting it
+
+* Replacing or unmapping only a PART of an anonymous mapping lowers the footprint of the process, but the old pages stay until the whole VM object is gone.
+  2.0 did this with the buffer for experts: 1.80 GB reported with a limit of 2 GB, 8.25 GB missing on the computer; 10.9 GB with a limit of 4 GB; 10.1 with 8.
+  Remedy: every frame of the buffer is a mapping of its own. A test compares what the system has before and after. Linux was never affected.
+* "Breathing": while pages are taken away by the system (macOS: compressed_lifetime of the task), the buffer gives back four times as much, at most an eighth of
+  itself, looks again after 250 ms, and grows by 1/64 per second after 10 quiet seconds (doubling up to 64 times that). While the buffer grows itself by at least a
+  quarter of what the system took, it is enough that it stops growing (c4db161). Another program that needs 4 GB for 45 s, server at 8 GB: nothing swapped,
+  12 to 15 tok/s meanwhile; without breathing 7.5 GB swapped out and 5.5 to 13 tok/s.
+* Open server, final program (8 questions, tok/s, first token, memory that comes back at the end): see results/raw/large-open-v2.1.0.jsonl.
+
+### Reading the popular experts ahead
+
+* The low 14 bits of an expert's place say how often it is used (format 7). An open server fills its buffer with the most popular ones while nobody asks. Only the
+  empty buffer profits: in the eviction rule popularity and size do not help (simulation decay.py; half-life of 10 passes stays best).
+
+### Models without experts: a few tokens with huge states
+
+* The first token (and some others) of a text has a state with 100 to 1000 times the norm of the others ("massive activations"). With squared errors they rule
+  every fit, and the covariance is so badly conditioned that Cholesky fails. Remedy: weight 1/rms^2 of the state after the layer. For R1 that changed the KL from
+  useless to .09 at the same size.
+* 1,024 sample rows is what 80 GB allow with 8B models and 1,024 tokens each.
+
+### DeepSeek-R1-0528-Qwen3-8B (step 1.35e-5, table 1.1e-5, 1,024 rows, 1,273 s)
+
+* 3,592,101,888 bytes, 3.495 bits per weight. YaRN: the table of cosines is in the file, the engine did not need a change.
+* Unused texts (KL, loss from 1.6958, same first choice, exam from .689): ours .1221, 1.7458, .860, .682; UD-IQ3_XXS 3.40 GB .2120, 1.7629, .820, .659; Q3_K_M 4.12 GB
+  .1166, 1.7229, .871, .677; Q4_K_M 5.02 GB .0342, 1.7085, .926, .697.
+* So for models without experts we save about 13 % of the bytes at equal quality around 3.5 bits, much less than for models with experts. Q4_K_M is a hard
+  opponent there: from 3.5 to 4.9 bits the KL falls by a factor of 3.6, that is 2.5 per bit.
+
+### Nemotron-Cascade-8B
+
+* Same net as Qwen3-8B. Same options give 4.156 bits: its outputs react more strongly. In matrix D of layers 0, 4 and 5 single columns had sums of |numbers| that
+  could leave 32 bits (a sum times 255 above 2^31 - 1); the file writer refused them. fcee2ae: such columns are rounded again with larger steps.
+* Chat: ChatML, " /think" or " /no_think" at the end of every user message, "You are a helpful and harmless assistant." as default system prompt.
+
+### DeepSeek-V4-Flash-0731 (284 B numbers, 166.9 GB)
+
+* large/deepseek.py check: our net gives the same states as the reference code in kernels and in one layer.
+* Statistics with 64 rows; trials of the first layers: step 1e-6 with 3 times as much for the matrices that every token needs. A first run stopped in layer 18
+  ("weights out of range"): `valid` finds such columns and rounds them again with doubled steps.
+* The engine part (kind 3, format 8): src/deep.hpp, src/past.hpp. Records of 32 tokens per block, copies of the running sums every 256 tokens to go back.
+* Tokenizer: the names have the lowest numbers in the original; in our file all names come last, so tokens are renumbered when the file is written.
