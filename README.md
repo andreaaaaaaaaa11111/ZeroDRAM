@@ -3,8 +3,8 @@
 Language models on computers with little memory. *([Italiano](README.it.md))*
 
 ZeroDRAM runs **Qwen3-30B-A3B, a chat model with 30 billion parameters, in 4 GB of memory, or in 2, or in 1**. So a computer with
-8 GB has room left for everything else. On a MacBook Air it writes 15.7 tokens per second with a limit of 4 GB for the whole
-program, 6.5 with 2 GB and 2.5 with 1 GB. The limit changes the speed and never the answer, not by one bit. It does the same for
+8 GB has room left for everything else. On a MacBook Air it writes 18 tokens per second with a limit of 4 GB for the whole
+program, 7.2 with 2 GB and 2.9 with 1 GB. The limit changes the speed and never the answer, not by one bit. It does the same for
 small models: SmolLM2-135M chats with a peak of **6.6 MB**.
 
 It is a program of 1 MB without dependencies, in C++, for Apple chips, other arm64 processors, x86-64 processors with AVX2, and
@@ -16,10 +16,10 @@ NVIDIA GPUs. It has a chat page of its own.
 
 | limit | memory it takes | tokens per second | first token after | read from the SSD per token |
 | --- | --- | --- | --- | --- |
-| 8 GB | 6.1 to 7.4 GB | 26 to 28 | 0.5 to 0.7 s | 22 to 32 MB |
-| 4 GB | 3.8 GB | 15.7 | 1.4 s | 117 MB |
-| 2 GB | 1.7 GB | 6.5 | 1.7 s | 339 MB |
-| 1 GB | 0.7 GB | 2.5 | 1.9 s | 792 MB |
+| 8 GB | 5.1 to 5.7 GB | 27 to 31 | 0.9 to 1.1 s | 46 to 55 MB |
+| 4 GB | 4.0 GB | 17.6 to 18.7 | 1.3 s | 104 MB |
+| 2 GB | 1.8 GB | 7.2 | 1.7 s | 302 MB |
+| 1 GB | 0.9 GB | 2.9 | 1.9 s | 686 MB |
 
 MacBook Air with an M4 and 16 GB. A server that stays open answers eight questions. The memory is what the computer gets back when the
 program ends, with everything: weights, conversations, tokenizer, program. The weights do not go through the cache of the system, so no
@@ -239,9 +239,9 @@ puts tokens of several sessions into one pass. The C interface is [include/zerod
   Qwen3-0.6B, and SmolLM2 with 135M and 360M parameters. Models with other kinds of layers need work.
 * **A compressed model is not the original.** The tables above and in [docs/results.md](docs/results.md) say how far away it is. Small
   models are quick and often wrong, large ones less often.
-* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 792 MB per
+* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 686 MB per
   token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
-* **Long prompts take time.** The 30B model reads 298 tokens of a prompt per second on the MacBook Air with a limit of 4 GB.
+* **Long prompts take time.** The 30B model reads about 300 tokens of a prompt per second on the MacBook Air with a limit of 4 GB.
 * **Measured** on one MacBook Air without a fan and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program
   within 4 GB or less there, but a computer that has only 8 GB was not at hand. The GPU part runs on NVIDIA GPUs only, not on that
   of a Mac.

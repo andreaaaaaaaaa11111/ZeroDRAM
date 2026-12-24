@@ -3,8 +3,8 @@
 Modelli linguistici su computer con poca memoria. *([English](README.md))*
 
 ZeroDRAM esegue **Qwen3-30B-A3B, un modello di chat con 30 miliardi di parametri, in 4 GB di memoria, oppure in 2, o in 1**. Su un
-computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 15,7 token al secondo con un limite di 4 GB per
-l'intero programma, 6,5 con 2 GB e 2,5 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
+computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 18 token al secondo con un limite di 4 GB per
+l'intero programma, 7,2 con 2 GB e 2,9 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
 per i modelli piccoli: SmolLM2-135M chatta con un picco di **6,6 MB**.
 
 È un programma di 1 MB senza dipendenze, in C++, per i chip Apple, altri processori arm64, i processori x86-64 con AVX2 e le
@@ -16,10 +16,10 @@ GPU NVIDIA. Ha una sua pagina di chat.
 
 | limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
 | --- | --- | --- | --- | --- |
-| 8 GB | da 6,1 a 7,4 GB | da 26 a 28 | da 0,5 a 0,7 s | da 22 a 32 MB |
-| 4 GB | 3,8 GB | 15,7 | 1,4 s | 117 MB |
-| 2 GB | 1,7 GB | 6,5 | 1,7 s | 339 MB |
-| 1 GB | 0,7 GB | 2,5 | 1,9 s | 792 MB |
+| 8 GB | da 5,1 a 5,7 GB | da 27 a 31 | da 0,9 a 1,1 s | da 46 a 55 MB |
+| 4 GB | 4,0 GB | da 17,6 a 18,7 | 1,3 s | 104 MB |
+| 2 GB | 1,8 GB | 7,2 | 1,7 s | 302 MB |
+| 1 GB | 0,9 GB | 2,9 | 1,9 s | 686 MB |
 
 MacBook Air con M4 e 16 GB. Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il
 programma finisce, con tutto dentro: pesi, conversazioni, tokenizer, programma. I pesi non passano dalla cache del sistema, quindi lì non
@@ -244,8 +244,8 @@ Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni 
 * **Un modello compresso non è l'originale.** Le tabelle qui sopra e in [docs/results.md](docs/results.md) dicono quanto è lontano. I
   modelli piccoli sono veloci e si sbagliano spesso, quelli grandi meno.
 * **Con poca memoria la velocità la decide l'SSD**, che resta occupato: con un limite di 1 GB il modello da 30 miliardi legge circa
-  792 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
-* **I testi lunghi richiedono tempo.** Sul MacBook Air, con un limite di 4 GB, il modello da 30 miliardi legge 298 token
+  686 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
+* **I testi lunghi richiedono tempo.** Sul MacBook Air, con un limite di 4 GB, il modello da 30 miliardi legge circa 300 token
   al secondo di un testo di partenza.
 * **Misurato** su un MacBook Air senza ventola e su macchine virtuali con Linux. Il Mac ha 16 GB. Il limite tiene il programma entro 4 GB o
   meno anche lì, ma un computer che ne ha solo 8 non era a disposizione. La parte per GPU funziona solo su quelle NVIDIA, non su quella

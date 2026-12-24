@@ -10,7 +10,9 @@ format with a message.
   groups of older tokens, an index that chooses among them, four mixed states, and experts by table. The arithmetic is as strict as
   everywhere: every processor, thread count and limit gives the same bits.
 * `large/deepseek.py` makes such a file from the published weights.
-* **Qwen3-30B-A3B writes faster**: @FAST@ Three things did this, and none of them changes a bit of the results:
+* **Qwen3-30B-A3B writes faster**: about 29 tokens per second instead of 22 with a limit of 8 GB, measured in turns, 18 instead of 15.7
+  with 4 GB, 7.2 instead of 6.5 with 2 GB, and 2.9 instead of 2.5 with 1 GB. Three things did this, and none of them changes a bit of
+  the results:
   * Weights that stay in memory were multiplied in pieces of 512 KB, as if they came from the disk, and all threads waited for each
     other after every piece. Now neighbours are one piece, and the routers and the last matrix are split better, too.
   * The kernels for packed weights got one instruction in place of three for the bits that a block does not store. Small models profit

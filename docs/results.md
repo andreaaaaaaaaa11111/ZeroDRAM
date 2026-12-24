@@ -55,6 +55,14 @@ memory that it still holds at the end, with the conversation.
 | exact-360m (v1.1.0) | smallest | 4 | 14.6 | 9.3 | 1002 (973 to 1088) | 103.87 (102.40 to 189.23) | 118.47 (117.57 to 125.86) |
 | exact-360m-fast (v1.1.0) | none | 8 | 67.0 | 44.9 | 226 (225 to 233) | 3.38 (3.33 to 3.47) | 4.71 (4.68 to 4.81) |
 
+Version 2.2 against 2.1 in turns, three rounds, the next token after 32 in ms ([small-v2.2.0.jsonl](../results/raw/small-v2.2.0.jsonl)):
+
+| file | 1 thread | 4 threads | 8 threads |
+| --- | --- | --- | --- |
+| compact-135m-fast | 4.87 to 3.85 | 1.87 to 1.77 | 1.34 to 1.28 |
+| compact-360m-fast | 12.78 to 10.00 | 4.28 to 3.93 | 3.25 to 2.91 |
+| exact-135m-fast | 2.41 to 2.41 | 1.75 to 1.74 | 1.47 to 1.47 |
+
 Fewer threads need less memory, and more memory for weights gives more speed. With the small compact 135M file:
 
 | file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
@@ -265,10 +273,19 @@ file written again has a divergence of 0.0539, a loss of 1.4707, 91.4% with the 
 
 MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. A server that stays open answers the same eight questions as for the
 small models, one after the other, with up to 150 tokens each. All rows wrote the same texts. Just before, the disk read this file at
-1.7 to 1.8 GB per second. `bench/open.py`, raw results in [large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
+1.7 to 1.8 GB per second. `bench/open.py`, raw results in [large-open-v2.2.0.jsonl](../results/raw/large-open-v2.2.0.jsonl)
+and [large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
 
 | version | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2.2 | 8 GB | 27.9 (20.9 to 30.2) | 1.1 | 5.3 GB | 6.2 GB | 343 | 35 | 55 |
+| 2.2 | 8 GB | 29.6 (23.4 to 34.6) | 1.0 | 5.7 GB | 6.0 GB | 345 | 28 | 46 |
+| 2.2 | 8 GB | 27.4 (20.6 to 36.1) | 1.0 | 5.2 GB | 6.0 GB | 345 | 33 | 53 |
+| 2.2 | 8 GB | 30.7 (20.3 to 34.3) | 0.9 | 5.1 GB | 6.2 GB | 345 | 29 | 47 |
+| 2.2 | 4 GB | 17.6 (13.6 to 19.8) | 1.3 | 3.9 GB | 4.0 GB | 345 | 60 | 104 |
+| 2.2 | 4 GB | 18.7 (12.8 to 20.1) | 1.3 | 4.0 GB | 4.0 GB | 345 | 60 | 104 |
+| 2.2 | 2 GB | 7.2 (5.2 to 8.3) | 1.7 | 1.8 GB | 2.0 GB | 341 | 164 | 302 |
+| 2.2 | 1 GB | 2.9 (2.7 to 3.4) | 1.9 | 0.9 GB | 1.0 GB | 347 | 274 | 686 |
 | 2.1 | 8 GB | 26.0 (23.2 to 30.2) | 0.7 | 6.1 GB | 6.9 GB | 345 | 21 | 32 |
 | 2.1 | 8 GB | 28.1 (23.5 to 30.5) | 0.5 | 7.4 GB | 7.7 GB | 343 | 15 | 22 |
 | 2.1 | 4 GB | 15.7 (11.9 to 17.0) | 1.4 | 3.8 GB | 3.8 GB | 344 | 67 | 117 |
@@ -285,8 +302,9 @@ small models, one after the other, with up to 150 tokens each. All rows wrote th
   the limit was. With less free memory than that the system began to compress and swap, and the answers became slower. Linux was not
   affected. In 2.1 both columns agree.
 * A server starts with the experts that most texts need while nobody asks anything, here for ten seconds before the first question.
-* The two rows with 8 GB are two runs of the same program. How much memory it really takes with such a limit depends on what the other
-  programs of the computer need at that time: when macOS begins to take pages away, the buffer stops growing for a while.
+* How much memory the program really takes with a limit of 8 GB depends on what the other programs of the computer need at that time:
+  when macOS begins to take pages away, the buffer stops growing for a while. During the measurements of 2.2 they needed more than on
+  the day of 2.1. In turns and with the same programs around, 2.1 wrote 21.2 and 22.4 tokens per second, and 2.2 27.4 and 30.7.
 
 With a new process for every answer, version 2.0. The peaks in this table are those that macOS reported, see above:
 
@@ -320,12 +338,13 @@ On a rented computer with an NVIDIA A100 (80 GB) and an Intel Xeon with AVX-512,
 | A100 | `--gpu-memory 4000 --memory 4000` | 19.4 (14.7 to 22.1) | 1,847 | 75 |
 | Xeon, 8 threads, no GPU | none | 14.5 (14.2 to 16.8) | 4,473 |  |
 
-A prompt of 1,024 tokens and the tokens after it (`zerodram bench`):
+A prompt of 1,024 tokens and the tokens after it (`zerodram bench`). The MacBook with version 2.2
+([large-prompt-v2.2.0.jsonl](../results/raw/large-prompt-v2.2.0.jsonl)), the others with 2.0:
 
 |  | limit | prompt | tokens of the prompt per second | next token after 32 | after 1,024 |
 | --- | --- | --- | --- | --- | --- |
-| MacBook Air | 4 GB | 3.4 s | 298 | 41 ms | 39 ms |
-| MacBook Air | 8 GB | 3.3 s | 310 | 38 ms | 39 ms |
+| MacBook Air | 4 GB | 3.2 to 3.7 s | 275 to 318 | 24 ms | 26 ms |
+| MacBook Air | 8 GB | 3.2 to 3.5 s | 295 to 320 | 23 to 24 ms | 26 ms |
 | A100 | none | 0.43 s | 2,400 | 11 ms | 16 ms |
 | A100 | `--gpu-memory 4000` | 0.97 s | 1,060 | 14 ms | 18 ms |
 | Xeon, 8 threads | none | 17.9 s | 57 | 55 ms | 60 ms |
