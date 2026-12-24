@@ -498,7 +498,8 @@ class Engine(Tools):
                 whole = held()
                 press(1 << 30, 200)
                 sizes = [held()]
-                for _ in range(20):
+                # The engine's own look at the system goes on meanwhile. On a slow machine it takes back some of these steps.
+                while len(sizes) < 21 or len(sizes) < 90 and sizes[-1] >= .7 * whole:
                     press(1 << 30, 1100)
                     sizes.append(held())
                 self.assertLess(sizes[2], whole)  # at first a Mac may take pages that the buffer has held

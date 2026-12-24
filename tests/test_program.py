@@ -186,7 +186,8 @@ class Program(unittest.TestCase):
             for q, o in self.questions:
                 ids = write(m, q, float(o[1]), int(o[3]), 100)
                 want.append(m.decode(ids[len(m.chat([dict(role='user', content=q)])):]))
-        # A model that knows as much as the large one is right except where chance chooses.
+        # A model that knows as much as the large one is right except where chance chooses. How many guesses there are depends on
+        # measured times, so that all of them may be right.
         for draft, *limit in ((None,), (path,), (path, '--memory', '3'), (path, '--memory', '3', '--threads', '5'), (other,)):
             tokens = passes = guessed = right = 0
             for (q, options), text in zip(self.questions, want):
@@ -197,7 +198,7 @@ class Program(unittest.TestCase):
                     tokens, passes = tokens + r['tokens'], passes + r['passes']
                     guessed, right = guessed + r['guessed'], right + r['right']
             if draft == path and limit:
-                self.assertLess(right, guessed)
+                self.assertLessEqual(right, guessed)
                 self.assertLess(passes, tokens - 40)
 
 
