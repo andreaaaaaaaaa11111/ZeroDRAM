@@ -237,7 +237,7 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     need(bytes >= int64_t(sizeof(NamedFile)));
     int64_t count, single, at, start, end; // names, single bytes, position, tokens around a message
     const int format = reinterpret_cast<const NamedFile*>(p)->mark;
-    modern = format == -1 || format == -2;
+    modern = format < 0 && format >= -3;
     if (modern) {
         const NamedFile* f = reinterpret_cast<const NamedFile*>(p);
         need(f->bytes == bytes && (f->split == QWEN || f->split == DEEPSEEK || f->split == QWEN4) && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
@@ -295,9 +295,10 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         spoken.push_back(mark);
         need(!names.back().empty());
     }
-    std::string around[9];
-    if (format == -2) {
-        for (auto& s : around) s = text();
+    std::string around[10];
+    if (modern && format < -1) {
+        for (int i = 0; i < 7 - format; i++) around[i] = text();
+        if (format == -2) around[9] = around[0];
     } else {
         const std::string open = names[size_t(start)], close = names[size_t(end)] + "\n";
         around[1] = open + "system\n";
@@ -342,7 +343,8 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         encode(s, true, v);
         return v;
     };
-    opening = tokens(around[0]);
+    opening[0] = tokens(around[0]);
+    opening[1] = tokens(around[9]);
     before[0] = tokens(around[7]);
     before[1] = tokens(around[8]);
     std::string_view head = around[7];
@@ -541,7 +543,7 @@ void Text::decode(int64_t t, std::string& out) const {
 }
 
 std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) const {
-    std::vector<int64_t> out = opening;
+    std::vector<int64_t> out = opening[think && choice()];
     const auto add = [&](const std::vector<int64_t>& v) { out.insert(out.end(), v.begin(), v.end()); };
     const auto message = [&](const Frame& f, std::string_view text) {
         add(f.before);

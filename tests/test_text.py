@@ -1,10 +1,13 @@
 """The tokenizer against a plain implementation, on random vocabularies."""
 import json
+import os
 import re
+import subprocess
 import tempfile
 import time
 import unicodedata
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -21,6 +24,7 @@ MARKS = ['\u0301', '\u0327\u0301', 'a\u0301\u0327', '\u0344', '\u212b', '\u1e9b\
          '\u1112\u1161\u11ab', '\u1112\u1161', '\u11ab', "'\u017f", "'S", "'LL", '\r', '\n\n', '\x85', '\u200b', '\x1c', '\x0b']
 BROKEN = b'\xff', b'a\xc3', b'\xe2\x82', b'\xed\xa0\x80', b'\xf4\x90\x80\x80', b'\xc0\xaf ok'  # not UTF-8
 START, END, EXTRA = 1, 2, 3
+PROGRAM = os.environ.get('ZERODRAM_PROGRAM') or str(Path(zd.__file__).with_name('zerodram'))
 
 
 def is_number(c):
@@ -146,6 +150,12 @@ CHATS = dict(
         {{- '<think>\n\n</think>\n\n' }}
     {%- endif %}
 {%- endif %}""", '', '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n', '<|im_end|>\n<|im_start|>assistant\n<think>\n'),
+    effort=("""{{- '<|im_start|>system\nEffort: ' + ('high' if enable_thinking else 'off') + '.<|im_end|>\n' }}
+{%- for m in messages %}
+    {{- '<|im_start|>' + m.role + '\n' + ('<think></think>' if m.role == 'assistant' else '') + m.content + '<|im_end|>\n' }}
+{%- endfor %}
+{{- '<|im_start|>assistant\n<think>' + ('' if enable_thinking else '</think>') }}""", '',
+            '<|im_end|>\n<|im_start|>assistant\n<think></think>', '<|im_end|>\n<|im_start|>assistant\n<think>'),
     marks=("""{%- if messages[0].role != 'system' %}{{- '<|im_start|>system\nBe good.<|im_end|>\n' }}{%- endif %}
 {%- for m in messages %}
     {{- '<|im_start|>' + m.role + '\n' + m.content }}
@@ -170,7 +180,7 @@ class Tokens(unittest.TestCase):
         long = [('system', 'S {x}'), ('user', 'one'), ('assistant', 'two'), ('user', 'three\n'), ('assistant', '4'), ('user', '5')]
         for name, (template, system, quick, slow) in CHATS.items():
             texts, found = around(template, names)
-            self.assertEqual((found, *texts[7:]), (system, quick, slow), name)
+            self.assertEqual((found, *texts[7:9]), (system, quick, slow), name)
             page = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, extensions=[Generation]).from_string(template)
             for chat in long, long[1:], long[:4], long[1:2]:
                 for think in (False, True)[:1 + bool(slow)]:
@@ -319,7 +329,7 @@ class Tokens(unittest.TestCase):
                 with open(d + '/tokenizer_config.json', 'w') as f:
                     json.dump({}, f)
                 with open(d + '/chat_template.jinja', 'w') as f:
-                    f.write(CHATS['choice'][0])
+                    f.write(CHATS['effort'][0])
                 synthetic.large(d + '/m.zdram', seed=seed, text=from_json(d + '/tokenizer.json'), layers=1, experts=0)
                 with zd.Model(d + '/m.zdram', 1) as m:
                     everything = ''.join(map(chr, rng.permutation(known)))
@@ -333,7 +343,15 @@ class Tokens(unittest.TestCase):
                         self.assertEqual(m.decode_bytes(ids), bytes(b for b in s.encode() if bytes([b]) in rank))
                     for word, i in rank.items():
                         self.assertEqual(m.decode_bytes([i]), word)
-                    self.assertEqual(m.chat([dict(role='user', content='yes')]).tolist()[:1], [n + 1])
+                    texts9, system = around(CHATS['effort'][0], {})
+                    chat = [('system', 'x'), ('user', 'yes'), ('assistant', 'b'), ('user', 'c')]
+                    self.assertEqual(m.chat([dict(role=r, content=c) for r, c in chat]).tolist(),
+                                     m.encode(filled(texts9, system, chat), special=True).tolist())
+                    for think in (False, True):
+                        want = len(m.encode(filled(texts9, system, chat[1:2], think), special=True))
+                        r = subprocess.run([PROGRAM, 'run', d + '/m.zdram', '--json', '--max-tokens', '1', *['--think'] * think, 'yes'],
+                                           capture_output=True, text=True, check=True)
+                        self.assertEqual(json.loads(r.stdout)['prompt_tokens'], want)
         self.assertGreater(late, 0)
 
     def test_hostile_texts(self):

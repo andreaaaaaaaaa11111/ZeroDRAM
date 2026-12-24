@@ -57,7 +57,7 @@ def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
     """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
     first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers of those around the
     messages of a chat like that of Qwen. system: the message in front of a chat without one. frames, for other chats: the
-    nine texts that src/text.hpp describes. rules: how a text is split, 1: like Qwen, 2: like DeepSeek, 3: like Qwen 4, where
+    nine or ten texts that src/text.hpp describes. rules: how a text is split, 1: like Qwen, 2: like DeepSeek, 3: like Qwen 4, where
     a merge can use later tokens, and None instead of a merge is a token for one whole word."""
     byte, number = characters(), {t: i for i, t in enumerate(tokens)}
     singles = len(tokens) - len(merges)
@@ -80,8 +80,8 @@ def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
     body += b''.join(string(name, not special) for _, name, special in names)
     body += b''.join(string(s) for s in (*frames, system))
     body += b''.join(struct.pack('<H', len(t)) + bytes(byte[c] for c in t) for t in words)
-    need(len(frames) in (0, 9), 'nine texts around the messages')
-    mark = -2 if frames else -1
+    need(len(frames) in (0, 9, 10), 'nine or ten texts around the messages')
+    mark = {0: -1, 9: -2, 10: -3}[len(frames)]
     return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, rules, 36 + len(body)) + body
 
 
@@ -93,8 +93,8 @@ def deepseek(first, last):
 
 
 def around(template, names):
-    """The nine texts around the messages of a chat, and the system message of a chat without one, found by filling in the
-    template of the model. names: of the tokens that it uses, like bos_token."""
+    """The texts around the messages of a chat, and the system message of a chat without one, found by filling in the
+    template of the model. They are nine, or ten if a chat with thoughts begins in another way. names: of the tokens that it uses, like bos_token."""
     from jinja2.sandbox import ImmutableSandboxedEnvironment
     world = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.loopcontrols'])
 
@@ -121,8 +121,8 @@ def around(template, names):
             n += 1
         return n
     roles = 'system', 'user', 'assistant', 'user'
-    (start, a, answer, b, plain), (*others, deep) = pieces(*roles), pieces(*roles, think=True)
-    need(others == [start, a, answer, b], 'thoughts change earlier messages')
+    (start, a, answer, b, plain), (other, *others, deep) = pieces(*roles), pieces(*roles, think=True)
+    need(others == [a, answer, b], 'thoughts change earlier messages')
     head, _ = pieces('user')
     n = shared(a, b, head)
     user, after, end, head = head[len(head) - n:], a[:len(a) - n], b[:len(b) - n], head[:len(head) - n]
@@ -135,6 +135,9 @@ def around(template, names):
     elif '<think>' not in deep:
         deep += '<think>\n'  # what the model writes itself
     texts = first, start[len(first):], after, user, '', answer, end, plain, deep
+    if other != start:
+        need(deep and other.endswith(texts[1]), 'thoughts change the system message')
+        texts += other[:len(other) - len(texts[1])],
     for think in (False, True)[:1 + bool(deep)]:
         for chat in roles[1:2], roles[1:], roles:
             said = show(*zip(chat, words), think=think)
@@ -144,7 +147,7 @@ def around(template, names):
 
 def filled(texts, system, chat, think=False):
     """The text of a conversation, as src/text.cpp puts it together."""
-    first, chat = texts[0], list(chat)
+    first, chat = texts[9 if think and len(texts) > 9 else 0], list(chat)
     around = dict(system=texts[1:3], user=texts[3:5], assistant=texts[5:7])
     if system and chat[0][0] != 'system':
         chat.insert(0, ('system', system))

@@ -64,11 +64,12 @@ struct TextFile {
 // a whole word becomes this token. Those words come last, after the default system message.
 // With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
 // the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
-// that choice. Names of tokens in them are these tokens. The default system message comes last.
+// that choice. Names of tokens in them are these tokens. The default system message comes last. With mark -3 there is a
+// tenth text, which stands before the first message if the answer has thoughts.
 struct NamedFile {
-    int32_t mark; // -1 or -2. An older section has a positive number here
+    int32_t mark; // -1, -2 or -3. An older section has a positive number here
     int32_t singles, merges, named, names;
-    int32_t start, end; // 0 with mark -2
+    int32_t start, end; // 0 with marks -2 and -3
     int32_t split;      // Text::Rules
     int32_t bytes;
 };
@@ -143,7 +144,7 @@ private:
     };
 
     Frame frame[3];                          // system, user, assistant
-    std::vector<int64_t> opening, before[2]; // before the first message, and before an answer without and with thoughts
+    std::vector<int64_t> opening[2], before[2]; // before the first message and before an answer, without and with thoughts
     std::string usual;                       // default system message
     bool thoughts = false, deep = false;     // deep: every answer begins inside of thoughts
 };

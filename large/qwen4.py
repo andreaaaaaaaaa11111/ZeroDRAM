@@ -615,7 +615,7 @@ def run(files, S, train, test, names, o):
     log(f'n-grams read after {time.time() - start:.0f} s, sizes {grams.scale.min():.4f} to {grams.scale.max():.4f}')
     scale = grams.scale.view(-1, 1)
     code = grams.code(o.book)
-    es = torch.cat([code.encode((x.float() / scale).view(-1, UNIT).to(dev)).view(-1, 16, 24) for x in et.flatten(0, 1).split(1 << 12)])
+    es = torch.cat([code.encode((x.float() / scale).view(-1, UNIT).to(dev)).view(-1, 16, 24) for x in et.flatten(0, 1).split(1 << 9)])
     if o.parts:  # they wait on the disk
         disk = torch.from_file(f'{o.parts}/rows', True, et.numel(), dtype=et.dtype)
         et = disk.copy_(et.flatten())
