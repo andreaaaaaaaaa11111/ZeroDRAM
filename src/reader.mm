@@ -90,7 +90,7 @@ int picture(NSData* data) {
     const size_t pages = source ? MIN(CGImageSourceGetCount(source), PAGES) : 0;
     NSString* const type = source ? (__bridge NSString*)CGImageSourceGetType(source) : nil;
     const bool many = [type isEqualToString:@"public.tiff"]; // in other files these are smaller versions, or a film
-    if (!pages) return refuse(@"this picture cannot be opened");
+    if (!pages) return refuse(@"this file cannot be read");
     for (size_t i = 0; i < (many ? pages : 1); i++) @autoreleasepool {
             // Turned as the camera was held, and not larger than useful.
             NSDictionary* const how = @{
@@ -171,6 +171,9 @@ int main(int n, char** v) {
             fputs("zerodram-reader NAME < FILE\n", stderr);
             return 2;
         }
+        // The recognition asks for the working folder. It might be one that macOS lets a program open only with the user's
+        // permission (the desktop, the documents), and this one needs none of them.
+        chdir("/");
         // A file may come from anywhere: this process cannot use the network, and does not live long. It can write only to
         // its own cache, where the system puts the text recognition when it has prepared it for this computer.
         char* problem = nullptr;

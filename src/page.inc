@@ -4,170 +4,208 @@ R"page(<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ZeroDRAM</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230f3527'/%3E%3Cpath fill='%23e9b949' d='M3 3h2v2H3zM7 3h2v2H7zM11 7h2v2h-2zM3 11h2v2H3z'/%3E%3Cpath fill='%23397158' d='M11 3h2v2h-2zM3 7h2v2H3zM7 7h2v2H7zM7 11h2v2H7zM11 11h2v2h-2z'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.5' fill='%2322604a'/%3E%3Cpath fill='%23f0c25c' d='M3 3h2.600v2.600H3zM6.700 6.700h2.600v2.600H6.700zM10.400 3H13v2.600h-2.600zM3 10.400h2.600V13H3z'/%3E%3Cpath fill='%235d8f7c' d='M6.700 3h2.600v2.600H6.700zM3 6.700h2.600v2.600H3zM10.400 6.700H13v2.600h-2.600zM6.700 10.400h2.600V13H6.700zM10.400 10.400H13V13h-2.600z'/%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: light;
-  --board: #f1f5f3; --panel: #fbfdfc; --chip: #e3ebe7; --line: #ccd8d2; --ink: #11201a; --dim: #54665d;
-  --accent: #0b6448; --on: #ffffff; --lit: #b8780c; --cell: #d5dfda; --hot: #4a2c00; --bad: #a8261c; --good: #0b6448;
+  --board: #faf8f3; --panel: #f4f1e9; --box: #ffffff; --chip: #ebe7dc; --line: #dfd9cb; --ink: #24221d; --dim: #6b665a;
+  --accent: #22604a; --on: #ffffff; --lit: #c08a2b; --cell: #e2dccd; --hot: #4a2c00; --bad: #a3372b; --good: #22604a;
+  --shade: 0 1px 2px #3b34200f, 0 8px 28px #3b342014;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --serif: ui-serif, "New York", "Iowan Old Style", Charter, "Source Serif 4", "Noto Serif", Georgia, serif;
 }
 :root[data-look=dark] {
   color-scheme: dark;
-  --board: #10231c; --panel: #0b1915; --chip: #1b352b; --line: #2a4a3d; --ink: #e9f1ec; --dim: #93aca0;
-  --accent: #e9b949; --on: #221803; --lit: #c9962c; --cell: #1a3329; --hot: #fff1c9; --bad: #ff9a8b; --good: #7fd6ab;
+  --board: #262523; --panel: #1f1e1c; --box: #31302d; --chip: #3a3834; --line: #45423c; --ink: #edeae3; --dim: #aaa498;
+  --accent: #8bcbb0; --on: #10271d; --lit: #d9a441; --cell: #3b3934; --hot: #fff1c9; --bad: #f0998b; --good: #8bcbb0;
+  --shade: 0 1px 2px #0003, 0 8px 28px #0005;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
-body { margin: 0; background: var(--board); color: var(--ink); font: 16px/1.55 var(--sans); overflow: hidden; }
+body { margin: 0; background: var(--board); color: var(--ink); font: 15px/1.5 var(--sans); overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; }
-button { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 8px; }
+button { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 9px; }
 button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-a { color: var(--accent); text-underline-offset: 2px; }
-svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round;
+a { color: inherit; text-decoration-color: var(--dim); text-underline-offset: 2px; }
+svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
   stroke-linejoin: round; flex: none; display: block; }
 .icon { display: inline-grid; place-items: center; width: 34px; height: 34px; color: var(--dim); flex: none; }
 .icon:hover:not(:disabled), .icon[aria-pressed=true] { background: var(--chip); color: var(--ink); }
 .small { font-size: 13px; color: var(--dim); line-height: 1.45; }
-.num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.num { font-variant-numeric: tabular-nums; }
 .grow { flex: 1; min-width: 0; }
 [hidden] { display: none !important; }
 
 #app { display: flex; height: 100dvh; }
 #side, #engine { background: var(--panel); display: flex; flex-direction: column; flex: none; min-height: 0; }
-#side { width: 264px; border-right: 1px solid var(--line); }
-#engine { width: 316px; border-left: 1px solid var(--line); overflow-y: auto; }
+#side { width: 268px; border-right: 1px solid var(--line); }
+#engine { width: 312px; border-left: 1px solid var(--line); overflow-y: auto; }
 #app.noside #side, #app.noengine #engine { display: none; }
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 
-#side > header { display: flex; align-items: center; gap: 10px; padding: 14px 12px 10px 16px; }
-#side b { font: 600 17px var(--mono); letter-spacing: -.03em; }
-#logo { width: 22px; height: 22px; }
-#new { display: flex; align-items: center; gap: 10px; margin: 2px 12px 8px; padding: 9px 12px; background: var(--chip);
-  font-weight: 550; }
-#new:hover { background: var(--line); }
-#find { margin: 0 12px 6px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: none;
-  font-size: 14px; }
-#talks { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
-#talks h2 { font: 500 12px var(--sans); color: var(--dim); margin: 14px 8px 4px; }
-.talk { display: flex; align-items: center; border-radius: 8px; }
-.talk > button:first-child { flex: 1; min-width: 0; text-align: left; padding: 7px 8px; font-size: 14.5px; white-space: nowrap;
+#side > header { display: flex; align-items: center; gap: 9px; padding: 12px 10px 10px 16px; }
+#side > header b { font: 600 19px var(--serif); letter-spacing: -.01em; }
+.logo { width: 20px; height: 20px; flex: none; }
+.entry { display: flex; align-items: center; gap: 10px; margin: 0 8px 2px; padding: 7px 10px; text-align: left; }
+.entry:hover, .entry.now { background: var(--chip); }
+.entry .num { margin-left: auto; font-size: 12.5px; color: var(--dim); }
+#find { margin: 8px 12px 4px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 9px; background: none; font-size: 14px; }
+#talks { flex: 1; overflow-y: auto; padding: 2px 8px 12px; }
+#talks h2 { font: 500 12px var(--sans); color: var(--dim); margin: 14px 10px 4px; }
+.talk { display: flex; align-items: center; border-radius: 9px; }
+.talk > button:first-child { flex: 1; min-width: 0; text-align: left; padding: 6px 10px; font-size: 14px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
+.talk > input { padding: 5px 9px; border: 1px solid var(--accent); border-radius: 9px; background: var(--box); font-size: 14px; }
 .talk:hover, .talk.now { background: var(--chip); }
-.talk .icon { width: 28px; height: 28px; opacity: 0; }
-.talk:hover .icon, .talk:focus-within .icon { opacity: 1; }
-.talk .icon:hover { background: var(--line); }
+.talk .icon { width: 26px; height: 28px; display: none; }
+.talk:hover .icon, .talk:focus-within .icon { display: inline-grid; }
 .talk svg.i { width: 15px; height: 15px; }
-#side > footer { display: flex; align-items: center; gap: 2px; padding: 8px 12px; border-top: 1px solid var(--line); }
+#side > footer { display: flex; align-items: center; gap: 2px; padding: 8px 10px; border-top: 1px solid var(--line); }
+#side > footer .small { padding-right: 6px; }
 
-#bar { display: flex; align-items: center; gap: 4px; padding: 9px 12px; min-height: 53px; }
-#model { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-weight: 600; min-width: 0; }
-#model:hover { background: var(--chip); }
-#model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#model svg.i { width: 14px; height: 14px; color: var(--dim); }
-#used { padding: 0 8px; white-space: nowrap; }
+#bar { display: flex; align-items: center; gap: 4px; padding: 9px 12px; min-height: 52px; }
+#title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--dim); padding: 0 6px; }
+#used { display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 10px; font-size: 13px; color: var(--dim); white-space: nowrap; }
+#used:hover, #used[aria-pressed=true] { background: var(--chip); color: var(--ink); }
 
-#log { flex: 1; overflow-y: auto; padding: 8px 20px 28px; scroll-behavior: auto; overflow-anchor: none; }
-.m { max-width: 780px; margin: 0 auto; }
-.m.user { display: flex; flex-direction: column; align-items: flex-end; padding: 18px 0 6px; }
-.m.user .said { background: var(--chip); padding: 10px 16px; border-radius: 16px 16px 4px 16px; max-width: 88%;
-  white-space: pre-wrap; overflow-wrap: anywhere; }
-.m.assistant { padding: 10px 0 6px; }
+#log { flex: 1; overflow-y: auto; padding: 8px 22px 28px; scroll-behavior: auto; overflow-anchor: none; }
+.m, .shop { max-width: 740px; margin: 0 auto; }
+.m.user { display: flex; flex-direction: column; align-items: flex-end; padding: 20px 0 4px; }
+.m.user .said { background: var(--chip); padding: 10px 16px; border-radius: 18px; max-width: 86%; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.m.user textarea.said { width: 100%; max-width: 100%; border: 1px solid var(--accent); background: var(--box); resize: vertical; outline: 0; }
+.m.assistant { padding: 12px 0 6px; }
 .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; min-height: 30px; margin-top: 4px; }
 .tools .icon { width: 28px; height: 28px; }
 .tools svg.i { width: 15px; height: 15px; }
 .tools .small { margin-left: 8px; }
-.m.user .tools { opacity: 0; }
-.m.user:hover .tools, .m.user:focus-within .tools, .m.user .tools.many { opacity: 1; }
-.which { display: inline-flex; align-items: center; font: 12.5px var(--mono); color: var(--dim); }
+.m .tools { opacity: 0; transition: opacity .15s; }
+.m:hover .tools, .m:focus-within .tools, .m:last-child .tools, .m .tools.many { opacity: 1; }
+.which { display: inline-flex; align-items: center; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .which .icon { width: 22px; }
-.file { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px;
-  font-size: 13.5px; background: var(--panel); max-width: 100%; }
-.file svg.i { width: 15px; height: 15px; color: var(--dim); }
-.file .icon { width: 22px; height: 22px; }
-.files { display: flex; flex-wrap: wrap; gap: 6px; }
-.m .files { margin-bottom: 6px; justify-content: flex-end; }
-.problem { color: var(--bad); font-size: 14.5px; margin: 6px 0; }
+.files { display: flex; flex-wrap: wrap; gap: 8px; }
+.file { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 7px 8px 7px 11px;
+  background: var(--box); max-width: 270px; text-align: left; }
+.file b { display: block; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .small { display: block; font-size: 12px; }
+.file svg.i { color: var(--dim); }
+.file img { width: 38px; height: 38px; object-fit: cover; border-radius: 7px; margin: -2px 0 -2px -4px; }
+.file .icon { width: 24px; height: 24px; }
+.file .icon svg.i { width: 14px; height: 14px; }
+.file .track { margin-top: 5px; }
+.file.bad { border-color: var(--bad); } .file.bad .small { color: var(--bad); }
+button.file:hover { border-color: var(--dim); }
+.m .files { margin-bottom: 8px; justify-content: flex-end; }
+.problem { color: var(--bad); font-size: 14px; margin: 6px 0; }
 .wait { display: grid; gap: 7px; max-width: 320px; padding: 10px 0; }
 .track { height: 4px; border-radius: 2px; background: var(--cell); overflow: hidden; }
-.track i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-.dots { display: inline-flex; gap: 4px; padding: 9px 0; }
-.dots i { width: 7px; height: 7px; background: var(--lit); animation: blink 1.2s infinite; }
+.track i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.track.busy i { width: 34%; animation: slide 1.3s ease-in-out infinite alternate; }
+.dots { display: inline-grid; grid-template-columns: repeat(3, 6px); gap: 3px; padding: 9px 0; }
+.dots i { width: 6px; height: 6px; border-radius: 1.5px; background: var(--lit); animation: blink 1.2s infinite; }
 .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
 @keyframes blink { 0%, 70%, 100% { opacity: .25; } 35% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { *, .dots i { animation: none; transition: none !important; } }
+@keyframes slide { from { transform: translateX(-20%); } to { transform: translateX(215%); } }
+@media (prefers-reduced-motion: reduce) { *, .dots i, .track.busy i { animation: none; transition: none !important; } }
 
-details.thoughts { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin: 4px 0 12px; color: var(--dim);
-  font-size: 14.5px; }
-details.thoughts summary { cursor: pointer; font-weight: 500; }
+details.thoughts { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin: 4px 0 12px; color: var(--dim); }
+details.thoughts .text { font: 14.5px/1.6 var(--sans); }
+details.thoughts summary { cursor: pointer; font-size: 14px; }
 
+.text { overflow-wrap: anywhere; font: 16.5px/1.65 var(--serif); }
 .text > :first-child { margin-top: 0; } .text > :last-child { margin-bottom: 0; }
-.text { overflow-wrap: anywhere; }
-.text p, .text li { white-space: pre-line; } .text p { margin: .75em 0; } .text h1, .text h2, .text h3, .text h4 { line-height: 1.3; margin: 1.3em 0 .5em; font-weight: 650; }
-.text h1 { font-size: 1.4em; } .text h2 { font-size: 1.22em; } .text h3 { font-size: 1.08em; } .text h4 { font-size: 1em; }
+.text p, .text li { white-space: pre-line; } .text p { margin: .75em 0; }
+.text h1, .text h2, .text h3, .text h4 { line-height: 1.3; margin: 1.3em 0 .5em; font-weight: 650; }
+.text h1 { font-size: 1.36em; } .text h2 { font-size: 1.2em; } .text h3 { font-size: 1.07em; } .text h4 { font-size: 1em; }
 .text ul, .text ol { padding-left: 1.6em; margin: .6em 0; } .text li { margin: .25em 0; }
 .text li > p { margin: .4em 0; } .text li::marker { color: var(--dim); }
 .text blockquote { margin: .8em 0; padding: 0 0 0 14px; border-left: 3px solid var(--line); color: var(--dim); }
 .text hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
-.text code { font: .88em var(--mono); background: var(--chip); padding: .15em .38em; border-radius: 5px; }
+.text code { font: .84em var(--mono); background: var(--chip); padding: .15em .38em; border-radius: 5px; }
 .scroll { overflow-x: auto; margin: .9em 0; }
-.text table { border-collapse: collapse; font-size: .94em; font-variant-numeric: tabular-nums; }
-.text th, .text td { border-bottom: 1px solid var(--line); padding: 6px 14px 6px 0; text-align: left; vertical-align: top; }
+.text table { border-collapse: collapse; font: 14.5px/1.5 var(--sans); font-variant-numeric: tabular-nums; }
+.text th, .text td { border-bottom: 1px solid var(--line); padding: 7px 16px 7px 0; text-align: left; vertical-align: top; }
 .text th { font-weight: 600; } .text .right { text-align: right; } .text .center { text-align: center; }
-.code { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: .9em 0; overflow: hidden; }
-.code > div { display: flex; align-items: center; padding: 2px 4px 2px 14px; border-bottom: 1px solid var(--line);
-  font: 12.5px var(--mono); color: var(--dim); }
-.code pre { margin: 0; padding: 12px 14px; overflow-x: auto; }
-.code code { background: none; padding: 0; font: 13.5px/1.55 var(--mono); }
+.code { background: var(--box); border: 1px solid var(--line); border-radius: 12px; margin: .9em 0; overflow: hidden; }
+.code > div { display: flex; align-items: center; padding: 2px 4px 0 14px; font: 12.5px var(--sans); color: var(--dim); }
+.code pre { margin: 0; padding: 6px 14px 13px; overflow-x: auto; }
+.code code { background: none; padding: 0; font: 13px/1.6 var(--mono); }
 .code .k { color: var(--accent); font-weight: 600; } .code .s { color: var(--good); } .code .n { color: var(--lit); }
 .code .c { color: var(--dim); font-style: italic; }
-:root[data-look=light] .code .s { color: #7a4c00; } :root[data-look=light] .code .n { color: #1d4f91; }
-math { font: 1.08em "STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Sans Math", math; } math[display=block] { margin: .8em 0; overflow-x: auto; overflow-y: hidden; }
+:root[data-look=light] .code .s { color: #8a4b12; } :root[data-look=light] .code .n { color: #2f4f86; }
+math { font: 1.08em "STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Sans Math", math; }
+math[display=block] { margin: .8em 0; overflow-x: auto; overflow-y: hidden; }
 
-#start { max-width: 780px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; justify-content: center;
-  gap: 30px; padding: 12px 0; }
-#start h1 { font: 600 clamp(26px, 4.4vw, 40px)/1.12 var(--mono); letter-spacing: -.045em; margin: 0; text-wrap: balance; }
-.scale { display: grid; gap: 10px; }
-.scale div { display: grid; grid-template-columns: 1fr; gap: 5px; }
-.scale p { margin: 0; display: flex; gap: 10px; align-items: baseline; font-size: 14.5px; color: var(--dim); }
-.scale p b { font: 600 20px var(--mono); letter-spacing: -.03em; color: var(--ink); }
-.scale i { display: block; height: 10px; border-radius: 2px; background: var(--cell); min-width: 3px; transition: width .4s; }
-.scale .mine i { background: var(--lit); }
-.ideas { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px; }
-.ideas button { text-align: left; border: 1px solid var(--line); padding: 11px 14px; border-radius: 10px; font-size: 14.5px;
-  line-height: 1.4; }
-.ideas button:hover { background: var(--chip); }
+/* nothing written yet: the question stands in the middle */
+main.empty { justify-content: center; }
+main.empty #bar { position: absolute; inset: 0 0 auto; }
+main.empty #log { flex: none; overflow: visible; padding-bottom: 26px; }
+main:not(.empty) #ideas, main.models #ask, main.models #hint { display: none; }
+main.empty #hint { position: absolute; inset: auto 0 0; }
+#start { text-align: center; }
+#start h1 { font: 400 clamp(27px, 4vw, 38px)/1.2 var(--serif); letter-spacing: -.015em; margin: 0; display: flex; align-items: center;
+  justify-content: center; gap: 14px; text-wrap: balance; }
+#start .logo { width: 28px; height: 28px; }
+#start p { margin: 10px 0 0; }
+#ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 16px 20px 9vh; }
+#ideas button { border: 1px solid var(--line); padding: 6px 13px; font-size: 14px; color: var(--dim); }
+#ideas button:hover { background: var(--chip); color: var(--ink); }
 
-#ask { max-width: 820px; width: calc(100% - 32px); margin: 0 auto; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 16px; padding: 8px 8px 8px; }
-#ask:focus-within { border-color: var(--accent); }
+#ask { max-width: 768px; width: calc(100% - 32px); margin: 0 auto; background: var(--box); border: 1px solid var(--line);
+  border-radius: 20px; padding: 10px; box-shadow: var(--shade); }
+#ask:focus-within { border-color: color-mix(in srgb, var(--dim) 55%, var(--line)); }
 #ask.drop { outline: 2px dashed var(--accent); outline-offset: 3px; }
-#text { display: block; width: 100%; resize: none; border: 0; outline: 0; background: none; padding: 6px 10px 8px;
-  max-height: 38dvh; line-height: 1.5; }
+#text { display: block; width: 100%; resize: none; border: 0; outline: 0; background: none; padding: 5px 8px 10px;
+  max-height: 38dvh; font-size: 16px; line-height: 1.5; }
 #text::placeholder { color: var(--dim); }
-#ask .files:not(:empty) { padding: 4px 6px 8px; }
+#ask .files:not(:empty) { padding: 2px 4px 10px; }
 #ask .row { display: flex; align-items: center; gap: 2px; }
-.pill { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px; font-size: 13.5px; color: var(--dim);
-  white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; font-size: 13.5px; color: var(--dim);
+  white-space: nowrap; min-width: 0; }
 .pill:hover { background: var(--chip); color: var(--ink); }
-.pill[aria-pressed=true] { color: var(--accent); background: var(--chip); font-weight: 550; }
+.pill[aria-pressed=true] { color: var(--accent); }
 .pill svg.i { width: 16px; height: 16px; }
-#go { width: 36px; height: 36px; background: var(--accent); color: var(--on); display: grid; place-items: center;
+#model span { overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+#model svg.i { width: 13px; height: 13px; }
+#room { padding: 0 6px; }
+#go { width: 34px; height: 34px; background: var(--accent); color: var(--on); display: grid; place-items: center;
   border-radius: 10px; margin-left: 6px; flex: none; }
 #go:disabled { background: var(--chip); color: var(--dim); opacity: 1; }
-#hint { text-align: center; padding: 7px 16px 10px; margin: 0; font-size: 12.5px; }
+#hint { text-align: center; padding: 7px 16px 10px; margin: 0; font-size: 12px; }
 
-#engine > header { display: flex; align-items: center; padding: 14px 10px 6px 18px; font-weight: 600; }
-#engine section { padding: 12px 18px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.menu { position: fixed; z-index: 6; background: var(--box); border: 1px solid var(--line); border-radius: 14px; padding: 6px;
+  box-shadow: var(--shade); width: min(330px, calc(100vw - 24px)); max-height: 60dvh; overflow-y: auto; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; }
+.menu button:hover:not(:disabled) { background: var(--chip); }
+.menu b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 4px; }
+.menu svg.i { width: 16px; height: 16px; color: var(--accent); }
+
+.shop { padding: 10px 0 30px; }
+.shop h1 { font: 400 30px/1.2 var(--serif); letter-spacing: -.01em; margin: 0 0 6px; }
+.shop h2 { font: 500 13px var(--sans); color: var(--dim); margin: 28px 0 0; }
+.card { display: flex; gap: 18px; align-items: flex-start; padding: 18px 0; border-bottom: 1px solid var(--line); }
+.card h3 { font: 600 16px var(--sans); margin: 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
+.card p { margin: 4px 0 0; }
+.card .track { margin: 12px 0 4px; }
+.card .acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.main, .plain { padding: 7px 15px; border-radius: 10px; font-weight: 500; white-space: nowrap; }
+.main { background: var(--accent); color: var(--on); }
+.plain { border: 1px solid var(--line); }
+.plain:hover:not(:disabled) { background: var(--chip); }
+.using { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 14px; padding: 7px 4px; }
+
+#engine > header { display: flex; align-items: center; padding: 9px 9px 2px 18px; font-weight: 600; min-height: 52px; }
+#engine section { padding: 12px 18px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
 #engine section:last-child { border: 0; }
-#engine h3 { margin: 0; font: 550 14px var(--sans); display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-#engine h3 .num { font-weight: 500; font-size: 13px; color: var(--dim); }
-.big { font: 600 30px/1 var(--mono); letter-spacing: -.05em; }
-.big small { font: 500 14px var(--sans); letter-spacing: 0; color: var(--dim); }
-.bar { height: 10px; background: var(--cell); border-radius: 2px; position: relative; }
-.bar i { position: absolute; inset: 0 auto 0 0; background: var(--lit); border-radius: 2px; transition: width .4s; }
+#engine h3 { margin: 0; font: 500 14px var(--sans); display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+#engine h3 .num { font-size: 13px; color: var(--dim); }
+.big { font: 400 32px/1.05 var(--serif); letter-spacing: -.02em; }
+.big small { font: 14px var(--sans); letter-spacing: 0; color: var(--dim); }
+.bar { height: 8px; background: var(--cell); border-radius: 3px; position: relative; }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--lit); border-radius: 3px; transition: width .4s; }
 .bar u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
 input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0; }
 .ends { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--dim); }
@@ -175,49 +213,60 @@ input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0; }
 #rate { width: 100%; height: 44px; display: block; }
 .facts { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13.5px; margin: 0; }
 .facts select { border: 0; background: none; padding: 0; text-align: right; font: inherit; cursor: pointer; }
-.facts dt { color: var(--dim); } .facts dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 13px; }
-.link { justify-self: start; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+.facts dt { color: var(--dim); } .facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.link { justify-self: start; color: var(--dim); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+.link:hover { color: var(--ink); }
 
-dialog { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); padding: 0;
-  width: min(520px, calc(100vw - 32px)); max-height: 84dvh; }
-dialog::backdrop { background: #04100b99; }
-dialog > header { display: flex; align-items: center; padding: 14px 12px 6px 20px; font-weight: 600; }
+dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--box); color: var(--ink); padding: 0;
+  width: min(520px, calc(100vw - 32px)); max-height: 84dvh; box-shadow: var(--shade); }
+dialog.wide { width: min(760px, calc(100vw - 32px)); }
+dialog::backdrop { background: #1512094d; }
+dialog > header { display: flex; align-items: center; padding: 12px 10px 4px 20px; font-weight: 600; overflow-wrap: anywhere; }
 dialog > .in { padding: 4px 20px 20px; display: grid; gap: 14px; }
+dialog > .in > p { margin: 0; }
 dialog label { display: grid; gap: 5px; font-size: 14.5px; }
 dialog label span { display: flex; justify-content: space-between; }
-dialog textarea, dialog input:not([type=range]) { border: 1px solid var(--line); border-radius: 8px; background: var(--board);
+dialog textarea, dialog input:not([type=range]) { border: 1px solid var(--line); border-radius: 9px; background: var(--board);
   padding: 8px 11px; width: 100%; }
 dialog textarea { min-height: 84px; resize: vertical; }
+dialog pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono); max-height: 60dvh; overflow-y: auto;
+  background: var(--board); border-radius: 10px; padding: 12px 14px; }
+dialog .acts { display: flex; justify-content: flex-end; gap: 8px; }
+dialog form > .main { justify-self: end; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
-.choice { display: flex; align-items: center; gap: 12px; text-align: left; border: 1px solid var(--line); padding: 11px 14px;
-  border-radius: 10px; width: 100%; }
-.choice:hover:not(:disabled) { background: var(--chip); }
-.choice.now { border-color: var(--accent); }
-.choice b { display: block; font-weight: 600; overflow-wrap: anywhere; }
-.main { background: var(--accent); color: var(--on); padding: 9px 18px; border-radius: 10px; font-weight: 600; justify-self: end; }
-#veil { display: none; position: fixed; inset: 0; background: #04100b80; z-index: 4; }
+#veil { display: none; position: fixed; inset: 0; background: #15120966; z-index: 4; }
+
+/* in the app for the Mac the page reaches up to the three buttons of the window */
+.app #side > header, .app #bar { cursor: default; user-select: none; -webkit-user-select: none; }
+.app #side > header { padding-top: 36px; }
+.app #app.noside #bar { padding-left: 84px; }
+.app.full #side > header { padding-top: 12px; }
+.app.full #app.noside #bar { padding-left: 12px; }
 
 @media (max-width: 1120px) {
-  #engine { position: fixed; inset: 0 0 0 auto; z-index: 5; max-width: 92vw; box-shadow: 0 0 40px #0006; }
+  #engine { position: fixed; inset: 0 0 0 auto; z-index: 5; max-width: 92vw; box-shadow: var(--shade); }
   #app:not(.noengine) ~ #veil { display: block; }
 }
 @media (max-width: 760px) {
-  #side { position: fixed; inset: 0 auto 0 0; z-index: 5; max-width: 86vw; box-shadow: 0 0 40px #0006; }
+  #side { position: fixed; inset: 0 auto 0 0; z-index: 5; max-width: 86vw; box-shadow: var(--shade); }
   #app:not(.noside) ~ #veil { display: block; }
-  #log { padding: 4px 14px 20px; } #ask { width: calc(100% - 16px); }
-  #used, #hint { display: none; } #ask { margin-bottom: max(8px, env(safe-area-inset-bottom)); }
-  .m.user .tools, .talk .icon { opacity: 1; }
-  .pill span { display: none; }
+  #log { padding: 4px 16px 20px; } #ask { width: calc(100% - 16px); margin-bottom: max(8px, env(safe-area-inset-bottom)); }
+  #hint { display: none; }
+  .m .tools { opacity: 1; } .talk .icon { display: inline-grid; }
+  .pill.words span { display: none; } #model span { max-width: 130px; }
+  .card { flex-direction: column; gap: 12px; }
+  .app #bar { padding-left: 84px; }
 }
 </style>
 </head>
 <body>
 <div id="app">
   <nav id="side"></nav>
-  <main>
+  <main id="main">
     <header id="bar"></header>
     <div id="log" role="log" tabindex="-1"></div>
     <form id="ask"></form>
+    <div id="ideas"></div>
     <p id="hint" class="small"></p>
   </main>
   <aside id="engine"></aside>
@@ -231,40 +280,104 @@ const WORDS = {
   en: {
     chats: 'Chats', new: 'New chat', find: 'Search chats', today: 'Today', week: 'Last 7 days', older: 'Older', rename: 'Rename',
     remove: 'Delete', export: 'Save as Markdown', look: 'Light or dark', wipe: 'Delete all chats', side: 'Chat list', motor: 'Engine',
-    temporary: 'Temporary chat: it is not kept', write: 'Write a message', send: 'Send', stop: 'Stop', attach: 'Add text files',
+    temporary: 'Temporary chat: it is not kept', write: 'Write a message', send: 'Send', stop: 'Stop', broken: 'This document cannot be opened.', attach: 'Add files',
     settings: 'Settings of the answers', think: 'Think first', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
     copy: 'Copy', copied: 'Copied', again: 'Another answer', edit: 'Edit', before: 'Previous version', next: 'Next version',
     thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.',
     full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
-    model: 'Model', models: 'Choose a model', none: 'No model is open', nofile: 'There is no weight file in this folder.', opening: 'Opening the model', memory: 'Memory of the program',
+    model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
     rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
     temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
-    ondisk: 'weights on the disk', inmemory: 'memory in use', sure: 'Delete all chats on this computer?', big: '{0} is too large or not a text.', billion: '{0} billion', million: '{0} million',
-    headline: ['{0} billion weights in {1} of memory', '{0} million weights in {1} of memory'],
-    ideas: ['Explain in simple words how a neural network learns', 'Write a Python function that finds the duplicates in a folder, with a short test', 'Compare three ways to cool a small house in summer, in a table', 'Plan a week of dinners for two with few ingredients'],
+    sure: 'Delete all chats on this computer?', billion: '{0} billion', million: '{0} million',
+
+    ideas: [['Explain', 'Explain in simple words how a neural network learns'], ['Write code', 'Write a Python function that finds the duplicates in a folder, with a short test'], ['Compare', 'Compare three ways to cool a small house in summer, in a table'], ['Plan', 'Plan a week of dinners for two with few ingredients']],
+    more: 'More models',
+    download: 'Download',
+    resume: 'Go on',
+    pause: 'Pause',
+    use: 'Use',
+    using: 'In use',
+    erase: 'Delete the file',
+    erasing: 'Delete {0}? This frees {1} of the disk. You can download it again.',
+    erasemine: 'Delete {0}? This frees {1} of the disk and cannot be undone.',
+    checking: 'Checking the file',
+    left: '{0} left',
+    room: '{0} free on the disk',
+    noroom: 'There is not enough room on the disk: {0} are missing.',
+    needs: '{0} on the disk · works from {1} of memory, {2} is better',
+    begin: 'Choose your first model',
+    beginhint: 'It is downloaded once. From then on everything works without the internet.',
+    mine: 'Other files in this folder',
+    folder: 'Folder',
+    greet: ['Good morning', 'Good afternoon', 'Good evening'],
+    state: '{0} weights, {1} of memory',
+    page: 'Reading page {0} of {1}',
+    scanning: 'Reading the file',
+    pages: '{0} pages',
+    about: 'about {0} tokens',
+    sees: 'What the model reads',
+    seen: 'Recognised on this computer. The model reads this text; it does not see the picture itself.',
+    nothing: 'No text was found in this file.',
+    noreader: '{0}: only text files can be read here.',
+    toolong: 'The files have about {0} tokens, but a conversation can have only {1}. The panel of the engine allows longer ones.',
+    stopped: 'Paused',
+    failed: 'It did not work',
+    menu: 'Choose the model'
   },
   it: {
     chats: 'Conversazioni', new: 'Nuova chat', find: 'Cerca nelle chat', today: 'Oggi', week: 'Ultimi 7 giorni', older: 'Prima', rename: 'Rinomina',
     remove: 'Elimina', export: 'Salva in Markdown', look: 'Chiaro o scuro', wipe: 'Elimina tutte le chat', side: 'Elenco delle chat', motor: 'Motore',
-    temporary: 'Chat temporanea: non viene conservata', write: 'Scrivi un messaggio', send: 'Invia', stop: 'Ferma', attach: 'Aggiungi file di testo',
+    temporary: 'Chat temporanea: non viene conservata', write: 'Scrivi un messaggio', send: 'Invia', stop: 'Ferma', broken: 'Non riesco ad aprire questo documento.', attach: 'Aggiungi file',
     settings: 'Impostazioni delle risposte', think: 'Ragiona prima', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
     copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
     thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.',
     full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
-    model: 'Modello', models: 'Scegli un modello', none: 'Nessun modello aperto', nofile: 'In questa cartella non c\'è nessun file di pesi.', opening: 'Apro il modello', memory: 'Memoria del programma',
+    model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
     rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
     temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
-    ondisk: 'di pesi sul disco', inmemory: 'di memoria usata', sure: 'Eliminare tutte le chat su questo computer?', big: '{0} è troppo grande o non è un testo.', billion: '{0} miliardi', million: '{0} milioni',
-    headline: ['{0} miliardi di pesi in {1} di memoria', '{0} milioni di pesi in {1} di memoria'],
-    ideas: ['Spiegami con parole semplici come impara una rete neurale', 'Scrivi una funzione Python che trova i file doppi in una cartella, con un piccolo test', 'Confronta in una tabella tre modi di rinfrescare una casa piccola d\'estate', 'Organizza una settimana di cene per due con pochi ingredienti'],
+    sure: 'Eliminare tutte le chat su questo computer?', billion: '{0} miliardi', million: '{0} milioni',
+
+    ideas: [['Spiega', 'Spiegami con parole semplici come impara una rete neurale'], ['Scrivi codice', 'Scrivi una funzione Python che trova i file doppi in una cartella, con un piccolo test'], ['Confronta', 'Confronta in una tabella tre modi di rinfrescare una casa piccola d\'estate'], ['Organizza', 'Organizza una settimana di cene per due con pochi ingredienti']],
+    more: 'Altri modelli',
+    download: 'Scarica',
+    resume: 'Riprendi',
+    pause: 'Pausa',
+    use: 'Usa',
+    using: 'In uso',
+    erase: 'Elimina il file',
+    erasing: 'Eliminare {0}? Libera {1} sul disco. Potrai scaricarlo di nuovo.',
+    erasemine: 'Eliminare {0}? Libera {1} sul disco e non si può annullare.',
+    checking: 'Controllo il file',
+    left: 'ancora {0}',
+    room: '{0} liberi sul disco',
+    noroom: 'Non c\'è abbastanza spazio sul disco: mancano {0}.',
+    needs: '{0} sul disco · funziona da {1} di memoria, meglio con {2}',
+    begin: 'Scegli il tuo primo modello',
+    beginhint: 'Si scarica una volta sola. Da quel momento funziona tutto senza internet.',
+    mine: 'Altri file in questa cartella',
+    folder: 'Cartella',
+    greet: ['Buongiorno', 'Buon pomeriggio', 'Buonasera'],
+    state: '{0} di pesi, {1} di memoria',
+    page: 'Leggo pagina {0} di {1}',
+    scanning: 'Leggo il file',
+    pages: '{0} pagine',
+    about: 'circa {0} token',
+    sees: 'Quello che legge il modello',
+    seen: 'Riconosciuto su questo computer. Il modello legge questo testo, non vede l\'immagine.',
+    nothing: 'In questo file non c\'è testo riconoscibile.',
+    noreader: '{0}: qui si possono leggere solo file di testo.',
+    toolong: 'I file hanno circa {0} token, ma una conversazione può averne solo {1}. Nel pannello del motore puoi permetterne di più lunghe.',
+    stopped: 'In pausa',
+    failed: 'Non ha funzionato',
+    menu: 'Scegli il modello'
   },
 };
 const LANG = navigator.language.slice(0, 2) in WORDS ? navigator.language.slice(0, 2) : 'en';
@@ -293,6 +406,7 @@ const SHAPES = {
   save: 'M12 4v11M7 11l5 5 5-5M5 20h14', clip: 'M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 5 5l-8.500 8.500a1.700 1.700 0 0 1-2.500-2.500L15 7',
   tune: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', sun: 'M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M18.400 5.600L17 7M7 17l-1.400 1.400M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
   close: 'M6 6l12 12M18 6L6 18', file: 'M6 3h8l4 4v14H6zM14 3v4h4', mind: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.500 10.900c.600.500 1 1.200 1 2.100h5c0-.900.400-1.600 1-2.100A6 6 0 0 0 12 3',
+  shelf: 'M4 5h16v5H4zM4 14h16v5H4zM8 7.500v.01M8 16.500v.01', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 8.500v.01', pause: 'M9 6v12M15 6v12', folder: 'M4 6h6l2 2h8v11H4z',
   many: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', ghost: 'M5 20V11a7 7 0 0 1 14 0v9l-2.500-2-2.250 2L12 18l-2.250 2-2.250-2zM9.500 11v.01M14.500 11v.01',
 };
 const icon = name => {
@@ -642,14 +756,15 @@ function render(box, text) {
 
 // -------------------------------------------------------------------------------------------------------------- server
 let key = sessionStorage.getItem('key') || '', engine = null;
-const settings = {system: '', temperature: .6, top_p: .95, top_k: 40, max_tokens: 4096, seed: '', think: true, count: 1, look: '', side: true, engine: true, // the two panels
- 
+const settings = {system: '', temperature: .6, top_p: .95, top_k: 40, max_tokens: 4096, seed: '', think: true, count: 1, look: '', side: true, panel: false, // the two panels
   ...JSON.parse(localStorage.getItem('settings') || '{}')};
 const keep = () => localStorage.setItem('settings', JSON.stringify(settings));
+const app = window.webkit?.messageHandlers?.app; // the app for the Mac does what a page cannot do itself
 
 async function call(path, body, signal) {
-  const r = await fetch(path, {method: body ? 'POST' : 'GET', signal, body: body && JSON.stringify(body),
-    headers: {...(body && {'Content-Type': 'application/json'}), ...(key && {Authorization: 'Bearer ' + key})}});
+  const file = body instanceof Blob;
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', signal, body: file ? body : body && JSON.stringify(body),
+    headers: {...(body && {'Content-Type': file ? 'application/octet-stream' : 'application/json'}), ...(file && {'X-Name': encodeURIComponent(body.name)}), ...(key && {Authorization: 'Bearer ' + key})}});
   if (r.status === 401) {
     await login();
     return call(path, body, signal);
@@ -672,8 +787,9 @@ const login = () => asking ||= new Promise(done => {
   }}, h('p', {class: 'small'}, t('keyhint')), field, h('button', {class: 'main'}, t('save'))));
 });
 
-function show(title, inner) { // a dialog
+function show(title, inner, wide) { // a dialog
   const box = $('box');
+  box.className = wide ? 'wide' : '';
   box.replaceChildren(h('header', {}, h('span', {class: 'grow'}, title), tool('close', t('close'), () => box.close())), inner);
   if (!box.open) box.showModal();
 }
@@ -713,7 +829,11 @@ const last = (x, n) => { // the newest message that follows this one
     n = next;
   }
 };
-const said = n => (n.files || []).map(f => f.name + '\n```\n' + f.text + '\n```\n\n').join('') + n.text;
+// Files as the model gets them. It is told what comes from a picture, so that it does not pretend to see more.
+const said = n => (n.files || []).map(f => {
+  const tag = f.picture ? 'picture' : 'file', name = f.name.replace(/["<>\n]/g, ' ');
+  return `<${tag} name="${name}"${f.pages > 1 ? ` pages="${f.pages}"` : ''}>\n${f.picture ? '(You cannot see this picture. This was recognised in it:)\n' : ''}${f.text}\n</${tag}>\n\n`;
+}).join('') + n.text;
 
 async function answer(x, up, first) {
   const n = put(x, up.id, 'assistant', {model: engine?.model?.file}), stop = new AbortController(), at = {begun: null};
@@ -778,9 +898,10 @@ async function ask(x, up) { // as many answers as wanted. The others start when 
 function send() {
   const text = $('text').value.trim();
   if (stopping()) return;
-  if (!text && !files.length || !engine?.model) return;
-  const up = put(talk, talk.at, 'user', {text, ...(files.length && {files})});
-  talk.title ||= (text || files[0].name).replace(/\s+/g, ' ').slice(0, 60);
+  if (!ready()) return;
+  const own = files.filter(f => f.text).map(({name, text, pages, picture, thumb}) => ({name, text, pages, picture, thumb}));
+  const up = put(talk, talk.at, 'user', {text, ...(own.length && {files: own})});
+  talk.title ||= (text || own[0].name).replace(/\s+/g, ' ').slice(0, 60);
   talks.set(talk.id, talk);
   files = [];
   $('text').value = '';
@@ -823,7 +944,7 @@ function message(x, n) {
   const copier = tool('copy', t('copy'), () => copy(n.text, copier));
   if (n.role === 'user') {
     const text = h('div', {class: 'said'}, n.text), box = h('article', {class: 'm user'},
-      n.files && h('div', {class: 'files'}, n.files.map(f => h('span', {class: 'file'}, icon('file'), f.name))), n.text && text,
+      n.files && h('div', {class: 'files'}, n.files.map(chip)), n.text && text,
       h('div', {class: 'tools' + (which ? ' many' : '')}, which, copier, tool('edit', t('edit'), () => edit(x, n, box))));
     return {box, update() {}};
   }
@@ -885,53 +1006,146 @@ function edit(x, n, box) {
   field.focus();
 }
 
+let view = 'talk'; // or 'models'
+const shopping = () => view === 'models' || (engine && !engine.model && !engine.opening && !path(talk).length);
 function draw() {
-  const way = path(talk), top = log.scrollTop;
+  const way = path(talk), top = log.scrollTop, shop = shopping();
   shown.clear();
-  if (!way.length) {
-    log.replaceChildren(welcome());
-  } else {
-    log.replaceChildren(...way.map(n => {
-      const m = message(talk, n);
-      shown.set(n, m);
-      return m.box;
-    }));
-    log.scrollTop = top;
-  }
-  follow();
+  $('main').className = shop ? 'models' : way.length ? '' : 'empty';
+  $('shop').classList.toggle('now', shop);
+  if (shop) log.replaceChildren(shelves());
+  else if (!way.length) log.replaceChildren(welcome());
+  else log.replaceChildren(...way.map(n => {
+    const m = message(talk, n);
+    shown.set(n, m);
+    return m.box;
+  }));
+  log.scrollTop = top;
+  if (!shop) follow();
   named();
   buttons();
 }
+function go(where) {
+  view = where;
+  if (innerWidth <= WIDE.side) layout({side: false});
+  draw();
+  list();
+  restock();
+}
 
 function welcome() {
-  const m = engine?.model, box = h('div', {id: 'start'});
-  if (!m) return h('div', {id: 'start'}, h('h1', {}, engine ? engine.opening ? t('opening') + '…' : t('none') : 'ZeroDRAM'), engine && !engine.opening && h('div', {class: 'in'}, choices()));
-  const bar = (id, label) => h('div', {class: id}, h('p', {}, h('b'), label), h('i'));
-  box.append(h('h1'), h('div', {class: 'scale'}, bar('all', t('ondisk')), bar('mine', t('inmemory'))),
-    h('div', {class: 'ideas'}, WORDS[LANG].ideas.map(s => h('button', {type: 'button', onclick: () => {
-      $('text').value = s;
-      size();
-      $('text').focus();
-      buttons();
-    }}, s))));
+  const m = engine?.model, hour = new Date().getHours();
+  const box = h('div', {id: 'start'}, h('h1', {}, logo(), m ? WORDS[LANG].greet[hour < 5 || hour > 17 ? 2 : hour > 12 ? 1 : 0] : engine?.opening ? t('opening') + '…' : 'ZeroDRAM'), h('p', {class: 'small num', id: 'state'}));
   compare(box);
   return box;
 }
 const mapped = e => e.settings.memory || e.memory.weights_held || e.memory.gpu ? 0 : e.model.bytes; // no limit: the system holds the file in its cache
 const taken = e => e.memory.process + mapped(e);
-function compare(box) { // the file against the memory
-  const m = engine?.model, used = m && taken(engine), few = m?.weights < 1e9;
-  if (!m || !box?.querySelector('.scale')) return;
-  box.querySelector('h1').textContent = WORDS[LANG].headline[+few].replace('{0}', number(m.weights / (few ? 1e6 : 1e9), few ? 0 : 1)).replace('{1}', bytes(used));
-  for (const [k, v] of [['.all', m.bytes], ['.mine', used]]) {
-    box.querySelector(k + ' b').textContent = bytes(v);
-    box.querySelector(k + ' i').style.width = v / Math.max(m.bytes, used) * 100 + '%';
+const compare = box => { // how large the model is, and how little memory it takes
+  const m = engine?.model, line = box?.querySelector('#state');
+  if (line) line.textContent = m ? title(m.file) + ' · ' + t('state', amount(m.weights), bytes(taken(engine))) : '';
+};
+
+// ---------------------------------------------------------------------------------------------------------- the models
+let stock = null; // what can be downloaded and what is there
+const known = file => stock?.models.find(m => m.file === file);
+const title = file => known(file)?.name || (engine?.model?.file === file && engine.model.note?.source) || file.replace(/\.zdram$/, '');
+const moving = m => m.state === 'loading' || m.state === 'checking';
+async function restock() {
+  clearTimeout(restock.timer);
+  try {
+    const [a, b] = await Promise.all(['/library', '/engine/models'].map(async p => (await call(p)).json())), before = stock;
+    const sign = s => s && JSON.stringify([s.models.map(m => [m.state, m.error]), s.files]);
+    stock = {...a, files: b.models};
+    if (sign(before) !== sign(stock)) shopping() ? draw() : panel(false);
+    progress();
+    if (!before && engine && !engine.model && !engine.opening && !engine.fixed && b.models.some(f => f.file === settings.model)) use(settings.model); // as last time
+    const fresh = before && a.models.find(m => m.state === 'here' && before.models.some(o => o.id === m.id && moving(o)));
+    if (fresh && engine && !engine.model && !engine.opening) use(fresh.file); // the first one
+  } catch {}
+  const quick = stock?.models.some(moving);
+  if (quick || shopping()) restock.timer = setTimeout(restock, quick ? 700 : 4000);
+}
+const clock = s => s < 90 ? number(Math.ceil(s)) + ' s' : s < 5400 ? number(Math.round(s / 60)) + ' min' : number(s / 3600, 1) + ' h';
+function progress() {
+  const all = stock.models.filter(moving);
+  for (const m of all) {
+    const card = document.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    if (!card) continue;
+    card.querySelector('.track i').style.width = m.done / m.bytes * 100 + '%';
+    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : '') + `${bytes(m.done)} / ${bytes(m.bytes)}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((m.bytes - m.done) / m.speed))}` : '');
   }
+  const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + m.bytes, 0);
+  $('loading').textContent = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
+}
+async function order(what) {
+  try {
+    await call('/library', what);
+  } catch (e) {
+    show(t('failed'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
+  }
+  restock();
+}
+function use(file) {
+  if ($('box').open) $('box').close();
+  view = 'talk';
+  if (file === engine?.model?.file) draw();
+  else change({model: file});
+}
+const plain = (label, onclick, main) => h('button', {type: 'button', class: main ? 'main' : 'plain', onclick}, label);
+function erase(file, name, size, mine) {
+  show(t('erase'), h('div', {class: 'in'}, h('p', {}, t(mine ? 'erasemine' : 'erasing', name, bytes(size))), h('div', {class: 'acts'}, plain(t('close'), () => $('box').close()), plain(t('remove'), () => {
+    $('box').close();
+    order({remove: file}).then(poll);
+  }, true))));
+}
+function card(m) { // of the list, or a file that nobody knows
+  const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed;
+  return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker)), m.id && h('p', {}, m[LANG] || m.en),
+    h('p', {class: 'small num'}, m.id ? [m.weights && amount(m.weights) + ' · ', t('needs', bytes(m.bytes), bytes(m.least), bytes(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
+    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, `${t('stopped')} · ${bytes(m.done)} / ${bytes(m.bytes)}`),
+    m.error ? h('p', {class: 'problem'}, m.error) : !here && !moving(m) && stock.free >= 0 && short > 0 && h('p', {class: 'problem'}, t('noroom', bytes(short)))),
+  !fixed && h('div', {class: 'acts'}, here ? [now ? h('span', {class: 'using'}, icon('done'), t('using')) : plain(t('use'), () => use(m.file), true), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.bytes, !m.id))]
+    : moving(m) ? tool('pause', t('pause'), () => order({stop: m.id})) : [plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]), m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
+}
+function shelves() {
+  const box = h('div', {class: 'shop'}), first = stock && !stock.files.length;
+  if (!stock) return box;
+  const mine = stock.files.filter(f => !known(f.file));
+  box.append(h('h1', {}, first ? t('begin') : t('models')), h('p', {class: 'small'}, first ? t('beginhint') + ' ' : '', stock.free >= 0 ? t('room', bytes(stock.free)) : '', app ? [' · ', h('button', {type: 'button', class: 'link', onclick: () => app.postMessage('folder')}, t('folder'))] : ''),
+    ...stock.models.map(card), ...(mine.length ? [h('h2', {}, t('mine')), ...mine.map(card)] : []), engine?.fixed ? h('p', {class: 'small'}, t('fixed')) : '');
+  requestAnimationFrame(progress);
+  return box;
+}
+function menu(from, ...inner) { // above or below the button that opens it
+  const box = h('div', {class: 'menu', role: 'menu'}, ...inner), at = from.getBoundingClientRect(), away = e => {
+    if (e.type === 'keydown' ? e.key !== 'Escape' : box.contains(e.target) && !e.target.closest('button')) return;
+    box.remove();
+    removeEventListener('click', away, true);
+    removeEventListener('keydown', away, true);
+    if (e.type === 'keydown') (e.stopPropagation(), from.focus());
+    else if (from.contains(e.target)) e.stopPropagation(); // the same button closes it
+  };
+  document.body.append(box);
+  box.style.left = Math.max(12, Math.min(at.right - box.offsetWidth, innerWidth - box.offsetWidth - 12)) + 'px';
+  if (at.top > innerHeight - at.bottom) box.style.bottom = innerHeight - at.top + 6 + 'px';
+  else box.style.top = at.bottom + 6 + 'px';
+  addEventListener('click', away, true);
+  addEventListener('keydown', away, true);
+  box.querySelector('button')?.focus();
+}
+async function choose() {
+  await restock();
+  const now = engine?.model?.file, busy = !!live.size || engine?.fixed;
+  menu($('model'), (stock?.files || []).map(f => h('button', {type: 'button', role: 'menuitem', disabled: busy && f.file !== now, title: busy && !engine.fixed ? t('busy') : '', onclick: () => use(f.file)},
+    h('span', {class: 'grow'}, h('b', {}, title(f.file)), h('span', {class: 'small num'}, [known(f.file)?.maker, bytes(f.bytes)].filter(Boolean).join(' · '))), f.file === now && icon('done'))),
+  stock?.files.length ? h('hr') : '', h('button', {type: 'button', role: 'menuitem', onclick: () => go('models')}, h('span', {class: 'grow'}, t('more')), icon('right')));
 }
 
 // ----------------------------------------------------------------------------------------------------------- the sides
 function select(x) {
   talk = x;
+  view = 'talk';
   down = true;
   if (innerWidth <= WIDE.side) layout({side: false});
   draw();
@@ -946,7 +1160,7 @@ function list() {
     const g = x.time >= midnight ? 'today' : now - x.time < 6048e5 ? 'week' : 'older';
     if (g !== group) out.push(h('h2', {}, t(group = g)));
     const name = h('button', {type: 'button', title: x.title, onclick: () => select(x), ondblclick: () => rename(x, name)}, x.title);
-    out.push(h('div', {class: 'talk' + (x === talk ? ' now' : '')}, name, tool('edit', t('rename'), () => rename(x, name)), tool('save', t('export'), () => save(x)), tool('bin', t('remove'), () => {
+    out.push(h('div', {class: 'talk' + (x === talk && !shopping() ? ' now' : '')}, name, tool('edit', t('rename'), () => rename(x, name)), tool('save', t('export'), () => save(x)), tool('bin', t('remove'), () => {
       writing(x).forEach(n => live.get(n).stop.abort());
       talks.delete(x.id);
       if (store) shelf().delete(x.id);
@@ -956,7 +1170,10 @@ function list() {
   }
   $('talks').replaceChildren(...out);
 }
-const named = () => document.title = talk.title ? talk.title + ' · ZeroDRAM' : 'ZeroDRAM';
+const named = () => {
+  document.title = talk.title ? talk.title + ' · ZeroDRAM' : 'ZeroDRAM';
+  $('title').textContent = shopping() ? '' : talk.title;
+};
 function rename(x, name) {
   const field = h('input', {class: 'grow', value: x.title, 'aria-label': t('rename')});
   const done = () => {
@@ -979,8 +1196,10 @@ function save(x) {
 const WIDE = {side: 760, engine: 1120}, open = {}; // with less room a panel covers the page, and is closed at the start
 function layout(change) {
   Object.assign(open, change);
-  for (const k in change) if (innerWidth > WIDE[k]) settings[k] = open[k];
+  for (const k in change) if (innerWidth > WIDE[k]) settings[k === 'engine' ? 'panel' : k] = open[k];
   $('app').className = (open.side ? '' : 'noside ') + (open.engine ? '' : 'noengine');
+  $('sider').hidden = open.side && innerWidth > WIDE.side;
+  $('used').setAttribute('aria-pressed', open.engine);
   keep();
   if (open.engine) requestAnimationFrame(chart);
 }
@@ -988,6 +1207,7 @@ function look(turn) {
   const system = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   if (turn) settings.look = (settings.look || system) === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.look = settings.look || system;
+  app?.postMessage(settings.look || 'system');
   keep();
   chart();
 }
@@ -1017,7 +1237,12 @@ async function poll() {
       }
     } else mark = null;
     panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.opening !== e.opening);
-    if (!path(talk).length && (!old || old.model?.file !== e.model?.file || old.opening !== e.opening)) draw();
+    if (!old || old.model?.file !== e.model?.file || old.opening !== e.opening) {
+      if (e.model) settings.model = e.model.file;
+      keep();
+      if (view === 'models' || !path(talk).length) draw();
+      restock();
+    }
   } catch {
     if (engine) {
       engine = mark = null;
@@ -1059,8 +1284,8 @@ function chart() { // the map of the experts, and the speed
 
 function panel(all) {
   const e = engine, m = e?.model, box = $('engine');
-  $('name').textContent = m ? m.note?.source || m.file.replace(/\.zdram$/, '') : e?.opening ? t('opening') + '…' : e ? t('models') : t('offline');
-  $('used').textContent = m ? bytes(taken(e)) : '';
+  $('name').textContent = m ? title(m.file) : e?.opening ? t('opening') + '…' : e ? t('menu') : t('offline');
+  $('used').lastChild.textContent = m ? bytes(taken(e)) : t('motor');
   if (all) {
     box.replaceChildren(h('header', {}, h('span', {class: 'grow'}, t('motor')), tool('close', t('close'), flip('engine'))));
     $('version').textContent = e?.version || '';
@@ -1091,7 +1316,7 @@ function panel(all) {
         h('section', {}, h('h3', {}, t('rate'), h('span', {class: 'num', id: 'speed'})), h('canvas', {id: 'rate'}), h('dl', {class: 'facts', id: 'facts'})),
         h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),
           fact(t('threads'), e.settings.threads), fact(t('kernels'), e.settings.kernels), fact(t('licence'), n.license), fact(t('origin'), n.origin && link(n.origin, n.origin.split('/').slice(-1)[0]))),
-          e.fixed ? h('p', {class: 'small'}, t('fixed')) : h('button', {type: 'button', class: 'link', onclick: choose}, t('models'))),
+          e.fixed && h('p', {class: 'small'}, t('fixed'))),
       ].filter(Boolean));
       if (m.experts) {
         const map = $('map');
@@ -1131,26 +1356,14 @@ async function change(what) { // other settings: the engine opens the model agai
   rates.length = 0;
   heat.map = heat.hits = null;
   panel(true);
-  if (!path(talk).length) draw();
+  draw();
   try {
     await call('/engine', what);
   } catch (e) {
-    show(t('models'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
+    show(t('failed'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
   }
   poll();
 }
-function choices() {
-  const box = h('div', {class: 'files'});
-  call('/engine/models').then(r => r.json()).then(({models}) => {
-    box.replaceChildren(...models.map(x => h('button', {type: 'button', class: 'choice' + (x.file === engine?.model?.file ? ' now' : ''), disabled: !!live.size || engine?.fixed, onclick: () => {
-      if ($('box').open) $('box').close();
-      if (x.file !== engine?.model?.file) change({model: x.file});
-    }}, icon('chip'), h('span', {class: 'grow'}, h('b', {}, x.file.replace(/\.zdram$/, '')), h('span', {class: 'small'}, bytes(x.bytes))), x.file === engine?.model?.file && icon('done'))));
-    if (!models.length) box.replaceChildren(h('p', {class: 'small'}, t('nofile')));
-  }).catch(() => {});
-  return box;
-}
-const choose = () => show(t('models'), h('div', {class: 'in'}, choices()));
 
 // --------------------------------------------------------------------------------------------------------- the question
 function size() {
@@ -1158,31 +1371,170 @@ function size() {
   x.style.height = 'auto';
   x.style.height = x.scrollHeight + 'px';
 }
+const pages = f => [f.pages > 1 && t('pages', number(f.pages)), f.text && t('about', number(tokens(f.text)))].filter(Boolean).join(' · ');
+const tokens = text => Math.ceil(text.length / 3.4);
+const face = f => f.thumb ? h('img', {src: f.thumb, alt: ''}) : icon(f.picture ? 'image' : 'file');
+const chip = f => h('button', {type: 'button', class: 'file', title: t('sees'), onclick: () => peek(f)}, face(f), h('span', {class: 'grow'}, h('b', {}, f.name), h('span', {class: 'small num'}, pages(f))));
+const peek = f => show(f.name, h('div', {class: 'in'}, h('p', {class: 'small'}, f.picture ? t('seen') : t('sees')), h('pre', {}, f.text)), true);
 function chosen() {
-  $('chosen').replaceChildren(...files.map((f, i) => h('span', {class: 'file'}, icon('file'), h('span', {class: 'grow'}, f.name), tool('close', t('remove'), () => {
-    files = files.filter((_, k) => k !== i);
+  $('chosen').replaceChildren(...files.map(f => h('div', {class: 'file' + (f.error ? ' bad' : '')}, face(f), h('span', {class: 'grow'}, h('b', {title: f.name}, f.name),
+    h('span', {class: 'small num'}, f.error || (f.ready ? pages(f) : f.pages ? t('page', number(f.page), number(f.pages)) : t('scanning') + '…')), !f.ready && h('div', {class: 'track' + (f.pages ? '' : ' busy')}, h('i', {style: false}))),
+  tool('close', t('remove'), () => {
+    f.stop.abort();
+    files = files.filter(x => x !== f);
     chosen();
     buttons();
   }))));
+  files.forEach((f, i) => f.pages && !f.ready && ($('chosen').children[i].querySelector('.track i').style.width = f.page / f.pages * 100 + '%'));
 }
-async function take(from) {
-  for (const f of from) {
-    const text = f.size > 4e6 ? '\0' : await f.text();
-    if (text.includes('\0')) show(t('attach'), h('div', {class: 'in'}, h('p', {class: 'problem'}, t('big', f.name))));
-    else files = [...files, {name: f.name, text}];
+const small = async file => { // a picture of the picture
+  const b = await createImageBitmap(file), s = Math.min(1, 160 / Math.min(b.width, b.height)), c = h('canvas', {width: Math.round(b.width * s), height: Math.round(b.height * s)});
+  c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .7);
+};
+// Office files are zip archives with XML inside. Their text comes out here, so it needs nothing else on any computer.
+async function archive(file) {
+  const raw = new Uint8Array(await file.arrayBuffer()), v = new DataView(raw.buffer), two = i => v.getUint16(i, true), four = i => v.getUint32(i, true), parts = new Map();
+  let end = raw.length - 22, room = 2e8; // bytes of XML, against files that pretend to be small
+  while (four(end) !== 0x06054b50) end--;
+  for (let n = two(end + 10), p = four(end + 16); n--; p += 46 + two(p + 28) + two(p + 30) + two(p + 32)) parts.set(new TextDecoder().decode(raw.subarray(p + 46, p + 46 + two(p + 28))), p);
+  return async name => {
+    const p = parts.get(name), out = [];
+    if (p === undefined) return null;
+    const at = four(p + 42), from = at + 30 + two(at + 26) + two(at + 28);
+    let s = new Blob([raw.subarray(from, from + four(p + 20))]).stream();
+    if (two(p + 10)) s = s.pipeThrough(new DecompressionStream('deflate-raw'));
+    for (const r = s.getReader(); ;) {
+      const {done, value} = await r.read();
+      if (done) break;
+      if ((room -= value.length) < 0) throw new Error(t('broken'));
+      out.push(value);
+    }
+    return new DOMParser().parseFromString(await new Blob(out).text(), 'text/xml').documentElement;
+  };
+}
+const every = (x, name) => x ? [...x.getElementsByTagNameNS('*', name)] : [];
+const attribute = (x, name) => [...x?.attributes || []].find(a => a.localName === name)?.value;
+const SILENT = new Set(['del', 'moveFrom', 'instrText', 'delText', 'Fallback', 'tracked-changes', 'annotation', 'pPr', 'rPr', 'notes', 'forms']);
+const columns = x => [...x.children].filter(c => /^(tc|table-cell)$/.test(c.localName)).flatMap(c => Array(Math.min(+attribute(c, 'number-columns-repeated') || 1, 64)).fill(written(c).trim().replace(/\n+/g, ' ')));
+function written(x) { // the text of a part of a document, with # for headings and - for lists
+  let s = '';
+  for (const c of x.childNodes) {
+    const n = c.localName, open = c.namespaceURI?.includes('opendocument');
+    if (!n) s += c.nodeType === 3 && x.namespaceURI?.endsWith(':text:1.0') ? c.data.replace(/\s+/g, ' ') : '';
+    else if (n === 't') s += c.textContent;
+    else if (n === 'tab') s += '\t';
+    else if (n === 'br' || n === 'cr' || n === 'line-break') s += '\n';
+    else if (n === 's' && open) s += ' '.repeat(+attribute(c, 'c') || 1);
+    else if (n === 'tr' || n === 'table-row') s += columns(c).join(' | ').replace(/[ |]+$/, '') + '\n';
+    else if (n === 'p' || n === 'h') {
+      const style = [...c.children].find(e => e.localName === 'pPr'), head = n === 'h' ? +attribute(c, 'outline-level') || 1 : +/^(?:Heading|Titolo|Titre|Ttulo|berschrift)(\d)/i.exec(attribute(every(style, 'pStyle')[0], 'val') || '')?.[1];
+      s += (head ? '#'.repeat(head) + ' ' : every(style, 'numPr').length ? '- ' : '') + written(c) + '\n';
+    } else if (!SILENT.has(n)) s += written(c);
+  }
+  return s;
+}
+async function office(file) { // [title, text] of every sheet, slide or document
+  const get = await archive(file), content = await get('content.xml');
+  if (content) { // LibreOffice
+    const body = every(content, 'body')[0].firstElementChild, tables = body.localName === 'spreadsheet';
+    if (!tables && body.localName !== 'presentation') return [['', written(body)]];
+    return [...body.children].filter(x => x.localName === (tables ? 'table' : 'page')).map((x, i) => [tables ? 'sheet ' + attribute(x, 'name') : 'page ' + (i + 1), written(x)]);
+  }
+  const word = await get('word/document.xml');
+  if (word) return [['', written(word)]];
+  const book = await get('xl/workbook.xml'), folder = book ? 'xl/' : 'ppt/', links = new Map(every(await get(`${folder}_rels/${book ? 'workbook' : 'presentation'}.xml.rels`), 'Relationship').map(r => {
+    const to = attribute(r, 'Target');
+    return [attribute(r, 'Id'), to[0] === '/' ? to.slice(1) : folder + to];
+  })), linked = x => get(links.get([...x.attributes].find(a => a.localName === 'id' && a.prefix).value)), out = [];
+  if (!book) {
+    for (const s of every(await get('ppt/presentation.xml'), 'sldId')) out.push(['page ' + (out.length + 1), written(await linked(s))]);
+    return out;
+  }
+  const words = every(await get('xl/sharedStrings.xml'), 'si').map(s => every(s, 't').filter(x => x.parentNode.localName !== 'rPh').map(x => x.textContent).join('')), styles = await get('xl/styles.xml');
+  const own = new Map(every(styles, 'numFmt').map(x => [attribute(x, 'numFmtId'), attribute(x, 'formatCode').replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')]));
+  const dates = [...every(styles, 'cellXfs')[0]?.children || []].map(x => {
+    const n = attribute(x, 'numFmtId');
+    return n >= 14 && n <= 22 || /[dy]/i.test(own.get(n) || '');
+  });
+  const value = c => {
+    const kind = attribute(c, 't') || 'n', v = every(c, 'v')[0]?.textContent ?? '';
+    if (kind === 's') return words[v] ?? '';
+    if (kind === 'inlineStr') return every(c, 't').map(x => x.textContent).join('');
+    if (kind === 'b') return v === '1' ? 'TRUE' : 'FALSE';
+    if (kind !== 'n' || v === '') return v;
+    return dates[attribute(c, 's') || 0] ? new Date(Math.round((v - 25569) * 1440) * 6e4).toISOString().slice(0, 16).replace('T', ' ').replace(' 00:00', '') : String(+(+v).toPrecision(12));
+  };
+  for (const s of every(book, 'sheet')) out.push(['sheet ' + attribute(s, 'name'), every(await linked(s), 'row').map(r => {
+    const line = [];
+    for (const c of r.children) line[attribute(c, 'r') ? [...attribute(c, 'r').replace(/\d+/, '')].reduce((n, x) => n * 26 + x.charCodeAt(0) - 64, 0) - 1 : line.length] = value(c).replace(/\s+/g, ' ');
+    return Array.from(line, x => x ?? '').join('\t');
+  }).join('\n')]);
+  return out;
+}
+
+const READER = {it: {'the file is empty': 'il file è vuoto', 'the file cannot be read': 'non riesco a leggere questo file', 'this file cannot be read': 'non riesco a leggere questo file', 'this picture cannot be read': 'non riesco a leggere questa immagine', 'this PDF asks for a password': 'questo PDF chiede una password',
+  'this PDF is damaged': 'questo PDF è danneggiato', 'this PDF has no pages': 'questo PDF non ha pagine', 'this document cannot be opened': 'non riesco ad aprire questo documento'}}; // what zerodram-reader may answer
+async function read(file, f) {
+  if (f.picture) f.thumb = await small(file).catch(() => '');
+  const finish = all => {
+    f.pages = all.length;
+    f.text = all.map(([title, x]) => (all.length > 1 ? `[${title}]\n` : '') + x.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim()).join('\n\n');
+    if (!all.some(([, x]) => x.trim())) throw new Error(t('nothing'));
+  };
+  if (/\.(doc|xls|ppt)[xm]$|\.od[tsp]$/i.test(file.name) && window.DecompressionStream) return finish(await office(file).catch(() => {
+    throw new Error(t('broken'));
+  }));
+  if (!f.picture && !/\.(pdf|docx?|odt|rtf)$/i.test(file.name) && file.size < 2e7) {
+    const raw = await file.arrayBuffer();
+    for (const kind of ['utf-8', 'utf-16', 'windows-1252']) try {
+      const text = new TextDecoder(kind, {fatal: true}).decode(raw);
+      if (!/[\0-\x08\x0e-\x1a]/.test(text) && !(kind === 'utf-16' && /[\ue000-\uf8ff\ufffe]/.test(text))) return void (f.text = text.trim());
+    } catch {}
+  }
+  if (!engine?.reader) throw new Error(t('noreader', file.name));
+  const r = await call('/read', file, f.stop.signal), from = r.body.pipeThrough(new TextDecoderStream()).getReader(), all = [];
+  for (let rest = ''; ;) {
+    const {done, value} = await from.read();
+    if (done) break;
+    rest += value;
+    for (let i; (i = rest.indexOf('\n')) >= 0; rest = rest.slice(i + 1)) {
+      const p = JSON.parse(rest.slice(0, i));
+      if (p.error) throw new Error(READER[LANG]?.[p.error] || p.error);
+      all.push(['page ' + p.page, p.text]);
+      [f.page, f.pages] = [p.page, p.pages];
+      chosen();
+    }
+  }
+  finish(all);
+}
+function take(from) {
+  if (shopping()) view = 'talk', draw();
+  for (const file of from) {
+    const f = {name: file.name, text: '', picture: /^image\/(?!svg)/.test(file.type) || /\.(heic|heif|tiff?)$/i.test(file.name), stop: new AbortController()};
+    files = [...files, f];
+    read(file, f).catch(e => f.error = reason(e)).finally(() => {
+      f.ready = true;
+      chosen();
+      buttons();
+    });
   }
   chosen();
   buttons();
+  $('text').focus();
 }
+const ready = () => engine?.model && files.every(f => f.ready) && ($('text').value.trim() || files.some(f => f.text));
 function buttons() {
-  const busy = talk && writing(talk).length, go = $('go');
+  const busy = talk && writing(talk).length, go = $('go'), long = files.reduce((n, f) => n + tokens(f.text), 0), most = engine?.settings?.context;
   go.replaceChildren(icon(busy ? 'stop' : 'up'));
   go.title = go.ariaLabel = t(busy ? 'stop' : 'send');
-  go.disabled = !busy && (!engine?.model || (!$('text').value.trim() && !files.length));
+  go.disabled = !busy && !ready();
+  $('hint').textContent = most && long > most ? t('toolong', number(long), number(most)) : t('hint');
+  $('hint').classList.toggle('problem', !!most && long > most);
   $('think').hidden = engine?.model?.thoughts !== 'choice';
   $('think').setAttribute('aria-pressed', settings.think);
   $('count').lastChild.textContent = '×' + settings.count;
-  $('count').setAttribute('aria-pressed', settings.count > 1);
+  $('count').hidden = settings.count < 2;
   $('ghost').setAttribute('aria-pressed', !!talk?.temporary);
   meter();
 }
@@ -1197,36 +1549,47 @@ function options() {
     field.oninput = () => out.textContent = number(+field.value, 2);
     return h('label', {}, h('span', {}, label, out), field);
   };
-  const plain = (name, label, more) => {
-    const field = h('input', {type: 'number', name, ...more});
-    field.value = settings[name];
-    return h('label', {}, h('span', {}, label), field);
+  const field = (name, label, more) => {
+    const x = h('input', {type: 'number', name, ...more});
+    x.value = settings[name];
+    return h('label', {}, h('span', {}, label), x);
   };
   const system = h('textarea', {name: 'system'});
   system.value = settings.system;
   show(t('settings'), h('form', {class: 'in', onsubmit: e => {
     e.preventDefault();
     const f = e.target.elements;
-    Object.assign(settings, {system: f.system.value, temperature: +f.temperature.value, top_p: +f.top_p.value, top_k: Math.max(1, +f.top_k.value || 40), max_tokens: Math.max(1, +f.max_tokens.value || 4096), seed: f.seed.value === '' ? '' : +f.seed.value});
+    Object.assign(settings, {system: f.system.value, temperature: +f.temperature.value, top_p: +f.top_p.value, top_k: Math.max(1, +f.top_k.value || 40), max_tokens: Math.max(1, +f.max_tokens.value || 4096), seed: f.seed.value === '' ? '' : +f.seed.value, count: Math.min(4, Math.max(1, +f.count.value || 1))});
     keep();
     $('box').close();
+    buttons();
   }}, h('label', {}, h('span', {}, t('system')), system), h('div', {class: 'pair'}, range('temperature', t('temperature'), 0, 2, .05), range('top_p', t('nucleus'), .05, 1, .05),
-    plain('top_k', t('candidates'), {min: 1, max: 1000}), plain('max_tokens', t('length'), {min: 1, max: 1048576}), plain('seed', t('seed'), {min: 0, max: 4294967295})), h('button', {class: 'main'}, t('save'))));
+    field('top_k', t('candidates'), {min: 1, max: 1000}), field('max_tokens', t('length'), {min: 1, max: 1048576}), field('count', t('variants'), {min: 1, max: 4}), field('seed', t('seed'), {min: 0, max: 4294967295})), h('button', {class: 'main'}, t('save'))));
 }
 
 // --------------------------------------------------------------------------------------------------------------- start
-const logo = $('side').ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
-logo.id = 'logo';
-logo.setAttribute('viewBox', '0 0 16 16');
-for (let i = 0; i < 16; i++) {
-  const r = document.createElementNS(logo.namespaceURI, 'rect'), on = [0, 5, 7, 14].includes(i);
-  for (const [k, v] of Object.entries({x: i % 4 * 4 + .4, y: (i >> 2) * 4 + .4, width: 3.2, height: 3.2, rx: .5, fill: on ? 'var(--lit)' : 'var(--line)'})) r.setAttribute(k, v);
-  logo.append(r);
+const logo = () => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 12 12');
+  s.setAttribute('class', 'logo');
+  s.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 9; i++) {
+    const r = document.createElementNS(s.namespaceURI, 'rect');
+    for (const [k, v] of Object.entries({x: i % 3 * 4 + .3, y: Math.floor(i / 3) * 4 + .3, width: 3.4, height: 3.4, rx: .8, fill: [0, 2, 4, 6].includes(i) ? 'var(--lit)' : 'var(--cell)'})) r.setAttribute(k, v);
+    s.append(r);
+  }
+  return s;
+};
+if (app) {
+  document.documentElement.classList.add('app');
+  addEventListener('mousedown', e => {
+    if (!e.button && e.target.closest('#bar, #side > header') && !e.target.closest('button')) app.postMessage(e.detail > 1 ? 'zoom' : 'drag');
+  });
 }
 const flip = name => () => layout({[name]: !open[name]});
 $('side').setAttribute('aria-label', t('chats'));
-$('side').append(h('header', {}, logo, h('b', {class: 'grow'}, 'ZeroDRAM'), tool('menu', t('side'), flip('side'))),
-  h('button', {id: 'new', type: 'button', onclick: () => select(fresh())}, icon('add'), t('new')), h('input', {id: 'find', type: 'search', placeholder: t('find'), 'aria-label': t('find'), oninput: list}), h('div', {id: 'talks'}),
+$('side').append(h('header', {}, logo(), h('b', {class: 'grow'}, 'ZeroDRAM'), tool('menu', t('side'), flip('side'))),
+  h('button', {id: 'new', type: 'button', class: 'entry', onclick: () => select(fresh())}, icon('add'), t('new')), h('button', {id: 'shop', type: 'button', class: 'entry', onclick: () => go('models')}, icon('shelf'), t('models'), h('span', {id: 'loading', class: 'num'})), h('input', {id: 'find', type: 'search', placeholder: t('find'), 'aria-label': t('find'), oninput: list}), h('div', {id: 'talks'}),
   h('footer', {}, tool('sun', t('look'), () => look(true)), tool('bin', t('wipe'), () => show(t('wipe'), h('div', {class: 'in'}, h('p', {}, t('sure')), h('button', {type: 'button', class: 'main', onclick: () => {
     if (store) shelf().clear();
     talks.forEach(x => x.temporary = true);
@@ -1234,14 +1597,20 @@ $('side').append(h('header', {}, logo, h('b', {class: 'grow'}, 'ZeroDRAM'), tool
     $('box').close();
     select(fresh());
   }}, t('wipe'))))), h('span', {class: 'grow'}), h('span', {class: 'small num', id: 'version'})));
-$('bar').append(tool('menu', t('side'), flip('side')), h('button', {id: 'model', type: 'button', onclick: choose}, h('span', {id: 'name'}, '…'), icon('down')), h('span', {class: 'grow'}), h('span', {id: 'used', class: 'small num'}),
-  tool('ghost', t('temporary'), () => select(fresh(!talk.temporary)), {id: 'ghost'}), tool('chip', t('motor'), flip('engine')));
+$('bar').append(tool('menu', t('side'), flip('side'), {id: 'sider'}), h('span', {id: 'title', class: 'grow'}), tool('ghost', t('temporary'), () => select(fresh(!talk.temporary)), {id: 'ghost'}),
+  h('button', {id: 'used', type: 'button', class: 'num', title: t('motor'), onclick: flip('engine')}, icon('chip'), h('span')));
+$('ideas').append(...WORDS[LANG].ideas.map(([name, s]) => h('button', {type: 'button', title: s, onclick: () => {
+  $('text').value = s;
+  size();
+  $('text').focus();
+  buttons();
+}}, name)));
 const picker = h('input', {type: 'file', multiple: true, hidden: true, onchange: () => {
   take(picker.files);
   picker.value = '';
 }});
 $('ask').append(h('div', {id: 'chosen', class: 'files'}), h('textarea', {id: 'text', rows: 1, placeholder: t('write'), 'aria-label': t('write')}), picker, h('div', {class: 'row'}, tool('clip', t('attach'), () => picker.click()), tool('tune', t('settings'), options),
-  h('button', {type: 'button', id: 'think', class: 'pill', title: t('think'), hidden: true, onclick: () => {
+  h('button', {type: 'button', id: 'think', class: 'pill words', title: t('think'), hidden: true, onclick: () => {
     settings.think = !settings.think;
     keep();
     buttons();
@@ -1249,8 +1618,7 @@ $('ask').append(h('div', {id: 'chosen', class: 'files'}), h('textarea', {id: 'te
     settings.count = settings.count % 4 + 1;
     keep();
     buttons();
-  }}, icon('many'), '×1'), h('span', {class: 'grow'}), h('span', {id: 'room', class: 'small num', title: t('context')}), h('button', {id: 'go'})));
-$('hint').textContent = t('hint');
+  }}, icon('many'), '×1'), h('span', {class: 'grow'}), h('span', {id: 'room', class: 'small num', title: t('context')}), h('button', {id: 'model', type: 'button', class: 'pill', title: t('menu'), onclick: choose}, h('span', {id: 'name'}, '…'), icon('down')), h('button', {id: 'go'})));
 $('ask').onsubmit = e => {
   e.preventDefault();
   send();
@@ -1290,13 +1658,13 @@ matchMedia('(prefers-color-scheme: dark)').onchange = () => look();
 let width = innerWidth;
 addEventListener('resize', () => {
   const change = {};
-  for (const k in WIDE) if (innerWidth > WIDE[k] !== width > WIDE[k]) change[k] = innerWidth > WIDE[k] && settings[k];
+  for (const k in WIDE) if (innerWidth > WIDE[k] !== width > WIDE[k]) change[k] = innerWidth > WIDE[k] && settings[k === 'engine' ? 'panel' : k];
   width = innerWidth;
   layout(change);
 });
 talk = fresh();
 look();
-layout({side: innerWidth > WIDE.side && settings.side, engine: innerWidth > WIDE.engine && settings.engine});
+layout({side: innerWidth > WIDE.side && settings.side, engine: innerWidth > WIDE.engine && settings.panel});
 draw();
 poll();
 opened.then(() => {

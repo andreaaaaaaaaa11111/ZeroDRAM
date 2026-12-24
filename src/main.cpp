@@ -46,6 +46,7 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
 --open            serve: opens the page in the browser
+--tied            serve: ends when its standard input ends, for programs that start it
 --json            run, bench, info: for programs
 )";
 std::atomic<bool> stopped{false};
@@ -61,7 +62,7 @@ struct Arguments {
     Settings settings;
     Options o;
     Site site;
-    bool raw = false, json = false, seeded = false, think = false, open = false;
+    bool raw = false, json = false, seeded = false, think = false, open = false, tied = false;
 
     Arguments(int n, char** v) {
         std::vector<std::string> free;
@@ -104,6 +105,10 @@ struct Arguments {
             }
             if (k == "--open") {
                 open = true;
+                continue;
+            }
+            if (k == "--tied") {
+                tied = true;
                 continue;
             }
             if (k == "--ram-only") {
@@ -546,6 +551,12 @@ int server(Arguments& a) {
     std::fprintf(stderr, "%s\n%s  (chat page and /v1/chat/completions). Ctrl-C ends.\n",
                  h ? h->name.c_str() : folder.c_str(), page.c_str());
     if (a.open) a.site.page = page;
+    if (a.tied)
+        std::thread([] {
+            char c[64];
+            for (ssize_t got; (got = read(0, c, sizeof c)) > 0 || (got < 0 && errno == EINTR);) {}
+            stopped = true;
+        }).detach();
     serve(std::move(h), a.settings, a.site, library, stopped);
     return 0;
 }

@@ -4,6 +4,7 @@
 file=$(mktemp) && dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$file" "$dir"' EXIT INT TERM
 cat >"$file"
+cd / || exit 1
 
 refuse() {
     printf '{"error": "%s"}\n' "$1"
