@@ -161,8 +161,8 @@ public:
         // Until now the experts could use this memory.
         if (m.store) {
             const size_t room = 2 * (most / size_t(PAGE) + 2 * guests.size()) * size_t(PAGE);
-            if (room < lent) m.store->give(lent - room);
-            if (room <= lent || m.store->lend(room - lent, true)) lent = room;
+            if (room < lent) m.store->give(lent - room, Store::VIEWS);
+            if (room <= lent || m.store->lend(room - lent, Store::VIEWS)) lent = room;
         }
         half = size;
         {

@@ -31,6 +31,24 @@ struct Look {
     int last(int i) const { return end - (e - r) + i + 1; }
 };
 
+// Before a pass with n rows: the memory that a long one needs, or the end of this.
+inline void borrow(zd_model& m, Scratch& z, int n, bool few) {
+    if (few && z.big) {
+        z.work = Map();
+        for (auto& a : z.arena) a.raw.clear();
+    }
+    z.big = !few;
+    if (!m.store || !m.feed) return;
+    const size_t want = few ? 0 : loan(m, n);
+    if (few && z.lent) {
+        m.store->give(z.lent, Store::ROWS);
+        z.lent = 0;
+    } else if (want > z.lent) {
+        need(m.store->lend(want - z.lent, Store::ROWS), "no memory for a long pass");
+        z.lent = want;
+    }
+}
+
 // One pass over the layers for the rows in `line`. Every step is a loop over independent tasks for all threads, either
 // over rows or over the panels of a matrix. A thread unpacks one panel, multiplies it with all rows and forgets it, so
 // the memory of a pass does not grow with the size of a layer. A few rows are multiplied with packed weights (direct).
@@ -1416,11 +1434,7 @@ struct Decoder {
         m.reach(far);
         // Single tokens need little memory.
         count();
-        if (direct && z.big) {
-            z.work = Map();
-            for (auto& a : z.arena) a.raw.clear();
-        }
-        z.big = !direct;
+        borrow(m, z, n, direct);
         const size_t N = size_t(n), own = N * size_t(D) * 4, wide = N * size_t(std::max(width, M)) * 4,
                      packed = direct ? 0 : (N + R - 1) / R * R * size_t(std::max({D, M, A})),
                      also = m.h.experts && !direct ? N * size_t(D) : 0, all = own + wide + packed + also + spare(N);

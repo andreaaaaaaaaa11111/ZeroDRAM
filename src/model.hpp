@@ -284,6 +284,7 @@ struct Scratch {
     std::vector<Arena> arena;
     Map work;         // rows between the products
     bool big = false; // takes more memory than single tokens need
+    size_t lent = 0;  // so much of it comes from the experts
     Scratch(const Header&, int threads);
 };
 } // namespace zd
@@ -334,6 +335,8 @@ struct zd_model {
     int threads = 1, flags = 0;
     int talks = 1;     // conversations at once that a memory limit allows for
     int batch = 0;     // prompt rows of a pass
+    // What every row of a long pass needs, and for every thread every row that it multiplies at the same time.
+    size_t line = 0, chunk = 0;
     int64_t least = 0; // the smallest limit that can be kept
     std::atomic<int> refs{1};
     std::atomic<bool> fault{false};
@@ -379,6 +382,14 @@ zd_model* open_model(const char* path, int threads, int flags, int64_t memory, i
 int64_t least_memory(const char* path, int threads, int flags, int talks);
 
 namespace zd {
+// Memory that a pass with n rows needs, and one with a few rows does not. It belongs to the experts otherwise.
+inline size_t loan(const zd_model& m, int n) {
+    n = std::min(n, m.batch);
+    if (n <= FEW) return 0;
+    const size_t all = size_t(n - FEW) * m.line + size_t(m.threads) * size_t(std::min(n, CHUNKS) - FEW) * m.chunk;
+    return (all + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE);
+}
+
 // Scratch memory for one pass over the weights.
 class Lease {
     zd_model* m;

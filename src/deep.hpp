@@ -706,11 +706,7 @@ struct Deep : Decoder {
             part.push_back(std::move(p));
         }
         count();
-        if (direct && z.big) {
-            z.work = Map();
-            for (auto& i : z.arena) i.raw.clear();
-        }
-        z.big = !direct;
+        borrow(m, z, n, direct);
         const size_t N = size_t(n), wide = size_t(P * rank),
                      inputs = size_t(std::max({D, Q, K, P * rank})),
                      floats = N * (size_t(BRANCHES * D) + BRANCHES + wa + wb + wide + size_t(D)) * 4 + 6 * 64,

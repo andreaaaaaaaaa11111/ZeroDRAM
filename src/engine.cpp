@@ -407,10 +407,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                                 : longest * (128 * h.heads / G + 64) + CHUNK * HD * 4 + h.heads / G * R * HD * 8;
     batch = SEGMENT / 8;
     // Experts: a thread has the rows of one, and a few rows need the results of all.
+    chunk = size_t(K + 4 * h.hidden + 4 * h.dim);
+    line = size_t(row + h.dim + 4 * (E + 2 * (h.top + shared)));
     const auto crowd = [&](int64_t t, int64_t rows) {
-        return E ? t * std::min<int64_t>(rows, CHUNKS) * (K + 4 * h.hidden + 4 * h.dim) +
-                       rows * h.dim + FEW * (h.top + shared) * (7 * h.hidden + 4 * h.dim) +
-                       rows * 4 * (E + 2 * (h.top + shared))
+        return E ? t * std::min<int64_t>(rows, CHUNKS) * int64_t(chunk) + rows * (int64_t(line) - row) +
+                       FEW * (h.top + shared) * (7 * h.hidden + 4 * h.dim)
                  : 0;
     };
     const auto space = [&](int64_t t) {
@@ -696,7 +697,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         }
     }
     std::vector<bool> keep(piece.size());
-    size_t kept = 0, buffer = 0, windows = 0;
+    size_t kept = 0, buffer = 0, windows = 0, rows = 0;
     int slots = 3;
     if (!whole && E) {
         buffer = Store::least(size_t(largest), threads);
@@ -784,6 +785,9 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             buffer += size_t(std::max<int64_t>(0, memory - least + int64_t(routers) - int64_t(kept))) + windows;
             const size_t talk = flags & ZD_DISK ? size_t(talks * (longest / R)) * segment : 0;
             if (!shape) buffer = std::min(buffer, size_t(area) + Store::least(size_t(largest), threads) + windows + talk);
+            // The rows of a long pass have their own part of the limit, which is free most of the time.
+            rows = loan(*this, batch);
+            buffer += rows;
         }
     }
     Seal seal(large);
@@ -859,7 +863,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
         store.reset(new Store(copy, base, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
-                              Store::least(size_t(largest), threads), windows,
+                              Store::least(size_t(largest), threads), windows, rows,
                               [this](int e, const uint8_t* p) { return sound(e, p); }));
     }
     // The feed closes it.

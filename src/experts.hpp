@@ -18,9 +18,9 @@ uint32_t checksum(const uint8_t* p, size_t n);
 class Store {
 public:
     // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. least,
-    // window: bytes that must stay, and those that only lend(.., true) gives away. test: is this expert undamaged?
+    // views, rows: bytes of it that must stay, and those that only these may borrow. test: is this expert undamaged?
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
-          size_t window, std::function<bool(int, const uint8_t*)> test);
+          size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -58,11 +58,14 @@ public:
     // the experts in the file, [layers][experts].
     void map(uint8_t* out) const;
 
-    // Memory for something that every pass needs, in place of the experts that are used least: how many bytes there can
-    // be, and taking some of them, which must not happen during a pass. False: there are not so many. Then the way back.
-    size_t spare(bool deep = false) const;
-    bool lend(size_t bytes, bool deep = false);
-    void give(size_t bytes);
+    // Who borrows memory: conversations, the views of temporary files, and the rows of a long pass. Everybody leaves the
+    // parts of those that follow here, so the rows always get theirs.
+    enum Who { TALKS, VIEWS, ROWS };
+    // Memory in place of the experts that are used least: how many bytes there can be, and taking some of them, which
+    // must not happen during a pass. False: there are not so many. Then the way back.
+    size_t spare(Who = TALKS) const;
+    bool lend(size_t bytes, Who = TALKS);
+    void give(size_t bytes, Who = TALKS);
 
     // Experts that were taken, those that were read from the file, the bytes of these, and those that somebody had to
     // wait for.
@@ -93,6 +96,13 @@ private:
         uint32_t pages = 0; // that take memory
     };
 
+    // So much of `all` stays when they borrow.
+    size_t stays(Who w) const {
+        size_t n = floor;
+        for (int i = w + 1; i <= ROWS; i++) n += part[i] > lent[i] ? part[i] - lent[i] : 0;
+        return n;
+    }
+
     static size_t pages(size_t bytes) { return (bytes + size_t(SPARE) + size_t(PAGE) - 1) / size_t(PAGE); }
 
     uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
@@ -118,7 +128,8 @@ private:
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
-    size_t floor = 0, window = 0;        // of `all`, see lend
+    size_t floor = 0;                    // of `all`, never lent
+    size_t part[3]{}, lent[3]{};         // pages that only these borrow, and what they have now
     size_t away = 0;                     // pages that the system has got back
     using Clock = std::chrono::steady_clock;
     size_t pressure(Clock::time_point);

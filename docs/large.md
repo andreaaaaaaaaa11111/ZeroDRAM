@@ -42,6 +42,8 @@ What is left is a buffer for experts.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models.
+* **Long prompts borrow.** A pass with thousands of tokens needs up to 180 MB for their numbers, a pass with a single one nearly
+  nothing. So this part of the limit holds experts, too. A long prompt gets it at once, and gives it back with the first new token.
 * **Reads bypass the cache of the system.** The memory of an expert that leaves goes to the next one, nothing is copied or moved. An
   expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
 * **The limit is what the computer misses**, not only what the system counts for the process. Every place in the buffer is a mapping of its

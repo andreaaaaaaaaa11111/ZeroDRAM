@@ -12,7 +12,7 @@ static std::atomic<int64_t> feigned{0}, passed{0}; // see zd_press
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
-             size_t extra, std::function<bool(int, const uint8_t*)> test)
+             size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test)
     : file(fd), base(mapped), files(f), layer(perLayer), entry(size_t(count)), check(std::move(test)), use(size_t(count)) {
     if (!size) return;
     size_t sum = 0;
@@ -23,7 +23,8 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
         sum += n;
     }
     all = size / size_t(PAGE);
-    window = extra / size_t(PAGE);
+    part[VIEWS] = views / size_t(PAGE);
+    part[ROWS] = rows / size_t(PAGE);
     floor = (least + size_t(PAGE) - 1) / size_t(PAGE);
     most = int(all / width) - READERS;
     need(most >= 1, "the memory limit is too small for the experts");
@@ -186,7 +187,7 @@ void Store::breathe() {
     if (now < look) return;
     look = now + STEP;
     if (const size_t n = pressure(now)) {
-        const size_t to = std::min(all, std::max(floor + window, std::min(all, used) - std::min(std::min(all, used), n)));
+        const size_t to = std::min(all, std::max(stays(TALKS), std::min(all, used) - std::min(std::min(all, used), n)));
         if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(64 * QUIET));
         away += all - to;
         all = to;
@@ -256,22 +257,23 @@ void Store::evict(int id) {
     w.frame = -1;
 }
 
-size_t Store::spare(bool deep) const {
+size_t Store::spare(Who who) const {
     std::lock_guard<std::mutex> g(lock);
-    const size_t stays = floor + (deep ? 0 : window), n = all + away;
-    return buffer.n && n > stays ? (n - stays) * size_t(PAGE) : 0;
+    const size_t n = all + away;
+    return buffer.n && n > stays(who) ? (n - stays(who)) * size_t(PAGE) : 0;
 }
 
-bool Store::lend(size_t bytes, bool deep) {
+bool Store::lend(size_t bytes, Who who) {
     const size_t n = (bytes + size_t(PAGE) - 1) / size_t(PAGE);
     std::unique_lock<std::mutex> g(lock);
-    const size_t whole = n + floor + (deep ? 0 : window);
+    const size_t whole = n + stays(who);
     if (!buffer.n || all + away < whole) return false;
     if (all < whole) { // every pass needs it, so the system has to do without it
         away -= whole - all;
         all = whole;
     }
     all -= n;
+    lent[who] += n;
     most = int(all / width) - READERS;
     // First the pages of free frames.
     for (size_t i = idle.size(); i-- && used > all;) empty(idle[i]);
@@ -289,10 +291,12 @@ bool Store::lend(size_t bytes, bool deep) {
     return true;
 }
 
-void Store::give(size_t bytes) {
+void Store::give(size_t bytes, Who who) {
     {
+        const size_t n = (bytes + size_t(PAGE) - 1) / size_t(PAGE);
         std::lock_guard<std::mutex> g(lock);
-        all += (bytes + size_t(PAGE) - 1) / size_t(PAGE);
+        all += n;
+        lent[who] -= n;
         most = int(all / width) - READERS;
         filled = 0;
     }
