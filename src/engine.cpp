@@ -819,8 +819,10 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     int slots = 3;
     if (!whole && E) {
         buffer = Store::least(size_t(largest), threads);
-        // The buffer lends memory to conversations. Those of kinds 3 and 4 have no other place.
-        if (shape) buffer += size_t(talks) * shape->room(int(longest));
+        // The buffer lends memory to conversations. Those of kinds 3 and 4 have no other place, so there is always enough
+        // for one with several thousand tokens. Longer ones and more of them take the memory of experts, and they wait for
+        // each other if there is no more: see Scheduler::less.
+        if (shape) buffer += shape->room(int(std::min<int64_t>((h.positions + R - 1) / R * R, 8192)));
         least += int64_t(buffer);
     }
     if (!whole) {

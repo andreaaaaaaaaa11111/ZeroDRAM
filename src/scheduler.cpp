@@ -266,15 +266,23 @@ void Scheduler::admit() {
         s->answer = a;
         s->waits = std::any_of(seat.begin(), seat.end(), [&](auto& o) { return o->answer && o->waits; });
         if (!ok) finish(*s, Answer::FAILED, zd_error());
-        // Idle conversations are forgotten, the oldest first, when all together are too large.
+        // Idle conversations are forgotten, the oldest first, when all together are too large. Those of files of kinds 3
+        // and 4 are never in a temporary file and begin with tens of megabytes. They take the place of experts, so that
+        // every token gets slower: an eighth of this memory is enough for them.
         for (;;) {
-            int64_t n = 0;
+            int64_t n = 0, had = 0, idle = 0;
             size_t oldest = seat.size();
             for (size_t i = 0; i < seat.size(); i++) {
-                n += bytes(seat[i]->tokens.size());
-                if (!seat[i]->answer && (oldest == seat.size() || seat[i]->used < seat[oldest]->used)) oldest = i;
+                const Seat& x = *seat[i];
+                const int64_t now = m->shape && x.session ? zd_size(x.session) : 0;
+                n += bytes(x.tokens.size());
+                had += now;
+                if (x.answer) continue;
+                idle += now;
+                if (oldest == seat.size() || x.used < seat[oldest]->used) oldest = i;
             }
-            if (n <= limits.cache || oldest == seat.size()) break;
+            const int64_t spare = m->shape && m->store ? int64_t(m->store->spare()) : 0;
+            if ((n <= limits.cache && (!spare || idle <= (spare + had) / 8)) || oldest == seat.size()) break;
             seat.erase(seat.begin() + int64_t(oldest));
         }
     }
