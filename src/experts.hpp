@@ -69,11 +69,16 @@ public:
         return away * size_t(PAGE);
     }
 
-    // Pages of the file that the buffer keeps in memory, now and at most so far. The system does not count them for the
-    // process.
-    size_t outside(bool peak) const {
+    // Pages of the file that the buffer keeps in memory. The system does not count them for the process. mostly(): all memory of
+    // the process with these pages, the largest sum so far, or 0 if there are none.
+    size_t outside() const {
         std::lock_guard<std::mutex> g(lock);
-        return base && buffer.n ? (peak ? top : used) * size_t(PAGE) : 0;
+        return base && buffer.n ? used * size_t(PAGE) : 0;
+    }
+    int64_t mostly() {
+        std::lock_guard<std::mutex> g(lock);
+        weigh();
+        return peak;
     }
 
     // For every expert whether it is in memory (128) and how many passes have used it, modulo 128. With this order of
@@ -107,6 +112,7 @@ private:
         std::atomic<bool> good{false}; // its checksum was right
         uint32_t seen = 0;  // the last use, in milliseconds
         bool hope = false;  // foreseen, and its layer has not come yet
+        bool held = false;  // the system cannot take its pages, if the file is mapped
         uint8_t count = 0;  // of the passes that used it
         uint16_t pins = 0, wishes = 0;
         uint32_t turn = 0;  // its place in the plan
@@ -129,17 +135,23 @@ private:
     static size_t pages(size_t bytes) { return (bytes + size_t(SPARE) + size_t(PAGE) - 1) / size_t(PAGE); }
 
     uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
+    // Whole pages with the weights of an expert in the file.
+    size_t extent(int id) const { return (files[id].bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE); }
     // Where the weights of an expert that has a frame are.
     const uint8_t* where(int id) const { return base ? base + files[id].at() : place(entry[size_t(id)].frame); }
 
     // Whom a new expert may replace: nobody, those that the pass does not need, or everybody who is not in use.
     enum Claim { NOBODY, IDLE, ANYBODY };
 
+    void weigh();
     void empty(int f);
     void leave(std::unique_lock<std::mutex>&);
     void ask(int id);
+    bool firm(int id);
+    void loose(int id);
+    void loosen(std::unique_lock<std::mutex>&);
     void order(int id);
-    void bring(int id);
+    bool bring(int id, bool hold);
     int worst();
     void evict(int id);
     bool reserve(int id, Claim);
@@ -161,18 +173,24 @@ private:
     std::vector<std::pair<float, int>> next_worst; // what the last search for the worst expert has found besides
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
     size_t floor = 0, top = 0;           // of `all`, never lent. The largest `used`
+    int64_t peak = 0;                    // see mostly()
+    size_t held = 0, may = size_t(-1);   // pages that the system cannot take, and how many there may be
     size_t part[3]{}, lent[3]{};         // pages that only these borrow, and what they have now
     size_t away = 0;                     // pages that the system has got back
     using Clock = std::chrono::steady_clock;
+    static Clock::time_point now();
     size_t pressure(Clock::time_point);
     void breathe();
     Clock::time_point look{}, calm{};    // the next time to look at the system, the last time that it needed memory
+    Clock::time_point ended = now();     // of the last pass
     std::chrono::seconds patience{QUIET};
     bool grown = false, busy = false;    // since then; a pass is running
     int64_t seen = -1;                   // displaced() at the time `since`
     size_t before = 0;                   // and `used`
     Clock::time_point since{};
     static constexpr int QUIET = 10;
+    static constexpr std::chrono::minutes PAUSE{5};
+    static constexpr uint32_t RECENT = 250; // ms: the system does not take pages that were used just now
     static constexpr std::chrono::milliseconds STEP{100};
     std::atomic<int> most{1 << 20}, here{0}; // here: experts in the buffer
     uint32_t turns = 0;

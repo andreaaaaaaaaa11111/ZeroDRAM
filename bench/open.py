@@ -1,7 +1,7 @@
 """A server that stays open: how fast it answers the questions of answers.py, one after the other, and how much memory it
 really takes.
 
-    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--words 150] [--wait 10]
+    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--words 150] [--wait 10] [--busy FILE]
 
 MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. OPTION: of the program, like --skip,0.1.
 Nothing of the file is in the memory of the system when a server starts. process_peak: what the server says about itself.
@@ -16,6 +16,7 @@ import json
 import os
 import random
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -105,6 +106,7 @@ def main():
     p.add_argument('--questions', type=int, default=len(QUESTIONS))
     p.add_argument('--words', type=int, default=150, help='tokens of an answer')
     p.add_argument('--wait', type=float, default=10)
+    p.add_argument('--busy', help='meanwhile another program reads this file again and again')
     o = p.parse_args()
     first, texts = machine(), {}
     for config in o.configs:
@@ -114,19 +116,23 @@ def main():
         forget(path)
         before = cached(path)
         s = Server(program, path, ['--memory', memory] * (float(memory) > 0) + more)
+        other = subprocess.Popen(['sh', '-c', 'while cat "$0" > /dev/null; do :; done', o.busy], start_new_session=True) if o.busy else None
         try:
             time.sleep(o.wait)
             rows = [s.ask(q, i, o.words) for i, q in enumerate(QUESTIONS[:o.questions])]
             counters, full, state = usage(s.process.pid), held(), s.health()
             full += round(cached(path) * os.path.getsize(path)) if float(memory) > 0 else 0
         finally:
+            if other:
+                os.killpg(other.pid, signal.SIGKILL)
+                other.wait()
             s.close()
         time.sleep(1.5)
         written = [r[0] for r in rows]
         if '--prefer' not in more and texts.setdefault((path, *more), written) != written:
             raise SystemExit('the answers differ: ' + config)
         speeds, starts = [(n - 1) / t for _, n, _, t, _ in rows], [1000 * a for _, _, a, _, _ in rows]
-        line = dict(first, name=name, limit_mb=float(memory), options=more, program=output(program or PROGRAM, 'version'),
+        line = dict(first, name=name, limit_mb=float(memory), options=more, **{'other_program_reads': True} if o.busy else {}, program=output(program or PROGRAM, 'version'),
                     ended=time.strftime('%H:%M'), wait_s=o.wait, answers=len(rows), tokens=sum(r[1] for r in rows),
                     tokens_per_second=middle(speeds), tokens_per_second_all=[round(x, 2) for x in speeds],
                     first_ms=middle(starts), first_ms_all=[round(x) for x in starts],

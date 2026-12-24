@@ -80,6 +80,24 @@ class Hybrid(unittest.TestCase):
                 history(self, m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
                 self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
 
+    def test_cuts_in_a_row(self):
+        """The inputs of the last tokens are kept for five of them, however they are taken back."""
+        ids = tokens(4, 72)
+        with zd.Model(self.model(), 2) as m, m.session(100) as a, m.session(100) as b:
+            want = zd.run([(a, ids)])[0]
+            for n in (55, 62, 63, 64, 65, 68, 72):  # 64: a state is complete
+                for cuts in (1, 5), (4, 2), (2, 3), (3, 3), (5, 5), (1, 1, 1, 1, 1, 1), (2, -1, 4), (5, -2, 3):
+                    b.rewind(0)
+                    b.append(ids[:n])
+                    at = n
+                    for c in cuts:  # negative: so many are added
+                        if c < 0:
+                            self.assertTrue(same(b.append(ids[at:at - c]), want[at - c - 1]), (n, cuts))
+                        else:
+                            b.rewind(at - c)
+                        at -= c
+                    self.assertTrue(same(zd.run([(b, ids[at:])])[0], want[at:]), (n, cuts))
+
     def test_prompts_keep_a_state(self):
         """The end of a prompt can change without computing its beginning again, also if its last pass is short."""
         path, ids = self.model(seed=9, positions=2048), tokens(9, 700)

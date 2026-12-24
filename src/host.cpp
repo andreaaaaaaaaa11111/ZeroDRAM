@@ -98,13 +98,13 @@ double weights(const zd_model& m) {
            double(h.layers) * double(h.dim) * (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
 }
 
-int64_t footprint(const zd_model* m) { return footprint() + (m->store ? int64_t(m->store->outside(false)) : 0); }
+int64_t footprint(const zd_model* m) { return footprint() + (m->store ? int64_t(m->store->outside()) : 0); }
 
 int64_t footprint_peak(const zd_model* m) {
 #ifndef __APPLE__
     if (!m->feed) return -1; // it counts what is in memory of the weight file, too
 #endif
-    return footprint_peak() + (m->store ? int64_t(m->store->outside(true)) : 0);
+    return std::max(footprint_peak(), m->store ? m->store->mostly() : 0);
 }
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }

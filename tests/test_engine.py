@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -43,6 +44,14 @@ def same(*arrays):
 def largest_error(got, want):
     """Of every row, relative to its largest number."""
     return np.abs(got - want).max(1) / np.abs(want).max(1)
+
+
+def wired():
+    """Bytes of this process that macOS cannot take away."""
+    room = (C.c_uint64 * 64)()  # rusage_info_v0 is smaller
+    if C.CDLL(None).proc_pid_rusage(os.getpid(), 0, room):
+        raise OSError('no numbers about this process')
+    return room[7]
 
 
 def parts():
@@ -492,7 +501,7 @@ class Engine(Tools):
                 for _ in range(20):
                     press(1 << 30, 1100)
                     sizes.append(held())
-                self.assertLess(sizes[0], whole)
+                self.assertLess(sizes[2], whole)  # at first a Mac may take pages that the buffer has held
                 self.assertLess(sizes[-1], .7 * whole)
                 self.assertEqual(sizes, sorted(sizes, reverse=True))
                 press(0, 40_000_000)  # a quiet time
@@ -502,6 +511,45 @@ class Engine(Tools):
                     sizes.append(held())
                 self.assertEqual(sizes, sorted(sizes))
                 self.assertEqual(sizes[-1], whole)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'only there the buffer consists of pages of the file')
+    def test_held(self):
+        """macOS cannot take the pages of experts while the engine works, unless it needs memory. After a pause it can."""
+        press, ids = zd.core.library().zd_press, tokens(8, 60)
+        path = self.model('large', seed=90, dim=512, hidden=1024, experts=32, layers=2)
+        with zd.Model(path, 2, 0, 1) as m:
+            least = m.stats()['least']
+        before = wired()
+
+        def waits(good):
+            for _ in range(400):
+                if good(wired() - before):
+                    return
+                time.sleep(.01)
+            self.fail(wired() - before)
+        size = os.path.getsize(path)
+        with zd.Model(path, 2, 0, least + .7 * size) as m, m.session(100) as s:
+            def work():
+                s.rewind(0)
+                self.assertTrue(same(s.append(ids), want))
+            want = s.append(ids)
+            waits(lambda n: n > .5 * size)
+            press(1 << 30, 1100)
+            work()
+            waits(lambda n: n < .1 * size)
+            press(0, 40_000_000)
+            for _ in range(80):
+                press(0, 1100)
+                work()
+            time.sleep(.3)  # it does not take what was used just before
+            work()
+            waits(lambda n: n > .5 * size)
+            press(0, 1000 * 60 * 6)
+            waits(lambda n: n < .1 * size)
+            time.sleep(.3)
+            work()
+            waits(lambda n: n > .1 * size)
+        self.assertLess(wired() - before, 1 << 20)
 
     def test_histories_under_pressure(self):
         """The same while other programs need memory at random times, also for the conversations."""

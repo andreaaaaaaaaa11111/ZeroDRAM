@@ -89,6 +89,7 @@ struct Flow : History {
     State state;               // at <= done <= at + 32
     Shared open;               // what the tokens from state.at on add, and the last inputs of the convolutions
     bool stale = true;         // these inputs must come from the state
+    int reach = 0;             // the longest text that has written its last inputs there, up to the last cut
     enum { WHOLE, OPEN, ALL } lost = WHOLE; // what a pass that has failed has overwritten
 
     explicit Flow(const Shape* s) : shape(s) {}
@@ -130,15 +131,16 @@ struct Flow : History {
 
     void cut(int n) override {
         token.resize(size_t(n));
+        reach = std::max(reach, done);
         if (n >= done && lost == WHOLE) return;
-        if (lost == WHOLE && n >= state.at && n >= done - (Shape::RING - Shape::KEEP))
+        if (lost == WHOLE && n >= state.at && n >= reach - (Shape::RING - Shape::KEEP))
             done = n;
         else {
             if (lost == ALL || n < state.at) {
                 while (!mark.empty() && mark.back().at > n) mark.pop_back();
                 state = mark.empty() ? State{} : mark.back();
             }
-            done = state.at;
+            reach = done = state.at;
             stale = true;
         }
         lost = WHOLE;

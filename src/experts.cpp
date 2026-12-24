@@ -184,6 +184,7 @@ void Store::clear(int tokens) {
     hopes.clear();
     for (auto& e : entry) e.wishes = e.hope = 0;
     next_worst.clear();
+    weigh();
     use.fade(tokens);
     breathe();
     busy = true;
@@ -192,6 +193,11 @@ void Store::clear(int tokens) {
 void Store::rest() {
     std::lock_guard<std::mutex> g(lock);
     busy = false;
+    ended = now();
+}
+
+Store::Clock::time_point Store::now() {
+    return Clock::now() + std::chrono::milliseconds(passed.load(std::memory_order_relaxed));
 }
 
 // How many pages the buffer should give back. The system takes pages away from its programs when it needs memory: as many as
@@ -215,12 +221,22 @@ size_t Store::pressure(Clock::time_point now) {
 // when this happens. After a quiet time it grows again in small steps, up to the limit. Called with the lock, but not
 // during a pass, which relies on fit().
 void Store::breathe() {
-    const auto now = Clock::now() + std::chrono::milliseconds(passed.load(std::memory_order_relaxed));
+    const auto now = Store::now();
     if (now < look) return;
     look = now + STEP;
     if (const size_t n = pressure(now)) {
-        const size_t to = std::min(all, std::max(stays(TALKS), std::min(all, used) - std::min(std::min(all, used), n)));
         if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(64 * QUIET));
+        const bool again = now - calm < std::chrono::seconds(3);
+        calm = now;
+        // What the system takes until it notices does not count.
+        look = now + std::chrono::milliseconds(base ? 1000 : 250);
+        seen = -1;
+        if (held) { // first it may take pages that were held
+            may = held > 32768 ? held / 2 : 0;
+            work.notify_one();
+            if (!again) return;
+        }
+        const size_t to = std::min(all, std::max(stays(TALKS), std::min(all, used) - std::min(std::min(all, used), n)));
         away += all - to;
         all = to;
         most = int(all / width) - READERS;
@@ -232,41 +248,81 @@ void Store::breathe() {
             evict(id);
             empty(idle.back());
         }
-        calm = now;
-        // What the system takes until it notices does not count.
-        look = now + std::chrono::milliseconds(250);
-        seen = -1;
         return;
     }
-    if (away && now - calm > patience) {
-        const size_t n = std::min(away, (all + away) / 64 + 1);
+    if (!away && may >= all) return;
+    // Memory that nobody uses can be taken soon.
+    const size_t step = (all + away) / 64 + 1, free = away && now - calm > std::chrono::seconds(2) ? size_t(unused()) / size_t(2 * PAGE) : 0;
+    if (free < step && now - calm <= patience) return;
+    if (away) {
+        const size_t n = std::min(away, std::max(step, free));
         all += n;
         away -= n;
         most = int(all / width) - READERS;
-        grown = true;
         filled = 0;
         work.notify_one();
-        look = now + std::chrono::seconds(1);
-        if (!away) patience = std::chrono::seconds(QUIET);
+    } else if ((may += step) >= all) {
+        may = size_t(-1);
     }
+    grown = true;
+    look = now + std::chrono::seconds(1);
+    if (!away && may == size_t(-1)) patience = std::chrono::seconds(QUIET);
 }
 
-static uint32_t milliseconds() {
-    using namespace std::chrono;
-    return uint32_t(duration_cast<std::chrono::milliseconds>(steady_clock::now().time_since_epoch()).count());
-}
-
-// An expert is needed. If the file is mapped, the system may have dropped those that were not used for a while: then
-// it has to be read again. Called with the lock.
-void Store::ask(int id) {
+// An expert is needed. If the file is mapped and the system could take its pages, some may be missing: then it has to be
+// read again, as the pass would get them one by one. Called with the lock.
+void Store::ask([[maybe_unused]] int id) {
+#ifdef __APPLE__
     if (!base) return;
     Entry& e = entry[size_t(id)];
-    const uint32_t now = milliseconds();
-    if (e.state == IN && !e.pins && now - e.seen > 1000) {
-        char there = 1;
-        if (!mincore(const_cast<uint8_t*>(where(id)), size_t(PAGE), &there) && !(there & 1)) evict(id);
+    const uint32_t now = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+    if (e.state == IN && !e.held && !e.pins && now - e.seen > RECENT) {
+        uint8_t* const p = const_cast<uint8_t*>(where(id));
+        const size_t n = extent(id);
+        for (size_t at : {size_t(0), n / size_t(2 * PAGE) * size_t(PAGE), n - size_t(PAGE)}) { // it takes neighbours together
+            char there = 1;
+            if (mincore(p + at, size_t(PAGE), &there) || (there & 1)) continue;
+            evict(id);
+            break;
+        }
+        if (e.state == IN && firm(id) && mlock(p, n)) loose(id);
     }
     e.seen = now;
+#endif
+}
+
+// While the engine works it holds the pages of the experts, those that are used first of all. Otherwise a program that reads
+// large files makes the system take them, although they are needed every few seconds. But the system must agree, see
+// breathe(). firm: may this one be held, too? Both are called with the lock, loose() if it is not held any more.
+bool Store::firm(int id) {
+    Entry& e = entry[size_t(id)];
+    if (e.held) return false;
+    if (held + e.size > may) return false;
+    held += e.size;
+    return e.held = true;
+}
+
+void Store::loose(int id) {
+    entry[size_t(id)].held = false;
+    held -= entry[size_t(id)].size;
+}
+
+// Lets go of those that are used least, until there are not too many of them. After a pause, of all.
+void Store::loosen(std::unique_lock<std::mutex>& g) {
+    const size_t to = !busy && now() - ended > PAUSE ? 0 : may;
+    if (held <= to) return;
+    std::vector<std::pair<float, int>> some;
+    for (size_t i = 0; i < entry.size(); i++)
+        if (entry[i].held && entry[i].state == IN) some.emplace_back(use[int(i)], int(i));
+    std::sort(some.begin(), some.end());
+    for (const auto& [_, id] : some) {
+        if (held <= to || stop) break;
+        if (!entry[size_t(id)].held || entry[size_t(id)].state != IN) continue;
+        loose(id);
+        g.unlock();
+        munlock(base + files[id].at(), extent(id));
+        g.lock();
+    }
 }
 
 // The pages of those that were replaced leave the memory.
@@ -274,11 +330,14 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
     while (!gone.empty()) {
         const int id = gone.back();
         gone.pop_back();
-        const Entry& e = entry[size_t(id)];
+        Entry& e = entry[size_t(id)];
         if (e.state != OUT) continue; // it is back already
-        const size_t n = e.size * size_t(PAGE);
+        const bool firm = e.held;
+        if (firm) loose(id);
         g.unlock();
-        msync(const_cast<uint8_t*>(base) + files[id].at(), n, MS_INVALIDATE);
+        uint8_t* const p = const_cast<uint8_t*>(base) + files[id].at();
+        if (firm) munlock(p, extent(id));
+        msync(p, extent(id), MS_INVALIDATE);
         g.lock();
     }
 }
@@ -286,24 +345,27 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
 // If the file is mapped, the disk can begin to read an expert.
 void Store::order([[maybe_unused]] int id) {
 #ifdef __APPLE__
-    const ExpertFile& f = files[id];
-    radvisory piece{off_t(f.at()), int((f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE))};
+    radvisory piece{off_t(files[id].at()), int(extent(id))};
     fcntl(file, F_RDADVISE, &piece);
 #endif
 }
 
-// Reads an expert into its place.
-void Store::bring(int id) {
-    const ExpertFile& f = files[id];
-    const size_t n = (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE);
-#ifdef __APPLE__
-    if (base) {
-        const uint8_t* const p = where(id);
-        for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
-        return;
+// Reads an expert into its place. False: it should be held, but the system does not do it.
+bool Store::bring(int id, bool hold) {
+    const uint8_t* const p = where(id);
+    const size_t n = extent(id);
+    if (!base) {
+        transfer(file, false, const_cast<uint8_t*>(p), n, files[id].at(), "cannot read the weight file");
+        return true;
     }
-#endif
-    transfer(file, false, place(entry[size_t(id)].frame), n, f.at(), "cannot read the weight file");
+    if (hold && !mlock(p, n)) return true;
+    for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
+    return !hold;
+}
+
+// How much memory does the process take? Asked when the buffer gets larger and before every pass.
+void Store::weigh() {
+    if (base && buffer.n) peak = std::max(peak, footprint() + int64_t(used * size_t(PAGE)));
 }
 
 // Gives back the memory of a free frame.
@@ -436,7 +498,10 @@ bool Store::reserve(int id, Claim claim) {
         if (base) { // frames have no pages of their own
             if (!idle.empty() && used + e.size <= all) {
                 used += e.size;
-                top = std::max(top, used);
+                if (used > top) {
+                    top = used;
+                    weigh();
+                }
                 e.frame = idle.back();
                 frame[size_t(e.frame)] = {id, e.size};
                 idle.pop_back();
@@ -454,7 +519,6 @@ bool Store::reserve(int id, Claim claim) {
             }
             if (used + more <= all) {
                 used += more;
-                top = std::max(top, used);
                 frame[size_t(f)] = {id, e.size};
                 e.frame = f;
                 idle.erase(best);
@@ -517,6 +581,7 @@ void Store::read() {
         try {
             while (!stop) {
                 if (!busy) breathe();
+                loosen(g);
                 const bool found = next(id, extra);
                 if (found) entry[size_t(id)].state = COMING;
                 if (found && base) {
@@ -537,7 +602,8 @@ void Store::read() {
         Entry& e = entry[size_t(id)];
         const uint8_t* const p = where(id);
         const ExpertFile& f = files[id];
-        const bool known = e.good;
+        const bool known = e.good, hold = base && firm(id);
+        bool holds = true;
         g.unlock();
         bool ok = false;
         std::string lost;
@@ -549,7 +615,7 @@ void Store::read() {
                 break;
             }
             try {
-                bring(id);
+                holds = bring(id, hold);
                 ok = (known && !source) || check(id, p);
             } catch (...) {}
             if (!source) break;
@@ -560,6 +626,7 @@ void Store::read() {
         moved.fetch_add(f.bytes, std::memory_order_relaxed);
         g.lock();
         if (extra) filling = false;
+        if (!holds) loose(id);
         if (ok) {
             e.good = true;
             e.state = IN;

@@ -1,5 +1,6 @@
 #include "system.hpp"
 #ifdef __APPLE__
+#include <algorithm>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #else
@@ -29,6 +30,14 @@ bool exhausted() {
     size_t n = sizeof level;
     return !sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &n, nullptr, 0) && level > 1;
 }
+
+int64_t unused() {
+    unsigned pages = 0;
+    int64_t all = 0;
+    size_t n = sizeof pages, k = sizeof all;
+    if (sysctlbyname("vm.page_free_count", &pages, &n, nullptr, 0) || sysctlbyname("hw.memsize", &all, &k, nullptr, 0)) return 0;
+    return std::max<int64_t>(0, int64_t(pages) * int64_t(vm_kernel_page_size) - all / 8);
+}
 #else
 static int64_t info(const char* file, std::string_view key) {
     std::ifstream f(file);
@@ -49,5 +58,7 @@ bool exhausted() {
     const int64_t left = info("/proc/meminfo", "MemAvailable:");
     return left >= 0 && left < info("/proc/meminfo", "MemTotal:") / 50;
 }
+
+int64_t unused() { return 0; }
 #endif
 } // namespace zd
