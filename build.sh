@@ -22,8 +22,9 @@ x86_64)
     ;;
 esac
 
-cxx=${CXX:-c++} link=()
-flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC "${base[@]}" "$@")
+cxx=${CXX:-c++} link=() shadow=-Wshadow
+[[ $("$cxx" --version) = *'Free Software'* ]] && shadow=-Wshadow=local # GCC would also warn of names that a class has
+flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra $shadow -Iinclude -fPIC "${base[@]}" "$@")
 if [[ $(uname) = Darwin ]]; then
     kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
     if [[ $arch = arm64 ]]; then

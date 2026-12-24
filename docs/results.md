@@ -419,6 +419,32 @@ Speed with a prompt of 984 tokens and for the tokens after it (`zerodram bench`)
 Without `--gpu-memory` the GPU also reserves room for the longest conversation, 32,768 tokens in 2.5 GB. These two files were not measured
 on a Mac yet.
 
+## DeepSeek V4 Flash
+
+DeepSeek-V4-Flash-0731 has 284 billion parameters in 43 layers with 256 experts each, of which a token asks 6. The original file has 167 GB,
+with 4 bits for most weights. Raw results: [large-v4-v2.2.0.txt](../results/raw/large-v4-v2.2.0.txt).
+
+The original and the compressed model read the same texts, 1,024 tokens each, which no decision has used:
+
+| texts | divergence | loss | same best token |
+| --- | --- | --- | --- |
+| chats | 0.012 | 1.671 → 1.672 | 94.4% |
+| many languages | 0.181 | 1.770 → 1.842 | 87.4% |
+| programs | 0.014 | 0.824 → 0.822 | 96.7% |
+| mathematics | 0.017 | 0.966 → 0.963 | 96.7% |
+| web | 0.051 | 2.013 → 2.030 | 89.4% |
+| encyclopedia | 0.185 | 1.503 → 1.564 | 87.3% |
+| thoughts | 0.017 | 0.978 → 0.981 | 96.0% |
+| exam | 0.103 | 1.731 → 1.767 | 90.3% |
+| all | 0.064 | 1.386 → 1.405 | 92.6% |
+
+* Exam: 83.1% of 498 questions of MMLU are answered right, 84.9% by the original. The standard error is 1.7 points.
+* These numbers come from the simulation on the GPU, which the compressor works with. @V4ENGINE@
+* The model loses more in languages other than English than elsewhere.
+* The file has 114 GB, 3.2 bits for a weight. We know of no other file of this size for a comparison that would be fair, so there is none here.
+
+@V4SPEEDTABLE@
+
 ## Linux
 
 The workflow `.github/workflows/weights.yml` makes the exact 135M files on new virtual machines of GitHub

@@ -106,13 +106,13 @@ The programs for this need a large GPU. They are in [large/](../large/README.md)
 ## DeepSeek V4 Flash
 
 DeepSeek-V4-Flash-0731 has 284 billion parameters, nine times as many as the model above. Its published weights take 167 GB, most of them
-with 4 bits already. The file for ZeroDRAM has @V4SIZE@ GB. What is said above holds for it, too: the experts stay on the disk, the
+with 4 bits already. The file for ZeroDRAM has 114 GB. What is said above holds for it, too: the experts stay on the disk, the
 routers of the next layers are asked early, and the limit changes the speed and not the answer. The rest is different enough to need a
 decoder of its own (`src/deep.hpp`):
 
 * **A token needs 3% of the model.** Each of the 43 layers has 256 experts and asks six of them, so a token needs 258 of 11,008. One more
-  expert per layer works for all tokens and stays in memory with the attention, the routers and the tables, together @V4BASE@ GB.
-* **The experts are large**: 25 million parameters, @V4EXPERT@ MB in the file. With a limit of 8 GB the buffer holds @V4HOLD@ of them, and
+  expert per layer works for all tokens and stays in memory with the attention, the routers and the tables, together 3.3 GB.
+* **The experts are large**: 25 million parameters, 10 MB in the file. With a limit of 8 GB the buffer holds @V4HOLD@ of them, and
   the disk decides the speed.
 * **A conversation takes little memory.** A token leaves one vector of 512 bytes per layer for all heads, and it is key and value at
   once. The first two layers see only the last 128 tokens. In the others an older token is seen as a part of a group: of 4 tokens in every
@@ -125,5 +125,5 @@ decoder of its own (`src/deep.hpp`):
 * **Thoughts** are a choice: `--think` or `reasoning_effort`, or "think" in the chat page.
 
 The compressor (`large/deepseek.py`) keeps the states of 1.1 million tokens for the original and for the compressed model in main memory,
-73 GB, and works on one layer at a time: an A100 with 80 GB needs @V4TIME@ hours. The original weights have only 4 bits, so what is
+73 GB, and works on one layer at a time: an A100 with 80 GB needs 1.8 hours. The original weights have only 4 bits, so what is
 rounded here was rounded before. This version runs on the CPU, not on a GPU yet.
