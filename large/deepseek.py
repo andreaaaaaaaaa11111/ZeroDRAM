@@ -831,7 +831,7 @@ def run(files, S, train, test, names, o):
     if count == net.count:
         a, b = (torch.cat([ends(up_(Z[t])) for t in CH if t.start >= Nt]) for Z in (X, Y))
         if o.keep:
-            torch.save(dict(ids=ids[Nt:].cpu(), names=list(names), length=T, order=resid.cpu(), original=a.cpu(),
+            torch.save(dict(ids=ids[Nt:].cpu(), names=[str(n) for n in names], length=T, order=resid.cpu(), original=a.cpu(),
                             file=b.cpu()), o.keep)
         compress.compare(*[[x.to(dev) for x in y] for y in tables], net, a, b, ids[Nt:], names)
     if out:
