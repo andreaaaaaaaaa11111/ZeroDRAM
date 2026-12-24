@@ -1,6 +1,6 @@
 """The tokenizer as a section of the weight file, see src/text.hpp. Supported: byte-level BPE with single digits and the
 chat format of SmolLM2, whose tokens are numbered as special tokens, single bytes, then merges by rank, and that of Qwen
-2 and 3, with special tokens at the end."""
+2 and 3, with special tokens at the end, also with other chat formats, like that of DeepSeek."""
 import json
 import re
 import struct
@@ -49,10 +49,11 @@ QWEN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L
         r"\s+(?!\S)|\s+")
 
 
-def named(tokens, merges, names, start, end, system=''):
+def named(tokens, merges, names, start=0, end=0, system='', frames=()):
     """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
-    first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers. system: the message
-    in front of a chat without one."""
+    first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers of those around the
+    messages of a chat like that of Qwen. system: the message in front of a chat without one. frames, for other chats: the
+    nine texts that src/text.hpp describes."""
     byte, number = characters(), {t: i for i, t in enumerate(tokens)}
     singles = len(tokens) - len(merges)
     need(0 < singles <= 256 and all(len(t) == 1 and t in byte for t in tokens[:singles]), 'single bytes must come first')
@@ -67,8 +68,75 @@ def named(tokens, merges, names, start, end, system=''):
         return struct.pack('<H', len(s.encode()) | spoken << 15) + s.encode()
 
     body = bytes(byte[t] for t in tokens[:singles]) + bytes(-singles % 4) + pairs.tobytes()
-    body += b''.join(string(name, not special) for _, name, special in names) + string(system)
-    return struct.pack('<9i', -1, singles, len(merges), first, len(names), start, end, 1, 36 + len(body)) + body
+    body += b''.join(string(name, not special) for _, name, special in names)
+    body += b''.join(string(s) for s in (*frames, system))
+    need(len(frames) in (0, 9), 'nine texts around the messages')
+    mark = -2 if frames else -1
+    return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, 1, 36 + len(body)) + body
+
+
+def deepseek(first, last):
+    """The texts around the messages of DeepSeek V4, which has no template. first, last: names of the tokens at the
+    beginning and after an answer."""
+    ways = '<｜Assistant｜></think>', '<｜Assistant｜><think>'
+    return first, '', '', '<｜User｜>', '', ways[0], last, *ways
+
+
+def around(template, names):
+    """The nine texts around the messages of a chat, and the system message of a chat without one, found by filling in the
+    template of the model. names: of the tokens that it uses, like bos_token."""
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+    world = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.loopcontrols'])
+
+    def refuse(message):
+        need(False, message)
+    world.globals['raise_exception'] = refuse
+    page, words = world.from_string(template), ('-one-', '-two-', '-three-', '-four-')
+
+    def show(*chat, think=False):
+        return page.render(messages=[dict(role=r, content=c) for r, c in chat], add_generation_prompt=True,
+                           enable_thinking=think, **names)
+
+    def pieces(*roles, **more):
+        x = re.split('|'.join(words), show(*zip(roles, words), **more))
+        need(len(x) == len(roles) + 1, 'the template changes the messages')
+        return x
+
+    def shared(*x):
+        """How many characters at the end are the same."""
+        n = 0
+        while n < min(map(len, x)) and len({s[-1 - n] for s in x}) == 1:
+            n += 1
+        return n
+    roles = 'system', 'user', 'assistant', 'user'
+    (start, a, answer, b, plain), (*others, deep) = pieces(*roles), pieces(*roles, think=True)
+    need(others == [start, a, answer, b], 'thoughts change earlier messages')
+    head, _ = pieces('user')
+    n = shared(a, b, head)
+    user, after, end, head = head[len(head) - n:], a[:len(a) - n], b[:len(b) - n], head[:len(head) - n]
+    system, first = '', head
+    if head.startswith(start) and head.endswith(after) and len(head) > len(start + after):  # it has a message of its own
+        system, first = head[len(start):len(head) - len(after)], ''
+    need(start.startswith(first), 'the first text depends on the system message')
+    if deep == plain:
+        deep = ''
+    elif '<think>' not in deep:
+        deep += '<think>\n'  # what the model writes itself
+    texts = first, start[len(first):], after, user, '', answer, end, plain, deep
+    for think in (False, True)[:1 + bool(deep)]:
+        for chat in roles[1:2], roles[1:], roles:
+            said = show(*zip(chat, words), think=think)
+            need((filled(texts, system, zip(chat, words), think)).startswith(said), 'unusual template')
+    return texts, system
+
+
+def filled(texts, system, chat, think=False):
+    """The text of a conversation, as src/text.cpp puts it together."""
+    first, chat = texts[0], list(chat)
+    around = dict(system=texts[1:3], user=texts[3:5], assistant=texts[5:7])
+    if system and chat[0][0] != 'system':
+        chat.insert(0, ('system', system))
+    return first + ''.join(around[r][0] + c + around[r][1] for r, c in chat) + texts[8 if think and texts[8] else 7]
 
 
 def from_json(path, config=None):
@@ -87,6 +155,11 @@ def from_json(path, config=None):
         names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
         number = {name: i for i, name, _ in names}
         template = config.get('chat_template') or ''
+        if '<think>' in template or '<｜Assistant｜>' in template:
+            known = {k: x if isinstance(x, str) else x['content'] for k, x in config.items()
+                     if k.endswith('_token') and isinstance(x, (str, dict))}
+            texts, system = around(template, known)
+            return named(tokens, merges, names, system=system, frames=texts)
         chat = re.search(r"<\|im_start\|>system\\n(You are .*?)<\|im_end\|>", template)
         need('im_start' in template, 'only the chat format of Qwen is known')
         return named(tokens, merges, names, number['<|im_start|>'], number['<|im_end|>'], chat[1] if chat else '')

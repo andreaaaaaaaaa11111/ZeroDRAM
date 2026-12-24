@@ -2,6 +2,7 @@
 // them ahead into a few slots. The system is told not to cache these reads.
 #pragma once
 #include "map.hpp"
+#include <atomic>
 #include <cerrno>
 #include <condition_variable>
 #include <mutex>
@@ -130,6 +131,9 @@ public:
     // Memory for the slots.
     size_t bytes() const { return ring.n; }
 
+    // Bytes that were read.
+    int64_t moved() const { return total.load(std::memory_order_relaxed); }
+
 private:
     struct Slot {
         uint8_t* p;
@@ -166,6 +170,7 @@ private:
             try {
                 base = load(file, piece[size_t(i)], s->p);
             } catch (...) {}
+            total.fetch_add(int64_t(room(piece[size_t(i)])), std::memory_order_relaxed);
             g.lock();
             failed |= !base;
             if (s->stale)
@@ -187,6 +192,7 @@ private:
     std::mutex lock;
     std::condition_variable work, done;
     size_t next = 0; // the place that is read next
+    std::atomic<int64_t> total{0};
     bool stop = false, failed = false;
     std::vector<std::thread> reader;
 };

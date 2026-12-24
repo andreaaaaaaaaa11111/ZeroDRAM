@@ -30,22 +30,27 @@ def write_model(path, seed=3, tokens=3, **k):
     return str(path)
 
 
-def write(m, question, temperature, seed, most=60, top_k=40, top_p=.9):
+def write(m, question, temperature, seed, *rest):
     """The tokens of a question and of its answer, found without the scheduler."""
-    ids = m.chat([dict(role='user', content=question)]).tolist()
+    return follow(m, m.chat([dict(role='user', content=question)]), temperature, seed, *rest)
+
+
+def follow(m, ids, temperature, seed, most=60, top_k=40, top_p=.9, last=lambda token: token < 4):
+    """The tokens of a text and those after it. last: is this one of the special tokens of the synthetic tokenizer?"""
+    ids = ids.tolist()
     with m.session(300) as s:
         h = s.append(ids)
         for _ in range(most):
             token, score = (x[0].tolist() for x in m.select(h, top_k if temperature else 1, not temperature))
             if temperature:
                 share = list(itertools.accumulate(math.exp((x - score[0]) / temperature) for x in score))
-                last = bisect.bisect_left(share, top_p * share[-1])
+                end = bisect.bisect_left(share, top_p * share[-1])
                 z = seed + 0x9E3779B97F4A7C15 * (len(ids) + 1) & MASK
                 z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & MASK
                 z = (z ^ z >> 27) * 0x94D049BB133111EB & MASK
-                token = token[bisect.bisect_right(share[:last], ((z ^ z >> 31) >> 11) / 2**53 * share[last]):]
+                token = token[bisect.bisect_right(share[:end], ((z ^ z >> 31) >> 11) / 2**53 * share[end]):]
             ids.append(token[0])
-            if token[0] < 4:  # the special tokens of the synthetic tokenizer
+            if last(token[0]):
                 break
             h = s.append(ids[-1:])
     return ids

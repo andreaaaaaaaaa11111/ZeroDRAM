@@ -1,4 +1,5 @@
 """Every way to compute a result must give the same bits: storages, kernels, thread counts, splits, memory limits."""
+import ctypes as C
 import os
 import platform
 import subprocess
@@ -42,6 +43,21 @@ def same(*arrays):
 def largest_error(got, want):
     """Of every row, relative to its largest number."""
     return np.abs(got - want).max(1) / np.abs(want).max(1)
+
+
+def parts():
+    """macOS: how many private mappings share an object, as parts of a larger mapping do."""
+    system = C.CDLL(None)
+    at, size, info = C.c_uint64(0), C.c_uint64(0), (C.c_uint8 * 80)()
+    count = 0
+    while True:
+        depth, length = C.c_uint32(0), C.c_uint32(19)
+        if system.mach_vm_region_recurse(C.c_uint32.in_dll(system, 'mach_task_self_'), C.byref(at), C.byref(size),
+                                         C.byref(depth), info, C.byref(length)):
+            return count
+        tag, resident = (int.from_bytes(info[i:i + 4], 'little') for i in (20, 24))
+        count += tag == 0 and resident > 0 and info[47] == 6  # SM_PRIVATE_ALIASED
+        at.value += size.value
 
 
 def start(threads):
@@ -428,6 +444,71 @@ class Engine(Tools):
                 for i, limit in enumerate((*some, low + 3 * os.path.getsize(path))):
                     with zd.Model(path, 1 + i, zd.DISK, limit) as b:
                         self.history(np.random.default_rng(200 + 10 * seed + i), a, b)
+
+    def test_pressure(self):
+        """When the system needs memory, the buffer for experts gets smaller, down to what a pass needs. Later it grows
+        again. The results stay the same."""
+        press = zd.core.library().zd_press
+        ids = tokens(8, 60)
+        for seed, shape in enumerate(synthetic.SHAPES[2:]):
+            path = self.model('large', seed=50 + seed, **shape)
+            with zd.Model(path, 1) as m, m.session(100) as s:
+                want = s.append(ids)
+            with zd.Model(path, 2, 0, 1) as m:
+                least = m.stats()['least']
+            with zd.Model(path, 2, 0, least + .7 * os.path.getsize(path)) as m, m.session(100) as s:
+                held = lambda: (s.rewind(0), self.assertTrue(same(s.append(ids), want)), m.stats()['weights_held'])[-1]
+                whole = held()
+                press(1 << 30, 200)
+                sizes = [held()]
+                for _ in range(20):
+                    press(1 << 30, 1100)
+                    sizes.append(held())
+                self.assertLess(sizes[0], whole)
+                self.assertLess(sizes[-1], .7 * whole)
+                self.assertEqual(sizes, sorted(sizes, reverse=True))
+                press(0, 40_000_000)  # a quiet time
+                sizes = []
+                while len(sizes) < 90 and (not sizes or sizes[-1] < whole):
+                    press(0, 1100)
+                    sizes.append(held())
+                self.assertEqual(sizes, sorted(sizes))
+                self.assertEqual(sizes[-1], whole)
+
+    def test_histories_under_pressure(self):
+        """The same while other programs need memory at random times, also for the conversations."""
+        press, stop = zd.core.library().zd_press, threading.Event()
+
+        def others():
+            rng = np.random.default_rng(1)
+            while not stop.wait(.0005):
+                press(int(rng.choice([0, 0, 0, 1 << 30])), int(rng.choice([1100, 40_000_000])))
+        t = threading.Thread(target=others)
+        t.start()
+        try:
+            for seed, shape in enumerate(synthetic.SHAPES[2:]):
+                path = self.model('large', seed=60 + seed, **shape)
+                with zd.Model(path, 2, zd.DISK, 1) as m:
+                    least = m.stats()['least']
+                with zd.Model(path, 1) as a, zd.Model(path, 3, zd.DISK, least + .8 * os.path.getsize(path)) as b:
+                    self.history(np.random.default_rng(300 + seed), a, b)
+        finally:
+            stop.set()
+            t.join()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'only macOS keeps such pages')
+    def test_memory_comes_back(self):
+        """macOS keeps the pages of a mapping that was replaced in part, without counting them for the process."""
+        path = self.model('large', seed=70, dim=512, hidden=1024, experts=32, layers=2)
+        with zd.Model(path, 2, 0, 1) as m:
+            least = m.stats()['least']
+        before = parts()
+        with zd.Model(path, 2, 0, least + .3 * os.path.getsize(path)) as m, m.session(100) as s:
+            for seed in range(6):
+                s.rewind(0)
+                s.append(tokens(seed, 5))
+                self.assertLessEqual(parts(), before)
+            self.assertGreater(m.stats()['experts_read'], 64)
 
     def test_full_disk(self):
         """A write that fails changes nothing: the session keeps its length and can go on."""

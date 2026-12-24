@@ -171,8 +171,9 @@ std::string composed(std::string_view s) {
 
 void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     need(bytes >= int64_t(sizeof(NamedFile)));
-    int64_t count, single, at; // names, single bytes, position
-    modern = reinterpret_cast<const NamedFile*>(p)->mark == -1;
+    int64_t count, single, at, start, end; // names, single bytes, position, tokens around a message
+    const int format = reinterpret_cast<const NamedFile*>(p)->mark;
+    modern = format == -1 || format == -2;
     if (modern) {
         const NamedFile* f = reinterpret_cast<const NamedFile*>(p);
         need(f->bytes == bytes && f->split == 1 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
@@ -183,8 +184,8 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         merges = f->merges;
         named = f->named;
         lowest = 0;
-        start = f->start - named;
-        end = f->end - named;
+        start = format == -1 ? f->start - named : 0;
+        end = format == -1 ? f->end - named : 0;
         at = sizeof(NamedFile);
     } else {
         const TextFile* f = reinterpret_cast<const TextFile*>(p);
@@ -201,8 +202,6 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         at = sizeof(TextFile);
     }
     need(start >= 0 && start < count && end >= 0 && end < count);
-    start += named;
-    end += named;
     const uint8_t* bytes_of = p + at;
     at += (single + 3) / 4 * 4;
     pairs = p + at;
@@ -230,7 +229,17 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         spoken.push_back(mark);
         need(!names.back().empty());
     }
-    prompt = text();
+    std::string around[9];
+    if (format == -2) {
+        for (auto& s : around) s = text();
+    } else {
+        const std::string open = names[size_t(start)], close = names[size_t(end)] + "\n";
+        around[1] = open + "system\n";
+        around[3] = open + "user\n";
+        around[5] = around[7] = open + "assistant\n";
+        around[2] = around[4] = around[6] = close;
+    }
+    usual = text();
     need(at == bytes);
     size_t size = 1024;
     while (size / 4 * 3 < size_t(merges)) size *= 2;
@@ -247,12 +256,35 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         if (!high.empty()) high[h] = uint8_t(v >> 16);
     }
     singles = bytes_of;
+    // Text between the last token with a name and the message is encoded with the message, and so after it.
+    const auto tokens = [&](std::string_view s) {
+        std::vector<int64_t> v;
+        encode(s, true, v);
+        return v;
+    };
+    opening = tokens(around[0]);
+    before[0] = tokens(around[7]);
+    before[1] = tokens(around[8]);
+    std::string_view head = around[7];
+    while (!head.empty() && head.back() == '\n') head.remove_suffix(1);
+    deep = head.size() >= THINK.size() && head.substr(head.size() - THINK.size()) == THINK;
+    thoughts = std::find(names.begin(), names.end(), THOUGHT) != names.end();
+    for (int i = 0; i < 3; i++) {
+        const std::string_view a = around[1 + 2 * i], b = around[2 + 2 * i];
+        size_t last = 0, next = b.size();
+        for (auto& n : names) {
+            if (const size_t x = a.rfind(n); x != a.npos) last = std::max(last, x + n.size());
+            next = std::min(next, b.find(n));
+        }
+        frame[i] = {tokens(a.substr(0, last)), tokens(b.substr(next)), std::string(a.substr(last)),
+                    std::string(b.substr(0, next))};
+    }
 }
 
 bool Text::same(const Text& o) const {
     return singles && o.singles && named == o.named && lowest == o.lowest && first == o.first && merges == o.merges &&
-           start == o.start && end == o.end && wide == o.wide && modern == o.modern && names == o.names &&
-           spoken == o.spoken && !std::memcmp(singles, o.singles, size_t(first - lowest)) &&
+           wide == o.wide && modern == o.modern && names == o.names && spoken == o.spoken &&
+           !std::memcmp(singles, o.singles, size_t(first - lowest)) &&
            !std::memcmp(pairs, o.pairs, size_t(merges) * (wide ? 8 : 4));
 }
 
@@ -417,19 +449,58 @@ void Text::decode(int64_t t, std::string& out) const {
     }
 }
 
-void Text::message(std::string_view role, std::string_view text, std::vector<int64_t>& out) const {
-    out.push_back(start);
-    encode(std::string(role) + "\n" + std::string(text), false, out);
-    out.push_back(end);
-    encode("\n", false, out);
+std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) const {
+    std::vector<int64_t> out = opening;
+    const auto add = [&](const std::vector<int64_t>& v) { out.insert(out.end(), v.begin(), v.end()); };
+    const auto message = [&](const Frame& f, std::string_view text) {
+        add(f.before);
+        encode(f.head + std::string(text) + f.tail, false, out);
+        add(f.after);
+    };
+    if (!usual.empty() && (talk.empty() || talk[0].role != "system")) message(frame[0], usual);
+    for (auto& m : talk) {
+        const int who = m.role == "system" ? 0 : m.role == "user" ? 1 : m.role == "assistant" ? 2 : -1;
+        if (who < 0) throw std::invalid_argument("the role must be system, user or assistant");
+        std::string_view text = m.text;
+        if (const size_t end = who == 2 && thoughts ? text.rfind(THOUGHT) : text.npos; end != text.npos) {
+            text.remove_prefix(end + THOUGHT.size());
+            while (!text.empty() && text[0] == '\n') text.remove_prefix(1);
+        }
+        message(frame[who], text);
+    }
+    add(before[think && choice()]);
+    return out;
 }
 
-void Text::begin(std::vector<int64_t>& out) const {
-    if (!prompt.empty()) message("system", prompt, out);
-}
-
-void Text::answer(std::vector<int64_t>& out) const {
-    out.push_back(start);
-    encode("assistant\n", false, out);
+void Thoughts::add(std::string_view text, bool end, std::string& thoughts, std::string& rest) {
+    held += text;
+    if (state == START) {
+        const size_t i = std::min(held.size(), held.find_first_not_of(" \n")), n = std::min(held.size() - i, THINK.size());
+        const bool same = !held.compare(i, n, THINK, 0, n);
+        if (same && n < THINK.size() && !end) return;
+        state = same && n == THINK.size() ? INSIDE : REST;
+        if (state == INSIDE) held.erase(0, i + n);
+    }
+    if (state == INSIDE) {
+        size_t n = held.find(THOUGHT);
+        if (n != held.npos) {
+            thoughts.append(held, 0, n);
+            held.erase(0, n + THOUGHT.size());
+            state = GAP;
+        } else {
+            n = end ? 0 : std::min(held.size(), THOUGHT.size() - 1);
+            while (n && held.compare(held.size() - n, n, THOUGHT, 0, n)) n--;
+            thoughts.append(held, 0, held.size() - n);
+            held.erase(0, held.size() - n);
+            return;
+        }
+    }
+    if (state == GAP) { // without the empty lines after the thoughts
+        held.erase(0, held.find_first_not_of('\n'));
+        if (held.empty()) return;
+        state = REST;
+    }
+    rest += held;
+    held.clear();
 }
 } // namespace zd

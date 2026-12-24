@@ -9,9 +9,14 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+
+import numpy as np
 
 import zerodram as zd
-from test_program import PROGRAM, TEXT, write_model
+import synthetic
+from test_program import PROGRAM, TEXT, follow, write_model
+from zerodram.text import deepseek
 
 LOCAL = b'Host: localhost\r\n'
 
@@ -132,6 +137,15 @@ class Server(unittest.TestCase):
         self.assertEqual(usage['choices'], [])
         self.assertGreater(usage['usage']['completion_tokens'], 0)
 
+    def test_progress(self):
+        """How much of a long question has been read."""
+        body = self.ask('word ' * 60, stream=True, max_tokens=2, stream_options=dict(include_progress=True), user='new')
+        events = [json.loads(e[6:]) for e in self.call(body)[1].decode().split('\n\n') if e and e[6:] != '[DONE]']
+        steps = [e['progress'] for e in events if 'progress' in e]
+        self.assertTrue(all(0 <= s['done'] < s['total'] for s in steps), steps)
+        self.assertEqual([s['done'] for s in steps], sorted(s['done'] for s in steps))
+        self.assertTrue(all(e['choices'] for e in events if 'progress' not in e))
+
     def test_reuse_and_owners(self):
         """The next question of a chat uses the tokens of the last one, but only for the same user."""
         question = dict(role='user', content='A longer question, so that some of it can be used again. ' + TEXT[0])
@@ -161,6 +175,10 @@ class Server(unittest.TestCase):
         self.assertTrue(self.get('/v1/models')['data'][0]['id'])
         self.assertEqual(self.get('/health')['memory']['weights_held'] > 0, '--memory' in self.options)
         self.assertIn(b'<!doctype html>', self.call(None, '/', 'GET')[1])
+        about = self.get('/engine')
+        self.assertEqual(about['model']['file'], Path(self.model).name)
+        self.assertEqual([about['work']['tokens'] > 0, about['opening'], about['fixed']], [True, False, False])
+        self.assertIn(dict(file=Path(self.model).name, bytes=os.path.getsize(self.model)), self.get('/engine/models')['models'])
 
     def test_refused_requests(self):
         body = lambda **k: dict(body=self.ask('a', **k))
@@ -187,6 +205,8 @@ class Server(unittest.TestCase):
                 got, content = self.call(**args)
                 self.assertEqual(got, status, content[:200])
                 self.assertIn(b'error', content)
+                if name == 'too long':
+                    self.assertEqual(json.loads(content)['error']['code'], 'context_length_exceeded')
 
     def test_refused_http(self):
         get, post = b'GET / HTTP/1.1\r\n', b'POST /v1/completions HTTP/1.1\r\n'
@@ -228,6 +248,154 @@ class Drafted(Server):
 class Limited(Server):
     """All tests with weights and conversations on the disk."""
     options = '--memory', '1'
+
+
+class Thoughts(Server):
+    """All tests with a model that thinks before its answer if it is asked to."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.old, os.environ['ZERODRAM_MODEL'] = os.environ.get('ZERODRAM_MODEL'), ''
+        cls.folder = tempfile.TemporaryDirectory()
+        os.environ['ZERODRAM_MODEL'] = path = cls.folder.name + '/thinks.zdram'
+        text = synthetic.tokenizer(np.random.default_rng(5), modern=True, frames=deepseek('<|im_start|>', '<|im_end|>'))
+        synthetic.compact(path, seed=6, kv=1, calm=True, text=text[0])
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        os.environ.pop('ZERODRAM_MODEL') if cls.old is None else os.environ.update(ZERODRAM_MODEL=cls.old)
+        super().tearDownClass()
+        cls.folder.cleanup()
+
+    def test_thoughts(self):
+        """The prompt, and the two parts of the answer, against a plain implementation."""
+        user, talk = '<｜User｜>', [dict(role='user', content='A'), dict(role='assistant', content='x</think>\n\nB'), dict(role='user', content='C')]
+        both = 0
+        with zd.Model(self.model) as m:
+            for effort, begin in ((None, '</think>'), ('none', '</think>'), ('low', '<think>'), ('high', '<think>')):
+                prompt = f'<|im_start|>{user}A<｜Assistant｜></think>B<|im_end|>{user}C<｜Assistant｜>{begin}'
+                ids = m.encode(prompt, special=True)
+                for seed in range(400 if begin == '<think>' else 10):
+                    out = follow(m, ids, 2, seed, 40, 1000, 1, lambda t: 994 <= t < 997 or t > 1001)[len(ids):]
+                    text = m.decode(out)
+                    first, found, rest = text.partition('</think>') if begin == '<think>' else ('', '', text)
+                    if seed >= 10 and not (found and first and rest):  # rare in the answers of a random model
+                        continue
+                    want = (first, rest.lstrip('\n') if found else rest)
+                    both += bool(found and first and rest)
+                    body = dict(messages=talk, max_tokens=40, temperature=2, top_k=1000, top_p=1, seed=seed)
+                    body |= {} if effort is None else dict(reasoning_effort=effort)
+                    answer = self.json(body)
+                    self.assertEqual(answer['usage']['prompt_tokens'], len(ids))
+                    got = answer['choices'][0]['message']
+                    self.assertEqual((got.get('reasoning_content', ''), got['content']), want)
+                    parts = [json.loads(e[6:]) for e in self.call(body | dict(stream=True))[1].decode().split('\n\n')[:-2]]
+                    parts = [p['choices'][0]['delta'] for p in parts]
+                    self.assertEqual(tuple(''.join(p.get(k, '') for p in parts) for k in ('reasoning_content', 'content')), want)
+        self.assertGreater(both, 2)
+
+
+class Exchange(unittest.TestCase):
+    """Models and limits change while the server runs."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        write_model(self.dir / 'a.zdram')
+        write_model(self.dir / 'b.zdram', seed=4)
+        text = synthetic.tokenizer(np.random.default_rng(3))[0]
+        synthetic.large(self.dir / 'c.zdram', seed=5, text=text)
+        (self.dir / 'broken.zdram').write_bytes(b'nothing')
+        Server.model = str(self.dir)
+        self.process = Server.start('--context', '400')
+        self.addCleanup(self.close)
+        self.want = {}
+        for name in 'abc':
+            with zd.Model(self.dir / f'{name}.zdram') as m:
+                k = m.chat([dict(role='user', content=TEXT[0])])
+                self.want[name] = m.decode(follow(m, k, 0, 0, 40)[len(k):])
+
+    def close(self):
+        self.process.terminate()
+        log = self.process.communicate(timeout=20)[1].decode()
+        self.assertEqual(self.process.returncode, 0, log[-3000:])
+
+    def change(self, status=200, **k):
+        got, content = Server.call(k, '/engine')
+        self.assertEqual(got, status, content)
+        return json.loads(content)
+
+    def answer(self):
+        return Server.call(Server.ask(TEXT[0], temperature=0))
+
+    def test_change(self):
+        about = Server.get('/engine')
+        self.assertEqual((about['model'], about['opening']), (None, False))
+        self.assertEqual([x['file'] for x in Server.get('/engine/models')['models']], ['a.zdram', 'b.zdram', 'broken.zdram', 'c.zdram'])
+        self.assertEqual(self.answer()[0], 503)
+        for name in 'abcab':
+            about = self.change(model=f'{name}.zdram')
+            self.assertEqual(about['model']['file'], f'{name}.zdram')
+            self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want[name])
+        for status, k in ((404, dict(model='d.zdram')), (404, dict(model='../a.zdram')), (400, dict(model='broken.zdram')),
+                          (400, dict(memory=1000)), (400, dict(skip=.5)), (400, dict(threads=-1)), (400, dict(memory='x'))):
+            with self.subTest(k):
+                self.change(status, **k)
+                self.assertEqual(Server.get('/engine')['model']['file'], 'b.zdram')
+                self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])
+        settings = self.change(memory=10**6)['settings']
+        self.assertEqual(settings['memory'], settings['least'])
+        self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])
+        self.assertEqual(self.change(memory=0, context=300)['settings']['context'], 300)
+
+    def test_experts(self):
+        about = self.change(model='c.zdram')['model']
+        for _ in range(100):
+            seen = Server.call(None, '/engine/experts', 'GET')[1]
+            if all(x & 128 for x in seen):
+                break
+            time.sleep(.05)
+        self.assertEqual(len(seen), about['layers'] * about['experts'])
+        self.assertTrue(all(x == 128 for x in seen))
+        self.answer()
+        used = sum((x & 127) > 0 for x in Server.call(None, '/engine/experts', 'GET')[1])
+        self.assertGreater(used, about['layers'])
+        work = Server.get('/engine')['work']
+        self.assertGreater(work['experts'], 0)
+        # With little memory only some of them fit.
+        about = self.change(memory=10**6)
+        self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['c'])
+        seen = Server.call(None, '/engine/experts', 'GET')[1]
+        self.assertTrue(0 < sum(x >> 7 for x in seen) < len(seen))
+
+    def test_during_answers(self):
+        """An exchange ends the answers of the old model, and nobody gets a mixture."""
+        self.change(model='a.zdram')
+        out, stop = [], threading.Event()
+
+        def ask():
+            while not stop.is_set():
+                status, content = self.answer()
+                out.append((status, json.loads(content)))
+
+        threads = [threading.Thread(target=ask) for _ in range(6)]
+        for t in threads:
+            t.start()
+        refused = 0
+        for i in range(12):
+            status, _ = Server.call(dict(model='ab'[i % 2 ^ 1] + '.zdram'), '/engine')
+            self.assertIn(status, (200, 409))
+            refused += status == 409
+            time.sleep(.03)
+        stop.set()
+        for t in threads:
+            t.join()
+        good = [x['choices'][0]['message']['content'] for status, x in out if status == 200]
+        self.assertEqual(set(good), {self.want['a'], self.want['b']})
+        self.assertTrue(all(status in (200, 503) for status, _ in out))
+        self.assertEqual(refused, 0)
 
 
 class Key(unittest.TestCase):

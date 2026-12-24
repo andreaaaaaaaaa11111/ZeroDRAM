@@ -36,11 +36,20 @@ What is left is a buffer for experts.
   next three layers are asked early, with the state of now. For the next layer they name nine of ten experts correctly, three layers ahead
   eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
   count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides.
+* **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
+  the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
+  uses, so the first answer of a new process is not slower than the later ones.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models.
-* **Reads bypass the cache of the system.** What the program reports is what it takes. The memory of an expert that leaves goes to the next
-  one, nothing is copied or moved. An expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
+* **Reads bypass the cache of the system.** The memory of an expert that leaves goes to the next one, nothing is copied or moved. An
+  expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
+* **The limit is what the computer misses**, not only what the system counts for the process. Every place in the buffer is a mapping of its
+  own, because macOS keeps the pages of a mapping that is given back in part, without telling anybody.
+* **Other programs come first.** A system without free memory packs what its programs use rarely, or moves it to the disk. For
+  experts this is useless: they hardly get smaller, and reading them again is faster than unpacking them. So when the system starts to
+  take pages away, the buffer gives back four times as much, and more if that was not enough. After ten seconds without such signs it
+  grows in small steps, up to the limit. If the system takes pages again, the next attempt comes later.
 * **Every expert is checked** with a CRC-32C when it comes from the disk.
 
 The answers do not depend on the limit. Every limit, any number of threads, every processor and the GPU give the same bits.

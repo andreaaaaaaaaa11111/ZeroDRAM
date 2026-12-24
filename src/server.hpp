@@ -1,19 +1,17 @@
-// The HTTP server, and what the program says about its memory.
+// The HTTP server: the chat page, the OpenAI interface, and the settings of the engine.
 #pragma once
-#include "scheduler.hpp"
+#include "host.hpp"
 
 namespace zd {
 struct Site {
-    std::string host = "127.0.0.1", key, name;
+    std::string host = "127.0.0.1", key;
+    std::string folder; // whose weight files the page can open
+    std::string page;   // address that is opened in the browser, if any
     int port = 8080, connections = 64;
     Options defaults;
 };
 
-// Returns after stop. Throws if the address is not free.
-void serve(zd_model*, Scheduler&, const Site&, const std::atomic<bool>& stop);
-std::string report(zd_model*, Scheduler&); // JSON: memory and work so far
-// Memory of this process in bytes without the pages of files, now and at most so far. -1: unknown. Linux gives the second
-// number only together with these pages, so it is unknown while a weight file is used in place.
-int64_t footprint();
-int64_t footprint_peak(const zd_model*);
+// Returns after stop. Throws if the address is not free. host: may be empty until a model is chosen in the page.
+// settings: for the models that are opened later.
+void serve(std::unique_ptr<Host> host, const Settings& settings, const Site&, const std::atomic<bool>& stop);
 } // namespace zd

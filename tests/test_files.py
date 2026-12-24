@@ -11,6 +11,8 @@ import zerodram as zd
 from zerodram import convert as cv
 from zerodram import guesses, large
 
+EXPERTS = 2 * 32  # of the synthetic files with two layers
+
 
 class Files(unittest.TestCase):
     def setUp(self):
@@ -67,6 +69,56 @@ class Files(unittest.TestCase):
                     except zd.Error as e:
                         self.assertIn('damaged', str(e))
                         self.assertEqual(len(s), 0)
+
+    def test_small_scales(self):
+        """The scales of real models are often below 1e-6, where half precision has few digits left. The file is the same."""
+        for shape in (dict(experts=0), dict(kv=2, heads=4, share=.1)):
+            m, rng = synthetic.large(self.path, 5, **shape), np.random.default_rng(0)
+            want = self.path.read_bytes()
+            smaller = lambda: 2.**-rng.integers(15, 30)
+
+            def shrink(matrix, input, hidden=1.):
+                w, kind, scale, bias = matrix
+                f = np.where(np.arange(len(scale)) & 16, hidden, 1)
+                return w, kind, scale.astype('d') / input * f, bias.astype('d') * f
+
+            experts, each = iter(m['experts']), []
+            for l in m['layers']:
+                a, o, h, u = (smaller() for _ in range(4))
+                b = l['m']
+                b[:2] = shrink(b[0], a), shrink(b[1], o)
+                b[2:] = [shrink(b[2], h, u), shrink(b[3], u)] if 'zd' in l else [shrink(b[2], h)]
+                for f, names in (a, 'n1 z1'), (o, 'ao zo'), (h, 'n2 z2'), (u, 'zd'), (1 / 64, 'nq'), (64, 'nk'):
+                    l.update({k: l[k].astype('d') * f for k in names.split() if k in l})
+                for _ in range(m['count']):
+                    (gate, down, mean), u = next(experts), smaller()
+                    each.append(large.expert(shrink(gate, h, u), shrink(down, u), mean * u))
+            large.write_large(self.path, m, each, 512)
+            self.assertEqual(self.path.read_bytes(), want)
+
+    def test_older(self):
+        """Files of version 2.0 differ in the numbers that say how often an expert is used: they have none."""
+        rng = np.random.default_rng(6)
+        ids = rng.integers(0, 1024, 40)
+        synthetic.large(self.path, seed=6, layers=2, text=synthetic.tokenizer(rng, modern=True)[0])
+        with zd.Model(self.path, 2) as m:
+            want = m.session(50).append(ids).tobytes()
+        content = bytearray(self.path.read_bytes())
+        far, _, directory = self.places(content)
+        entries = np.frombuffer(content, [('at', '<i8'), ('rest', '<i8')], EXPERTS, directory)
+        self.assertGreater((entries['at'] % large.PAGE).max(), 0)
+        entries['at'] &= -large.PAGE
+        struct.pack_into('<q', content, 8, 6)
+        for version, fine in (6, True), (5, False), (8, False):
+            struct.pack_into('<q', content, 8, version)
+            self.path.write_bytes(content)
+            cv.seal(self.path, far, large.checksum)
+            if not fine:
+                self.refused(self.path.read_bytes(), 1)
+                continue
+            for memory in (0, 1, 1e8):
+                with zd.Model(self.path, 2, memory=memory) as m:
+                    self.assertEqual(m.session(50).append(ids).tobytes(), want)
 
     @staticmethod
     def places(content):
@@ -149,12 +201,13 @@ class Files(unittest.TestCase):
         """Writes correct checksums of what is checked late."""
         end = size
         if directory:
-            entries = np.frombuffer(b, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')], 16, directory)
-            for i, (at, count, _) in enumerate(entries):
+            entries = np.frombuffer(b, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')], EXPERTS, directory)
+            starts = entries['at'] & -large.PAGE
+            for i, (at, count) in enumerate(zip(starts, entries['bytes'])):
                 if 0 <= at <= size - int(count):
                     check = large.checksum(np.frombuffer(b, 'u1', int(count), int(at)))
                     struct.pack_into('<I', b, directory + 16 * i + 12, check)
-            end = max(0, min(size, int(entries['at'][0])))
+            end = max(0, min(size, int(starts[0])))
         if first:
             starts = [int(x) * 16 - 256 for x in np.frombuffer(b, '<u4', 32, first)]
             for at, stop in zip(starts, [*starts[1:], end]):

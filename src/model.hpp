@@ -46,7 +46,7 @@ struct Header {
     int32_t zero;
     int32_t guess;      // table of likely next tokens, the last item, in units of 4096 bytes. 0: there is none
     uint8_t digest[32]; // checksum of the file with these bytes set to zero, see Seal. Kind 2: of its part up to `far`
-    // Kind 2, version 6.
+    // Kind 2, version 6 or 7.
     int64_t head;         // dimensions of an attention head, 64 or 128
     int64_t experts, top; // of a layer, and how many of them a token uses. 0: ordinary layers
     int64_t far;          // from here on: what never needs to be in memory, the first token table and the experts
@@ -91,10 +91,14 @@ struct Likely {
     float chance;
 };
 
-// Where an expert lies in the file: a multiple of 16384. check: CRC-32C of its bytes.
+// An expert in the file. check: CRC-32C of its bytes.
 struct ExpertFile {
-    int64_t at;
+    int64_t place; // a multiple of 16384, plus how often the expert is used (version 7)
     uint32_t bytes, check;
+
+    int64_t at() const { return place & -PAGE; }
+    // n for a share of 2^((n - 16383) / 1024) of all tokens. 0: this is not known, or nearly never.
+    int often() const { return int(place & (PAGE - 1)); }
 };
 
 // An expert starts with this. The means of its hidden units follow (float16), then the places of the panels of its two

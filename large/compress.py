@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 import zerodram as zd
+from zerodram.large import speeds
 
 torch.set_grad_enabled(False)
 torch.backends.cuda.matmul.allow_tf32 = False
@@ -209,8 +210,14 @@ class Net:
         self.share = 0.  # the student leaves out experts with a smaller share
         x = torch.arange(self.HD // 2, device=dev).view(-1, 16)
         self.fast = torch.stack([x, x + self.HD // 2], 1).flatten()  # order of the dimensions of queries and keys
-        self.theta = float(c['rope_theta'] if 'rope_theta' in c else c['rope_parameters']['rope_theta'])
-        turn = torch.arange(T, device=dev)[:, None] / self.theta**(torch.arange(0, self.HD, 2, device=dev) / self.HD)
+        rope = c | (c.get('rope_scaling') or c.get('rope_parameters') or {})
+        kind, stretch = rope.get('rope_type', 'default'), None
+        assert kind in ('default', 'yarn'), kind
+        if kind == 'yarn':
+            stretch = (rope['factor'], rope['original_max_position_embeddings'], rope.get('beta_fast', 32),
+                       rope.get('beta_slow', 1))
+        self.speed = speeds(rope['rope_theta'], self.HD, stretch)
+        turn = torch.arange(T, device=dev)[:, None] * torch.tensor(self.speed, dtype=torch.float32, device=dev)
         self.cos, self.sin = turn.cos().view(T, -1, 16), turn.sin().view(T, -1, 16)
         self.cut = [self.H * self.HD, self.G * self.HD, self.G * self.HD]
 
@@ -570,6 +577,22 @@ def rounded(W, U, a, c, lam=.5, block=8.):
     return q, kind
 
 
+def valid(q, kind):
+    """Which ones of the matrices are packed as the file needs it, without numbers at the end of the range [E]."""
+    out = []
+    order = torch.arange(32, device=dev)
+    order = 4 * (order & 7) + (order >> 3)
+    for v, b in zip(q, kind):
+        k, n = v.shape
+        b = b.repeat_interleave(4, 0)[:, :, None]
+        z = v.view(k, n // 32, 32)[:, :, order]
+        y = (torch.where(b >> 4 > 0, z // 3, z // 2) - 1) >> 1
+        low = y & 1
+        path = low.roll(1, 2) ^ low.roll(-2, 2) ^ low.roll(-3, 2)
+        out.append((((y >> 1 & 1) == path) | (b == 0)).all() & (v.abs().max() < 16000))
+    return torch.stack(out)
+
+
 def size(kind, n):
     """Bits of the packed matrices: blocks, group numbers, counters and column scales."""
     b = (kind & 15).float()
@@ -586,7 +609,17 @@ def factor(C, damp):
     C.diagonal(dim1=1, dim2=2).add_(damp)
     L, info = torch.linalg.cholesky_ex(C.flip(1, 2))
     if info.any():
-        L = torch.linalg.cholesky(C.flip(1, 2).double()).float()
+        D, more = C.flip(1, 2).double(), damp / 4
+        L, info = torch.linalg.cholesky_ex(D)
+        while info.any():  # the rounding errors of the sums themselves
+            log(f'{int((info > 0).sum())} of {len(D)} matrices are not positive: {more:.3f} more damping')
+            if not more < 10:
+                raise ArithmeticError('the moments are not numbers')
+            D.diagonal(dim1=1, dim2=2).add_(more)
+            more *= 2
+            L, info = torch.linalg.cholesky_ex(D)
+        L = L.float()
+        del D
     L = torch.linalg.solve_triangular(L, torch.eye(C.shape[1], device=dev).expand_as(L), upper=False)
     return (L.flip(1, 2) / s[:, None, :]).contiguous(), s
 
@@ -604,10 +637,11 @@ class Sums:
     def add(self, x, y, w=None):
         if not len(x):
             return
-        if self.x0 is None:
-            self.x0, self.y0 = x.mean(0), y.mean(0)
-        x, y = x - self.x0, y - self.y0
         w = torch.ones(len(x), device=dev) if w is None else w
+        if self.x0 is None:
+            p = w / w.sum()
+            self.x0, self.y0 = p @ x, p @ y
+        x, y = x - self.x0, y - self.y0
         root = w.sqrt()[:, None]
         self.x += w @ x
         self.y += w @ y
@@ -652,9 +686,27 @@ class Matrix:
         else:
             a = torch.maximum(a, (large / c[:, None]).amax(2) / 3800)
         del large
-        self.a = a  # [1 or E, k]
-        self.c = c  # [E, n]
+        a, c, first = a.expand(len(W), -1).clone(), c.expand(len(W), -1).clone(), W.clone()
         self.q, self.kind = rounded(W, U, a, c, lam)
+        for _ in range(12):
+            # The feedback of an extreme weight can lead others out of the range, and the sum of 8-bit inputs times
+            # weights has to stay below 2^31.
+            broken = ~valid(self.q, self.kind)
+            wide = torch.stack([q.abs().sum(0) for q in self.q]) >= 2**31 // 255
+            bad = (broken | wide.any(1)).nonzero().flatten()
+            if not len(bad):
+                break
+            log(f'{len(bad)} of {len(W)} matrices need larger steps, {int(wide.sum())} columns are too long: weights up to '
+                f'{(first[bad].abs() / a[bad][:, :, None] / c[bad][:, None]).amax():.0f} steps, '
+                f'finite {bool(first[bad].isfinite().all())}, scales {a[bad].amin():.3g} {c[bad].amin():.3g}')
+            (c if fixed else a)[broken] *= 2
+            c[wide & ~broken[:, None]] *= 2
+            self.q[bad], self.kind[bad] = rounded(first[bad], U[bad].contiguous(), a[bad], c[bad], lam)
+        else:
+            raise ArithmeticError('a matrix cannot be rounded')
+        del first
+        self.a = a[:1] if fixed else a  # [1 or E, k]
+        self.c = c  # [E, n]
         self.bits = size(self.kind, W.shape[2])
 
     def scale(self, e):
@@ -787,6 +839,8 @@ class Output:
         start, m = time.time(), pickle.load(open(f'{self.folder}/whole.pickle', 'rb'))
         count = len([x for x in os.listdir(self.folder) if x.endswith('.pickle')]) - 1
         layers = m['layers'] = [pickle.load(open(f'{self.folder}/{i}.pickle', 'rb')) for i in range(count)]
+        if 'often' in layers[0]:
+            m['often'] = np.stack([l['often'] for l in layers])
         new = {k: v.numpy() for k, v in torch.load(o.tuned).items()} if o.tuned else None
         note = dict(kind='large', source=o.name or os.path.basename(o.model), license=o.license, origin=o.origin,
                     changes='weights rounded and fitted anew', options=m['note'] | dict(tuned=bool(new)))
@@ -850,7 +904,7 @@ def compress(files, S, train, test, names, o):
     ends = (head.cpu(), last), (second.table().cpu(), last)
     if out:
         f = lambda x: x.cpu().numpy()
-        whole = dict(kv=net.G, heads=net.H, head=net.HD, hidden=0, theta=net.theta, eps=net.eps,
+        whole = dict(kv=net.G, heads=net.H, head=net.HD, hidden=0, speed=net.speed, eps=net.eps,
                      top=net.top if net.E else 0, count=net.E, share=o.share if net.E else 0, norm=f(last * second.a),
                      input=f(first.a), table=second.parts(), first=None if tied else first.parts())
     del table, head, first, second
@@ -999,8 +1053,11 @@ def compress(files, S, train, test, names, o):
             kept['D'] = []
             if L.R is not None:
                 kept['R'] = fr.saved()
-        # the outputs of the experts: towards the teacher's expert and a share of the error that is left
-        got_, middle, db, blobs, ups = torch.zeros_like(Y), rx.square().mean(), [], [], []
+        # the outputs of the experts: towards the teacher's expert and a share of the error that is left. An error counts
+        # in relation to the state that the next layers get: some layers give a few tokens enormous outputs
+        got_, db, blobs, ups = torch.zeros_like(Y), [], [], []
+        weight = torch.cat([1 / (X[t].float() + want[t]).square().mean(1) for t in CH])
+        weight /= weight[:Nt].mean()
         for part, mm in zip(parts, ms):
             got, hs = [], []
             for e in range(part.start, part.stop):
@@ -1012,9 +1069,9 @@ def compress(files, S, train, test, names, o):
                     r, g = row[t], share[row[t], slot[t]]
                     v, k = mm(zy(r), e - part.start), r < Nt
                     y, v = zx(r[k]) @ M, gated(v)
-                    hs[-1].append(v)
+                    hs[-1].append(v if L.R is not None else None)  # those of an ordinary layer are too many
                     r, g, v = r[k], g[k], v[k]
-                    m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() / rx[r, 0].square() * middle)
+                    m.add(v, torch.cat([gated(y), left[r] * g[:, None]], 1), g.square() * weight[r])
                 a, b, mu, my = m.moments()
                 b, my = b[:, :h] @ D + b[:, h:], my[:h] @ D + my[h:]
                 ne = m.w**2 / max(m.w2, 1e-30)
@@ -1032,6 +1089,7 @@ def compress(files, S, train, test, names, o):
                 j = e - part.start
                 for t, v in zip(chunks(len(row), PART), hs[j]):
                     r, g = row[t], share[row[t], slot[t]]
+                    v = gated(mm(zy(r), j)) if v is None else v
                     got_.index_add_(0, r, (p(v, j) * g[:, None]).to(small))
                 if out:
                     up = torch.ones(w, device=dev).view(-1, 2, 16)
@@ -1054,12 +1112,13 @@ def compress(files, S, train, test, names, o):
                 record['zd'] = zd
             else:
                 record['m'].append(fr.parts())
+                record['often'] = f(s['uses'] / S.S['N'])
             out.layer(i, record, blobs if L.R is not None else ())
         if o.tune:
             saving.result()
             saving = saver.submit(torch.save, kept, f'{o.tune}/{i}.pt')
             kept = None
-        del want, got_, left, ms, rows, trows, base, blobs
+        del want, got_, left, ms, rows, trows, base, blobs, weight
         if i % o.every == 0 or i + 1 == count:
             d = torch.cat([(Y[t].float() - X[t].float()).square().sum(1) / X[t].float().square().sum(1) for t in CH])
             d = d.view(-1, T).mean(1)

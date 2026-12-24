@@ -30,7 +30,7 @@ FUNCTIONS = dict(
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', filed='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippip', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
-    unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', checksum='upl', round='-piipppip')
+    unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', checksum='upl', press='-ll', round='-piipppip')
 KINDS = {'p': C.c_void_p, 'i': C.c_int, 'u': C.c_uint32, 'l': C.c_int64, 'f': C.c_float, 's': C.c_char_p, '-': None}
 
 _library = None

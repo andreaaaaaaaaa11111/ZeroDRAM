@@ -9,8 +9,13 @@
 #include "model.hpp"
 #include <condition_variable>
 #include <deque>
+#include <stdexcept>
 
 namespace zd {
+struct TooLong : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 struct Options {
     double temperature = .2, top_p = .9; // temperature 0: always the best token
     int top_k = 40;
@@ -29,6 +34,9 @@ public:
 
     void cancel() { __atomic_store_n(&quit, 1, __ATOMIC_RELAXED); }
 
+    // So many tokens of the prompt have been read.
+    int done() const { return fed.load(std::memory_order_relaxed); }
+
     struct Numbers {
         int prompt = 0, reused = 0, written = 0, passes = 0;
         double wait = 0, first = 0, total = 0; // seconds: in the queue, to the first token, all
@@ -45,6 +53,7 @@ private:
     std::string owner, text, ready;
     size_t sent = 0;
     int32_t quit = 0;
+    std::atomic<int> fed{0};
     State state = OPEN;
     double start = 0;
     std::mutex lock;
@@ -92,11 +101,15 @@ public:
 
     // draft: a smaller model with the same tokens that writes ahead.
     Scheduler(zd_model*, Limits, zd_model* draft = nullptr);
-    ~Scheduler();
+
+    ~Scheduler() { end(); }
+
     // Conversations with the same owner may continue from each other's cache. Different owners cannot notice each
     // other's prompts.
     std::shared_ptr<Answer> ask(std::vector<int64_t> prompt, Options, std::string owner = {});
     Totals totals();
+    // Cancels all answers. No others are possible afterwards.
+    void end();
 
     int context() const { return limits.context; }
 

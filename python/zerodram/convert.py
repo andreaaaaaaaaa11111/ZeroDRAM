@@ -150,10 +150,17 @@ class File:
         return size
 
 
+def lift(*x):
+    """The power of two that brings the largest of some numbers near the end of the range of half precision. Below 2^-14
+    these have less than 11 digits: without this, small numbers next to a large one would lose theirs."""
+    most = max(float(np.abs(a).max()) for a in x)
+    return 2.**(14 - np.floor(np.log2(most))) if most else 1.
+
+
 def halves(x):
     """Half precision numbers and their unit."""
-    unit = float(np.abs(x).max()) or 1.
-    return (np.asarray(x, 'd') / unit).astype('<f2'), unit
+    up = lift(x)
+    return (np.asarray(x, 'd') * up).astype('<f2'), 1 / up
 
 
 def norms(q, unit=1.):

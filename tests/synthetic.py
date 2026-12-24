@@ -3,13 +3,13 @@ import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
-from zerodram.large import expert, write_large
+from zerodram.large import expert, speeds, write_large
 from zerodram.text import characters, named, section
 
 
-def tokenizer(rng, vocab=1024, missing=5, modern=False):
+def tokenizer(rng, vocab=1024, missing=5, modern=False, frames=()):
     """A random byte-level BPE vocabulary with the numbering of SmolLM2, without `missing` of the bytes. modern: with
-    the numbering and the rules of Qwen 2.
+    the numbering and the rules of Qwen 2. frames: with another chat format and the tokens for it, see `named`.
 
     Returns the section for the file, the token texts and the merges."""
     special = [] if modern else ['<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>']
@@ -35,7 +35,9 @@ def tokenizer(rng, vocab=1024, missing=5, modern=False):
             seen.add(a + b)
     if modern:
         names = [(vocab + i, x, i < 3) for i, x in enumerate(('<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>'))]
-        return named(texts, merges, names, vocab + 1, vocab + 2), texts, merges
+        if frames:
+            names += [(vocab + 4 + i, x, False) for i, x in enumerate(('<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
+        return named(texts, merges, names, vocab + 1, vocab + 2, frames=frames), texts, merges
     template = "{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"
     return section(texts, merges, set(range(first)), 1, 2, template), texts, merges
 
@@ -76,8 +78,8 @@ def ties(h):
 
 def half(x):
     """Numbers as the file keeps them."""
-    unit = np.float32(np.abs(x).max())
-    return (np.asarray(x, 'd') / float(unit)).astype('f2').astype('f') * unit
+    unit = 2.**np.floor(np.log2(np.abs(x).max()))
+    return (np.asarray(x, 'd') / unit).astype('f2').astype('f') * np.float32(unit)
 
 
 def compact(path, seed=0, dim=192, hidden=256, layers=3, vocab=1024, positions=512, kv=1, calm=False, small=True,
@@ -161,8 +163,8 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         w, kind = grid(rng, dim, vocab)
         return w, kind, half(np.exp(.3 * noise(vocab)) / length(w)), rng.permutation(vocab)
 
-    m = dict(kv=kv, heads=heads, head=head, hidden=hidden, theta=theta, eps=1e-6, top=top if experts else 0,
-             count=experts, share=share, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
+    m = dict(kv=kv, heads=heads, head=head, hidden=hidden, theta=theta, speed=speeds(theta, head), eps=1e-6,
+             top=top if experts else 0, count=experts, share=share, often=rng.random((layers, experts))**4, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
              first=table() if two else None, layers=[layer() for _ in range(layers)])
     w, kind, scale, _ = m['table']
     t = vocab // 4  # see ties()

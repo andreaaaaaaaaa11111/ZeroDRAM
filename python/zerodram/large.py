@@ -1,4 +1,4 @@
-"""Files of large models (kind 2, format 6). Their weights are in blocks of whole numbers with a step of their own
+"""Files of large models (kind 2, format 7). Their weights are in blocks of whole numbers with a step of their own
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
 experts, which stay in the file until a token needs them. See docs/format.md."""
 import json
@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, seal, side
+from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norms, seal, side
 from .core import Error, last_error, library
 
-VERSION = 6
+VERSION = 7
 MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
 PAGE = 16384  # experts start at multiples of this
 VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
@@ -40,11 +40,43 @@ def blocks(w, kind, numbers, start=0):
     return out[:size], at
 
 
+def larger(up, vectors, *matrices):
+    """Vectors times a power of two, and the matrices whose inputs are made with them, with smaller columns."""
+    return [np.asarray(v, 'd') * up for v in vectors], [(w, k, np.asarray(c, 'd') / up, b) for w, k, c, b in matrices]
+
+
+def gated(up, matrix):
+    """The matrix of the hidden units, when what the gates multiply is larger by this factor."""
+    w, kind, scale, bias = matrix
+    f = np.where(np.arange(len(scale)) & 16, up, 1.)
+    return w, kind, np.asarray(scale, 'd') * f, np.asarray(bias, 'd') * f
+
+
+def wide(l):
+    """A layer whose vectors use the whole range of half precision. more: how much larger the input of its experts is."""
+    l, m = dict(l), list(l['m'])
+    for names, i in (('n1', 'z1'), 0), (('ao', 'zo'), 1), (('n2', 'z2'), 2), (('zd',), 3):
+        if names[0] in l:
+            up = lift(*(l[k] for k in names))
+            vectors, (m[i],) = larger(up, [l[k] for k in names], m[i])
+            l.update(zip(names, vectors))
+            if i == 2:
+                l['more'] = up
+            if i == 3:
+                m[2] = gated(up, m[2])
+    # what the queries are multiplied with and what the keys are multiplied with, equally far from the ends
+    q, k = (float(np.median(np.abs(l[k]))) for k in ('nq', 'nk'))
+    up = 2.**np.rint(np.log2(k / q) / 2) if k and q else 1.
+    return l | dict(m=m, nq=np.asarray(l['nq'], 'd') * up, nk=np.asarray(l['nk'], 'd') / up)
+
+
 def expert(gate, down, mean):
     """The bytes of an expert. gate, down: (numbers, kind, scale, bias) as for `blocks`, with a scale and a bias per
     column. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
     units."""
-    units, parts, places = [], [], []
+    up, units, parts, places = lift(mean), [], [], []
+    (mean,), (down,) = larger(up, [mean], down)
+    gate = gated(up, gate)
     at = top = (16 + 2 * len(mean) + 4 * ((gate[0].shape[1] + down[0].shape[1]) // 32) + 15) // 16 * 16
     for w, kind, scale, bias in (gate, down):
         (c, u), (b, v) = halves(scale), halves(bias)
@@ -58,11 +90,29 @@ def expert(gate, down, mean):
     return b''.join([head.ljust(top, b'\0'), *(p.tobytes() for p in parts)])
 
 
-def rotary(positions, theta, dimensions):
+def speeds(theta, dimensions, stretch=None):
+    """How far a position turns every pair of dimensions of the queries and keys. stretch: factor, length, fast, slow as
+    in YaRN. Pairs that turn less than `slow` times in a text of this length then turn slower by the factor, those with
+    more than `fast` turns stay as they are."""
+    v = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
+    if stretch is None:
+        return v
+    factor, length, fast, slow = stretch
+    low, high = (dimensions * np.log(length / (x * 2 * np.pi)) / (2 * np.log(theta)) for x in (fast, slow))
+    low, high = max(np.floor(low), 0), min(np.ceil(high), dimensions - 1)
+    part = np.clip((np.arange(dimensions // 2) - low) / max(high - low, .001), 0, 1)
+    return v * (1 - part) + v / factor * part
+
+
+def rotary(positions, speed):
     """Cosine and sine [2, positions, dimensions/2]."""
-    speed = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
     angle = np.arange(positions)[:, None] * speed
     return np.stack([np.cos(angle), np.sin(angle)]).astype('<f4')
+
+
+def frequency(share):
+    """Shares of all tokens as the file holds them: 16383 for all, 1024 less for half of them, and so on."""
+    return np.clip(np.rint(16383 + 1024 * np.log2(np.maximum(share, 1e-9))), 1, 16383).astype('<i8')
 
 
 def names(tokens, scale, norm=None):
@@ -75,8 +125,10 @@ def names(tokens, scale, norm=None):
 def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs=4):
     """Writes the file of a large model.
 
-    m: kv, heads, head (dimensions of a head), hidden, theta, eps, top (experts per token, 0 for ordinary layers) and
-    share: an expert with a smaller share in the result for a token is left out (0: none).
+    m: kv, heads, head (dimensions of a head), hidden, eps, top (experts per token, 0 for ordinary layers) and share:
+    an expert with a smaller share in the result for a token is left out (0: none). often [layers, experts], if it is
+    known: the share of the tokens that use an expert, in many kinds of texts.
+    speed: see `speeds`.
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
     first: the same for the input, or None if both are the same table.
@@ -87,13 +139,13 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     temporary = path.with_suffix('.tmp')
     w, kind, scale, tokens = m['table']
     dim, vocab = w.shape
-    layers, wide = m['layers'], vocab > 65536
+    layers, large = [wide(l) for l in m['layers']], vocab > 65536
     need(vocab % 32 == 0 and dim % 32 == 0, 'unsupported geometry')
 
     def places(tokens):
         a = np.empty(vocab, '<u4')
         a[tokens] = np.arange(vocab)
-        return a if wide else a.astype('<u2')
+        return a if large else a.astype('<u2')
 
     def packed(matrix):
         w, kind, scale, bias = matrix
@@ -103,7 +155,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     with File(temporary) as f, ThreadPoolExecutor(jobs) as pool:
         long = 2.**max(0, np.ceil(np.log2(np.sqrt((w.astype('i8')**2).sum(0).max() + 1)) - 15.9))
         numbers, unit = names(tokens, scale, norms(w, long))
-        data, at = blocks(w, kind, numbers if wide else numbers[:, :192])
+        data, at = blocks(w, kind, numbers if large else numbers[:, :192])
         table = at + f.put(data, 16) // 16, unit, long
         records, directories = [], []
         for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
@@ -114,7 +166,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         head = dict(table=(f.put(table[0].view('u1')), *table[1:]), place=f.put(places(tokens)),
                     norm=f.put(m['norm'].astype('<f4')), input=f.put(m['input'].astype('<f4')))
         # the turn of a position is the sum of two turns
-        t = rotary(128 * ((positions + 127) // 128), m['theta'], m['head'])[:, np.r_[:128, :positions:128]]
+        t = rotary(128 * ((positions + 127) // 128), m['speed'])[:, np.r_[:128, :positions:128]]
         head.update(cos=f.put(t[0]), sin=f.put(t[1]))
         b = b''
         for l, front, parts in zip(layers, records, directories):
@@ -156,9 +208,12 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         if m['top']:
             entries = np.zeros(len(layers) * count, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
             for i in range(len(entries)):
-                b = np.frombuffer(next(experts), 'u1')
+                b = np.frombuffer(next(experts), 'u1').copy()
+                b[:4].view('<f4')[:] /= layers[i // m['count']]['more']  # the unit of its first matrix
                 entries[i] = f.put(b, PAGE), len(b), checksum(b)
             need(next(experts, None) is None, 'too many experts')
+            if m.get('often') is not None:
+                entries['at'] += frequency(m['often']).ravel()
             f.f.seek(directory)
             f.f.write(entries.tobytes())
         size = max(far, (f.at + 1024 + PAGE - 1) // PAGE * PAGE if m['top'] else f.at)
