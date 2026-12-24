@@ -10,7 +10,7 @@ tags: [zerodram, low-memory, moe, ssd-offload, reasoning, chat]
 
 # DeepSeek V4 Flash for ZeroDRAM
 
-A model with **284 billion weights that runs in @V4LEAST@ of memory**, on a normal computer without a graphics card. One file of 114 GB instead of 167, for [ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM).
+A model with **284 billion weights that runs in 24 GB of memory**, without a graphics card. One file of 114 GB instead of 167, for [ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM).
 
 A token needs only 3% of the model, 258 of its 11,008 experts and what all tokens share. The rest stays on the disk. So the speed depends on the disk and on the memory you give it, and with little memory it takes patience. If you want quick answers on a small computer, take [Qwen3 30B](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM).
 
@@ -23,7 +23,7 @@ A token needs only 3% of the model, 258 of its 11,008 experts and what all token
 ```bash
 git clone https://github.com/andreaaaaaaaaa11111/ZeroDRAM && cd ZeroDRAM && ./build.sh
 python/zerodram/zerodram get deepseek-v4-flash
-python/zerodram/zerodram chat deepseek-v4-flash --memory 16000
+python/zerodram/zerodram chat deepseek-v4-flash --memory 24000
 ```
 
 `serve deepseek-v4-flash --open` instead of `chat` opens a chat page in the browser, with an OpenAI-style interface for other programs. `--memory` is the limit for the whole program in MB. It changes the speed and never the answer.
@@ -32,7 +32,14 @@ It answers at once unless you ask for thoughts, with `--think`, or with the butt
 
 ## Memory and speed
 
-@V4TABLE@
+The whole file does not have to fit into memory: 3.3 GB are always needed, and the experts come from the disk when a token asks for them. Measured so far only on a virtual machine with an Intel Xeon, with prompts and single tokens mixed:
+
+| limit | seconds per token |
+| --- | --- |
+| 24 GB | 0.75 |
+| 100 GB | 0.23 |
+
+A Mac, and less than 24 GB, have not been measured. Every expert that is not in memory costs a read of 10 MB, so with little memory expect several seconds per token.
 
 ## How close to the original
 
@@ -47,7 +54,7 @@ It stays closest in chats, programs, mathematics and thoughts (0.012 to 0.017), 
 
 ## What this is
 
-These are **not the original weights**. The weights of [deepseek-ai/DeepSeek-V4-Flash-0731](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731) were rounded and fitted anew by the [compressor of ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/tree/main/large), so answers differ from those of the original. The file works only with ZeroDRAM (version 2.2 or newer), not with llama.cpp, Transformers or other programs. It is not made or checked by DeepSeek.
+These are **not the original weights**. The weights of [deepseek-ai/DeepSeek-V4-Flash-0731](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731) were rounded and fitted anew by the [compressor of ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/tree/main/large), so answers differ from those of the original. The file works only with ZeroDRAM (version 3.0 or newer), not with llama.cpp, Transformers or other programs. It is not made or checked by DeepSeek.
 
 Licence: MIT, like the original, see `LICENSE`.
 

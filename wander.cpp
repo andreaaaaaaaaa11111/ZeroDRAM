@@ -36,9 +36,14 @@ int main(int c, char** v) {
     for (int i = 0; i < most; i += 50)
         if (run(open[0], i, 50, &want[size_t(i * dim)])) return printf("%s\n", zd_error()), 1;
     int bad = 0, checked = 0;
+    const bool talk = getenv("TALK");
     const auto compare = [&](int from, int count, const float* o) {
         checked += count;
-        for (int i = 0; i < count; i++) bad += std::memcmp(o + i * dim, &want[size_t((from + i) * dim)], size_t(dim) * 4) != 0;
+        for (int i = 0; i < count; i++) {
+            const bool wrong = std::memcmp(o + i * dim, &want[size_t((from + i) * dim)], size_t(dim) * 4) != 0;
+            bad += wrong;
+            if (talk) printf("      state %d %s\n", from + i, wrong ? "WRONG" : "right");
+        }
     };
     for (int k = 0; k < steps; k++) {
         const int i = pick(int(open.size())), what = pick(100);
@@ -46,6 +51,7 @@ int main(int c, char** v) {
         const int n = zd_length(s), left = most - n;
         if (what < 25 && left) {
             const int count = std::min(left, 1 + pick(150));
+            if (talk) printf("%d: session %d (%d) + %d tokens\n", k, i, n, count);
             if (zd_append(s, &ids[size_t(n)], count, 0, got.data(), nullptr)) return printf("%s\n", zd_error()), 1;
             compare(n + count - 1, 1, got.data());
         } else if (what < 60) {
@@ -60,14 +66,23 @@ int main(int c, char** v) {
                 }
             }
             if (lane.empty()) continue;
+            if (talk) {
+                printf("%d: a pass of", k);
+                for (size_t j = 0; j < open.size(); j++) printf(" session %d: %ld,", int(j), std::count_if(lane.begin(), lane.end(), [&](const zd_lane& l) { return l.session == open[j]; }));
+                printf("\n");
+            }
             if (zd_run(lane.data(), int(lane.size()))) return printf("%s\n", zd_error()), 1;
             for (size_t j = 0; j < at.size(); j++) compare(at[j], 1, &got[j * size_t(dim)]);
         } else if (what < 78) {
-            if (zd_truncate(s, pick(2) ? pick(n + 1) : std::max(0, n - pick(9)))) return printf("%s\n", zd_error()), 1;
+            const int to = pick(2) ? pick(n + 1) : std::max(0, n - pick(9));
+            if (talk) printf("%d: session %d (%d) cut to %d\n", k, i, n, to);
+            if (zd_truncate(s, to)) return printf("%s\n", zd_error()), 1;
         } else if (what < 90 && open.size() < 4) {
+            if (talk) printf("%d: session %d (%d) copied to %d\n", k, i, n, int(open.size()));
             open.push_back(zd_fork(s));
             if (!open.back()) return printf("%s\n", zd_error()), 1;
         } else if (open.size() > 1) {
+            if (talk) printf("%d: session %d closed\n", k, i);
             zd_session_close(s);
             open.erase(open.begin() + i);
         }
