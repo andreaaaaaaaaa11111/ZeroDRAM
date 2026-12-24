@@ -165,42 +165,52 @@ struct Hybrid : Branched {
     }
 
     // ------------------------------------------------------------------------------------------------ n-grams
-    // The numbers that the table has for a token, from the last two or three tokens.
-    void words(const Flow& past, int pos, float* o, std::vector<uint8_t>& page) {
+    std::vector<int64_t> entry; // [n][grams]: rows of the table
+
+    // The rows of the table for a token, from the last two or three tokens.
+    void words(const Flow& past, int pos, int64_t* o) const {
         const HybridFile& f = m.hy;
-        const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes, half = f.grams / 2;
         const auto token = [&](int t) { return t < 0 ? f.stop : int64_t(past.token[size_t(t)]); };
         const int64_t one = token(pos - 1), two = one == f.stop ? f.stop : token(pos - 2);
         uint64_t mixed = uint64_t(token(pos)) * uint64_t(f.factor[0]) ^ uint64_t(one) * uint64_t(f.factor[1]);
         const int64_t* prime = m.at<int64_t>(f.prime);
+        for (int g = 0; g < f.grams; g++) {
+            if (g == f.grams / 2) mixed ^= uint64_t(two) * uint64_t(f.factor[2]);
+            o[g] = int64_t(mixed % uint64_t(prime[2 * g])) + prime[2 * g + 1];
+        }
+    }
+
+    // The numbers of a row.
+    void read(int64_t row, float* o) const {
+        const HybridFile& f = m.hy;
+        const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes;
+        alignas(64) uint8_t page[SHEET];
+        const uint8_t* p = m.sheet(f.gram + row / each * SHEET, page);
+        uint32_t sum;
+        std::memcpy(&sum, p + SHEET - 4, 4);
+        need(crc32c(p, SHEET - 4) == sum, "the table of the weight file is damaged");
+        // A ring of bits. After it its beginning once more.
+        uint8_t ring[1024 + 4];
+        std::memcpy(ring, p + row % each * bytes, size_t(bytes));
+        for (int i = 0; i < 4; i++) ring[bytes + i] = ring[i];
         const float* book = m.at<float>(f.book);
-        page.resize(SHEET);
-        for (int g = 0; g < f.grams; g++, o += f.size) {
-            if (g == half) mixed ^= uint64_t(two) * uint64_t(f.factor[2]);
-            const int64_t row = int64_t(mixed % uint64_t(prime[2 * g])) + prime[2 * g + 1], at = f.gram + row / each * SHEET;
-            const uint8_t* p = m.sheet(at, page.data());
-            uint32_t sum;
-            std::memcpy(&sum, p + SHEET - 4, 4);
-            need(crc32c(p, SHEET - 4) == sum, "the table of the weight file is damaged");
-            // A ring of bits. After it its beginning once more.
-            uint8_t ring[1024 + 4];
-            std::memcpy(ring, p + row % each * bytes, size_t(bytes));
-            for (int i = 0; i < 4; i++) ring[bytes + i] = ring[i];
-            for (int i = 0; i < f.size / f.count; i++) {
-                uint32_t v;
-                std::memcpy(&v, ring + i * f.step / 8, 4);
-                std::memcpy(o + i * f.count, book + size_t(v >> i * f.step % 8 & ((1u << f.window) - 1)) * size_t(f.count),
-                            size_t(f.count) * 4);
-            }
+        for (int i = 0; i < f.size / f.count; i++) {
+            uint32_t v;
+            std::memcpy(&v, ring + i * f.step / 8, 4);
+            std::memcpy(o + i * f.count, book + size_t(v >> i * f.step % 8 & ((1u << f.window) - 1)) * size_t(f.count),
+                        size_t(f.count) * 4);
         }
     }
 
     // Adds to the branches what the table knows.
     void lexical(HybridLayer& f) {
-        z.pool.run(n, [&](int r, int) {
-            thread_local std::vector<uint8_t> page;
+        const int many = m.hy.grams;
+        entry.resize(size_t(n * many));
+        single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * many)]); });
+        // A disk answers many small questions at the same time nearly as fast as one.
+        z.pool.run(n * many, [&](int i, int) {
             try {
-                words(flow(line[size_t(r)].s), line[size_t(r)].pos, second(r), page);
+                read(entry[size_t(i)], second(i / many) + i % many * m.hy.size);
             } catch (...) { broken = true; }
         });
         need(!broken, "the weight file is damaged or cannot be read");
@@ -595,7 +605,7 @@ struct Hybrid : Branched {
     // Asks for the experts that this layer and the next ones will probably take. The gate before them would take too long:
     // here every number of a branch counts as much as in the last tokens. This decides only what is read first.
     void foresee(int l) {
-        if (!m.store || !m.ways.n) return;
+        if (!m.store || !m.ways.n || !m.store->scarce()) return;
         const int E = int(m.h.experts), N = E + 1, T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
                   many = (n + FEW - 1) / FEW;
         guess.resize(size_t(layers * n * T));

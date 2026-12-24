@@ -252,6 +252,7 @@ int Store::worst() const {
 void Store::evict(int id) {
     Entry& w = entry[size_t(id)];
     w.state = OUT;
+    here--;
     frame[size_t(w.frame)].expert = -1;
     idle.push_back(w.frame);
     w.frame = -1;
@@ -401,6 +402,7 @@ void Store::read() {
         if (ok) {
             e.good = true;
             e.state = IN;
+            here++;
         } else
             failed = true;
         done.notify_all();

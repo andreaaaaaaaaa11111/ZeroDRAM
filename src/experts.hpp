@@ -30,7 +30,7 @@ public:
     // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way.
     void foresee(const int* expert, int count);
     // Is it better to foresee, or are all experts in memory anyway?
-    bool scarce() const { return buffer.n; }
+    bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
@@ -142,7 +142,7 @@ private:
     Clock::time_point since{};
     static constexpr int QUIET = 10;
     static constexpr std::chrono::milliseconds STEP{100};
-    std::atomic<int> most{1 << 20};
+    std::atomic<int> most{1 << 20}, here{0}; // here: experts in the buffer
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful
     std::vector<int> hopes;

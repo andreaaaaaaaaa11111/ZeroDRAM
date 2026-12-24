@@ -517,7 +517,7 @@ struct Deep : Branched {
 
     // Asks for the experts that this layer and the next ones will probably take, from the state that is there now.
     void foresee(int l) {
-        if (!m.store || !m.feed) return;
+        if (!m.store || !m.feed || !m.store->scarce()) return;
         const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
                   many = (n + FEW - 1) / FEW;
         std::vector<int> pick(size_t(layers * n * T));

@@ -404,7 +404,7 @@ struct Decoder {
     static constexpr int AHEAD = 3;
 
     void foresee(int l) {
-        if (!m.store || !m.ways.n) return;
+        if (!m.store || !m.ways.n || !m.store->scarce()) return;
         const int E = int(m.h.experts), K = int(m.h.top), layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1);
         const auto side = [&](int t) { return reinterpret_cast<const float16_t*>(m.ways.p) + size_t(t) * size_t(2 * D); };
         float* score = reinterpret_cast<float*>(extra);
