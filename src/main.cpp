@@ -13,11 +13,15 @@ using namespace zd;
 namespace {
 constexpr char HELP[] = R"(zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
-                                        The page can open the other models of the folder. MODEL: may be a folder
+zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can download models and open those of the folder. MODEL: may be a
+                                        folder. Without it: the one for downloads
+zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
+
+MODEL             a weight file, or the name of a model that was downloaded with get
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
@@ -53,7 +57,7 @@ struct Usage {
 };
 
 struct Arguments {
-    std::string command, system, text;
+    std::string command, system, text, folder;
     Settings settings;
     Options o;
     Site site;
@@ -163,8 +167,12 @@ struct Arguments {
             return;
         }
         command = free[0];
-        if (free.size() < 2) throw Usage{"which weight file?"};
-        settings.model = free[1];
+        if (free.size() < 2 && command != "get" && command != "serve") throw Usage{"which weight file?"};
+        if (free.size() > 1) settings.model = free[1];
+        if (command == "get" && free.size() == 3) {
+            folder = free[2];
+            free.pop_back();
+        }
         for (size_t i = 2; i < free.size(); i++) text += (i > 2 ? " " : "") + free[i];
         if (!text.empty() && command != "run") throw Usage{"unexpected " + free[2]};
         if (!settings.draft.empty() && (command == "info" || command == "bench"))
@@ -456,21 +464,78 @@ void tell(const Host& h, int64_t asked) {
                      size(h.settings.memory).c_str(), h.settings.limits.sessions > 1 ? " and --sessions" : "");
 }
 
+bool is_folder(const std::string& path) {
+    struct stat s;
+    return !stat(path.c_str(), &s) && S_ISDIR(s.st_mode);
+}
+
+// The name of a model from the list becomes the path of its file.
+void find(std::string& model) {
+    struct stat s;
+    if (model.empty() || model.find('/') != model.npos || !stat(model.c_str(), &s)) return;
+    Library library(Library::usual_folder());
+    const Offer* const o = library.find(model);
+    if (!o) return;
+    if (library.now(*o).state != Library::HERE)
+        throw std::runtime_error(o->id + " is not on this computer yet. This downloads it: zerodram get " + o->id);
+    model = library.folder + "/" + o->file;
+}
+
+// Downloads a model, or shows the list.
+int get(const Arguments& a) {
+    Library library(a.folder.empty() ? Library::usual_folder() : a.folder);
+    if (a.settings.model.empty()) {
+        for (auto& o : library.offers) {
+            const auto n = library.now(o);
+            std::printf("%-22s %7.1f GB  %s\n", o.id.c_str(), double(o.bytes) / 1e9,
+                        n.state == Library::HERE   ? "on this computer"
+                        : n.state == Library::PART ? "begun"
+                                                   : "");
+        }
+        std::printf("\nFolder: %s\n", library.folder.c_str());
+        return 0;
+    }
+    library.get(a.settings.model);
+    const Offer& o = *library.find(a.settings.model);
+    const bool person = isatty(2);
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
+        const auto n = library.now(o);
+        if (person) std::fputs("\r\033[K", stderr);
+        if (n.state == Library::HERE) break;
+        if (n.state == Library::FAILED) throw std::runtime_error(n.error);
+        if (stopped) {
+            library.stop(o.id);
+            std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
+            return 130;
+        }
+        if (!person) continue;
+        std::fprintf(stderr, "%s %3.0f%%  %.2f of %.2f GB", n.state == Library::LOADING ? "downloading" : "checking",
+                     100. * double(n.done) / double(o.bytes), double(n.done) / 1e9, double(o.bytes) / 1e9);
+        if (n.speed > 0) {
+            const int64_t left = int64_t(double(o.bytes - n.done) / n.speed);
+            std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
+        }
+    }
+    std::printf("%s/%s\n", library.folder.c_str(), o.file.c_str());
+    return 0;
+}
+
 int server(Arguments& a) {
     if (const char* k = std::getenv("ZERODRAM_KEY")) a.site.key = k;
     a.site.defaults = a.o;
-    std::string& path = a.settings.model;
+    std::string &path = a.settings.model, folder;
     while (path.size() > 1 && path.back() == '/') path.pop_back();
+    if (path.empty()) path = Library::usual_folder();
     std::unique_ptr<Host> h;
-    if (struct stat s; !stat(path.c_str(), &s) && S_ISDIR(s.st_mode)) {
-        a.site.folder = path;
+    if (is_folder(path) || path == Library::usual_folder()) {
+        folder = path;
         const auto all = weight_files(path);
-        need(!all.empty(), "there is no weight file in this folder");
         path = all.size() == 1 ? path + "/" + all[0].file : "";
     } else {
         const size_t slash = path.rfind('/');
-        a.site.folder = slash == path.npos ? "." : slash ? path.substr(0, slash) : "/";
+        folder = slash == path.npos ? "." : slash ? path.substr(0, slash) : "/";
     }
+    Library library(folder);
     if (!path.empty()) {
         const int64_t asked = a.settings.memory;
         h = std::make_unique<Host>(a.settings, a.settings.limits.sessions);
@@ -479,9 +544,9 @@ int server(Arguments& a) {
     }
     const std::string page = "http://" + (a.site.host == "0.0.0.0" ? "localhost" : a.site.host) + ":" + std::to_string(a.site.port);
     std::fprintf(stderr, "%s\n%s  (chat page and /v1/chat/completions). Ctrl-C ends.\n",
-                 h ? h->name.c_str() : a.site.folder.c_str(), page.c_str());
+                 h ? h->name.c_str() : folder.c_str(), page.c_str());
     if (a.open) a.site.page = page;
-    serve(std::move(h), a.settings, a.site, stopped);
+    serve(std::move(h), a.settings, a.site, library, stopped);
     return 0;
 }
 } // namespace
@@ -494,12 +559,15 @@ int main(int n, char** v) {
             return 0;
         }
         const bool serves = a.command == "serve", talks = a.command == "chat" || a.command == "run";
-        if (!serves && !talks && a.command != "info" && a.command != "bench")
+        if (!serves && !talks && a.command != "info" && a.command != "bench" && a.command != "get")
             throw Usage{"unknown command " + a.command};
         struct sigaction act{};
         act.sa_handler = on_signal;
         sigaction(SIGINT, &act, nullptr);
         sigaction(SIGTERM, &act, nullptr);
+        if (a.command == "get") return get(a);
+        find(a.settings.model);
+        find(a.settings.draft);
         if (serves) return server(a);
         if (a.command == "info") a.settings.gpu = -1;
         a.settings.limits.sessions = 1;

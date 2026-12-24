@@ -41,13 +41,13 @@ fi
 obj=$(mktemp -d)
 trap 'rm -rf "$obj"' EXIT
 mkdir -p "$out"
-rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram
+rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram "$out"/zerodram-reader
 jobs=()
 compile() { # NAME FLAGS. NAME: of the source file, and maybe of the object
     "$cxx" "${flags[@]}" "${@:2}" -c "src/${1%:*}.cpp" -o "$obj/${1#*:}.o" &
     jobs+=($!)
 }
-for f in card engine experts grid head neon exact round pack system text scheduler host server main; do compile $f "${wide[@]}"; done
+for f in card engine experts grid head neon exact round pack system text scheduler host child library server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 if [[ $arch = x86_64 ]]; then # the same file for three kinds of CPUs, chosen when the program starts
@@ -60,9 +60,17 @@ for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 [[ $bad = 0 ]] || exit 1
 
 "$cxx" "${flags[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/zerodram"
-rm "$obj"/{scheduler,host,server,main}.o
+rm "$obj"/{scheduler,host,child,library,server,main}.o
 "$cxx" "${flags[@]}" "${kind[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/libzerodram.$ext"
 echo "$out/zerodram $out/libzerodram.$ext"
+
+# Reads documents and pictures for the server.
+if [[ $(uname) = Darwin ]]; then
+    apple=(-std=c++20 -fobjc-arc -O2 -Wall -Wextra) && [[ $arch = x86_64 ]] && apple+=(-arch x86_64)
+    "$cxx" "${apple[@]}" "$@" src/reader.mm -framework AppKit -framework PDFKit -framework Vision -framework ImageIO -o "$out/zerodram-reader"
+else
+    install -m 755 src/reader.sh "$out/zerodram-reader"
+fi
 
 # Large models on NVIDIA GPUs: a library that is loaded only for them.
 if nvcc=$(command -v "${NVCC:-nvcc}"); then
