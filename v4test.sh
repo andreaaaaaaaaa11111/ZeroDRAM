@@ -1,7 +1,7 @@
 #!/bin/bash
 # v4test.sh STAGE: the finished file of DeepSeek V4. Stages: room join build digest compare chat limits. Results go to Drive one by one.
-R=/mnt/local-scratch; D=/content/drive/MyDrive/ZeroDRAM; W=$D/work/v4; F=$R/deepseek-v4-flash.zdram; Z=/content/zd7
-P=$Z/python/zerodram/zerodram; T=/content/v4test; mkdir -p $T
+R=/mnt/local-scratch; D=/content/drive/MyDrive/ZeroDRAM; W=$D/work/v4; F=$R/deepseek-v4-flash.zdram; Z=${ZD:-/content/zd7}
+P=$Z/python/zerodram/zerodram; T=/content/v4test; mkdir -p $T $W
 export PYTHONPATH=$Z/python PATH=$PATH:/usr/local/cuda/bin
 keep() { tee $T/$1.txt; cp $T/$1.txt $W/$1.txt; }
 case $1 in
