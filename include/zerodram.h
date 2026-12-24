@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define ZD_VERSION "2.1.0"
+#define ZD_VERSION "3.0.0"
 
 typedef struct zd_model zd_model;
 typedef struct zd_session zd_session;
@@ -21,14 +21,16 @@ const char* zd_error(void);
 
 /* Flags of zd_open. With ZD_DISK the sessions keep the finished parts of their cache in an unnamed temporary file (in
    TMPDIR), encrypted with a key that exists only in memory. Models with experts and a memory limit do so only with what
-   has no room inside of the limit. The others are for tests: use certain kernels, fail once in layer 1. */
-enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
+   has no room inside of the limit. ZD_LOCAL is for files of which only a part is on this computer: the experts that are
+   missing are not asked, the best ones of the others take their place. So nothing comes from the network, but the results
+   are not those of the whole model. The others are for tests: use certain kernels, fail once in layer 1. */
+enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8, ZD_LOCAL = 16 };
 
 /* threads: used by one call. 0: up to 8, but not all cores of the computer, and at most 4 if weights are read again.
    memory: 0 maps the file, so the system manages its pages, and all processes share them. Otherwise a limit in bytes
    for the weights and the working space of one conversation of up to 2048 tokens at a time. Weights that do not fit are
    read again in every pass. The caches of the sessions count only with ZD_DISK. A limit that is too small is raised to
-   the smallest possible one, see zd_stats. No option changes a result. */
+   the smallest possible one, see zd_stats. No option changes a result but ZD_LOCAL. */
 zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 
 /* The same on an NVIDIA GPU, for files of large models. gpu: its number, the first one is 0. gpu_memory: limit in bytes for
@@ -40,8 +42,15 @@ zd_model* zd_open_gpu(const char* file, int threads, int flags, int64_t memory, 
 
 /* For models with experts: those whose share in the result for a token is smaller than `least` are left out. The file
    names such a share, too, and the larger one counts. Fewer experts are read and computed, so this gives up some quality
-   for speed, most of all with little memory. It is the only option that changes results. Not while a call works. */
+   for speed, most of all with little memory. Not while a call works. */
 int zd_skip(zd_model*, float least);
+
+/* For models with experts and a memory limit: a token takes the group of experts that is in memory already. Another one is
+   read only if its score is higher by more than `margin`, for example 1, times the standard deviation of the scores. The
+   better ones that a token went without are read when the disk has nothing else to do, so the group follows the subject.
+   Not in passes with more than eight tokens, as for a prompt. The results depend on what is in memory at the moment: the same text can give
+   others the next time. 0: always the best experts. This and zd_skip are the only options that change results. */
+int zd_prefer(zd_model*, float margin);
 
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);

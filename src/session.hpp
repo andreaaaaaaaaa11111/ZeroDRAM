@@ -2,7 +2,7 @@
 #pragma once
 #include "cipher.hpp"
 #include "experts.hpp"
-#include "model.hpp"
+#include "history.hpp"
 #include <cstdlib>
 #include <limits>
 
@@ -24,6 +24,7 @@ struct zd_session {
     zd::Map ram;
     int held = 0;
     size_t lent = 0; // bytes
+    std::unique_ptr<zd::History> past; // files of kinds 3 and 4: the cache is there
     // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
     uint8_t* view[2] = {};
     int sealed = 0;
@@ -160,8 +161,8 @@ public:
         // Until now the experts could use this memory.
         if (m.store) {
             const size_t room = 2 * (most / size_t(PAGE) + 2 * guests.size()) * size_t(PAGE);
-            if (room < lent) m.store->give(lent - room);
-            if (room <= lent || m.store->lend(room - lent, true)) lent = room;
+            if (room < lent) m.store->give(lent - room, Store::VIEWS);
+            if (room <= lent || m.store->lend(room - lent, Store::VIEWS)) lent = room;
         }
         half = size;
         {

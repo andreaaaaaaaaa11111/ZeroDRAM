@@ -45,21 +45,30 @@ def section(tokens, merges, special, start, end, template):
     return struct.pack('<6i', specials, singles, joins, start, end, 24 + len(body)) + body
 
 
+DEEPSEEK = (r'\p{N}{1,3}', '[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+',
+            r'''[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|'''
+            r'\s*[\r\n]+|\s+(?!\S)|\s+')
 QWEN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|"
         r"\s+(?!\S)|\s+")
+QWEN4 = QWEN.replace(r'?\p{L}+', r'?[\p{L}\p{M}]+').replace(r'[^\s\p{L}\p{N}]', r'[^\s\p{L}\p{M}\p{N}]')
 
 
-def named(tokens, merges, names, start=0, end=0, system='', frames=()):
+def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
     """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
     first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers of those around the
     messages of a chat like that of Qwen. system: the message in front of a chat without one. frames, for other chats: the
-    nine texts that src/text.hpp describes."""
+    nine or ten texts that src/text.hpp describes. rules: how a text is split, 1: like Qwen, 2: like DeepSeek, 3: like Qwen 4, where
+    a merge can use later tokens, and None instead of a merge is a token for one whole word."""
     byte, number = characters(), {t: i for i, t in enumerate(tokens)}
     singles = len(tokens) - len(merges)
+    words = [t for t, m in zip(tokens[singles:], merges) if m is None]
+    need(rules == 3 or not words, 'a token without a merge')
     need(0 < singles <= 256 and all(len(t) == 1 and t in byte for t in tokens[:singles]), 'single bytes must come first')
-    need(all(a + b == t for (a, b), t in zip(merges, tokens[singles:])), 'merges must be numbered by rank')
-    pairs = np.array([[number[a], number[b]] for a, b in merges], '<u4').reshape(-1, 2)
-    need((pairs.max(1) < np.arange(singles, len(tokens))).all(), 'a merge uses later tokens')
+    need(all(m is None or m[0] + m[1] == t for m, t in zip(merges, tokens[singles:])), 'merges must be numbered by rank')
+    place = {t: i for i, t in enumerate(words)}
+    pairs = np.array([[0xFFFFFFFF, place[t]] if m is None else [number[m[0]], number[m[1]]]
+                      for m, t in zip(merges, tokens[singles:])], '<u4').reshape(-1, 2)
+    need(rules == 3 or (pairs.max(1) < np.arange(singles, len(tokens))).all(), 'a merge uses later tokens')
     first = names[0][0]
     need(first >= len(tokens) and [n for n, *_ in names] == list(range(first, first + len(names))),
          'names must follow each other')
@@ -70,9 +79,10 @@ def named(tokens, merges, names, start=0, end=0, system='', frames=()):
     body = bytes(byte[t] for t in tokens[:singles]) + bytes(-singles % 4) + pairs.tobytes()
     body += b''.join(string(name, not special) for _, name, special in names)
     body += b''.join(string(s) for s in (*frames, system))
-    need(len(frames) in (0, 9), 'nine texts around the messages')
-    mark = -2 if frames else -1
-    return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, 1, 36 + len(body)) + body
+    body += b''.join(struct.pack('<H', len(t)) + bytes(byte[c] for c in t) for t in words)
+    need(len(frames) in (0, 9, 10), 'nine or ten texts around the messages')
+    mark = {0: -1, 9: -2, 10: -3}[len(frames)]
+    return struct.pack('<9i', mark, singles, len(merges), first, len(names), start, end, rules, 36 + len(body)) + body
 
 
 def deepseek(first, last):
@@ -83,14 +93,16 @@ def deepseek(first, last):
 
 
 def around(template, names):
-    """The nine texts around the messages of a chat, and the system message of a chat without one, found by filling in the
-    template of the model. names: of the tokens that it uses, like bos_token."""
+    """The texts around the messages of a chat, and the system message of a chat without one, found by filling in the
+    template of the model. They are nine, or ten if a chat with thoughts begins in another way. names: of the tokens that it uses, like bos_token."""
     from jinja2.sandbox import ImmutableSandboxedEnvironment
     world = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.loopcontrols'])
 
     def refuse(message):
         need(False, message)
     world.globals['raise_exception'] = refuse
+    for tag, plain in ('generation', 'if true'), ('endgeneration', 'endif'):  # marks what the model writes, for training
+        template = re.sub(r'(\{%[-+]?\s*)' + tag + r'(\s*[-+]?%\})', rf'\1{plain}\2', template)
     page, words = world.from_string(template), ('-one-', '-two-', '-three-', '-four-')
 
     def show(*chat, think=False):
@@ -109,8 +121,8 @@ def around(template, names):
             n += 1
         return n
     roles = 'system', 'user', 'assistant', 'user'
-    (start, a, answer, b, plain), (*others, deep) = pieces(*roles), pieces(*roles, think=True)
-    need(others == [start, a, answer, b], 'thoughts change earlier messages')
+    (start, a, answer, b, plain), (other, *others, deep) = pieces(*roles), pieces(*roles, think=True)
+    need(others == [a, answer, b], 'thoughts change earlier messages')
     head, _ = pieces('user')
     n = shared(a, b, head)
     user, after, end, head = head[len(head) - n:], a[:len(a) - n], b[:len(b) - n], head[:len(head) - n]
@@ -123,6 +135,9 @@ def around(template, names):
     elif '<think>' not in deep:
         deep += '<think>\n'  # what the model writes itself
     texts = first, start[len(first):], after, user, '', answer, end, plain, deep
+    if other != start:
+        need(deep and other.endswith(texts[1]), 'thoughts change the system message')
+        texts += other[:len(other) - len(texts[1])],
     for think in (False, True)[:1 + bool(deep)]:
         for chat in roles[1:2], roles[1:], roles:
             said = show(*zip(chat, words), think=think)
@@ -132,11 +147,34 @@ def around(template, names):
 
 def filled(texts, system, chat, think=False):
     """The text of a conversation, as src/text.cpp puts it together."""
-    first, chat = texts[0], list(chat)
+    first, chat = texts[9 if think and len(texts) > 9 else 0], list(chat)
     around = dict(system=texts[1:3], user=texts[3:5], assistant=texts[5:7])
     if system and chat[0][0] != 'system':
         chat.insert(0, ('system', system))
     return first + ''.join(around[r][0] + c + around[r][1] for r, c in chat) + texts[8 if think and texts[8] else 7]
+
+
+def from_deepseek(path):
+    """tokenizer.json of DeepSeek V4: the section for the file, and the new number of every token. The names come last
+    there, in the original three are the first ones."""
+    data = json.loads(Path(path).read_text())
+    model, steps = data['model'], data['pre_tokenizer']['pretokenizers']
+    # The line breaks in the patterns are characters there, not escapes.
+    rules = [s.get('pattern', {}).get('Regex', '').replace('\r', r'\r').replace('\n', r'\n') for s in steps]
+    need(model['type'] == 'BPE' and (data.get('normalizer') or {}).get('normalizers', []) == [] and
+         rules == [*DEEPSEEK, ''] and steps[-1]['type'] == 'ByteLevel' and not steps[-1]['add_prefix_space'],
+         'expected the patterns of DeepSeek')
+    names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
+    known = {i for i, *_ in names}
+    plain = sorted((i, s) for s, i in model['vocab'].items() if i not in known)
+    new = np.empty(len(plain) + len(names), '<i8')
+    order = [i for i, _ in plain] + [i for i, *_ in names]
+    need(sorted(order) == list(range(len(new))), 'tokens without a number')
+    new[order] = np.arange(len(new))
+    merges = [tuple(x) if isinstance(x, list) else tuple(x.split(' ')) for x in model['merges']]
+    texts = {i: s for i, s, _ in names}
+    return named([s for _, s in plain], merges, [(int(new[i]), s, special) for i, s, special in names],
+                 frames=deepseek(texts[0], texts[1]), rules=2), new
 
 
 def from_json(path, config=None):
@@ -145,21 +183,31 @@ def from_json(path, config=None):
     data = json.loads(path.read_text())
     config = json.loads(Path(config or path.with_name('tokenizer_config.json')).read_text())
     model, steps = data['model'], (data.get('pre_tokenizer') or {}).get('pretokenizers', [])
-    if (data.get('normalizer') or {}).get('type') == 'NFC':
-        need(model['type'] == 'BPE' and len(steps) == 2 and steps[0].get('pattern') == {'Regex': QWEN} and
-             steps[1]['type'] == 'ByteLevel' and not steps[1]['add_prefix_space'], 'expected the pattern of Qwen 2')
+    composed, pattern = (data.get('normalizer') or {}).get('type') == 'NFC', steps[0].get('pattern') if steps else None
+    if composed or pattern == {'Regex': QWEN4}:
+        need(model['type'] == 'BPE' and len(steps) == 2 and pattern == {'Regex': QWEN if composed else QWEN4} and
+             steps[1]['type'] == 'ByteLevel' and not steps[1]['add_prefix_space'], 'expected the pattern of Qwen 2 or 4')
         merges = [tuple(x) if isinstance(x, list) else tuple(x.split(' ')) for x in model['merges']]
         tokens = [None] * len(model['vocab'])
         for s, i in model['vocab'].items():
             tokens[i] = s
+        if not composed:  # some tokens are whole words that no merge makes
+            need(model.get('ignore_merges') and len({a + b for a, b in merges}) == len(merges), 'expected whole words first')
+            ranks = [model['vocab'][a + b] for a, b in merges]
+            need(ranks == sorted(ranks), 'merges must be numbered by rank')
+            made = dict(zip(ranks, merges))
+            merges = [made.get(i) for i in range(sum(len(t) == 1 for t in tokens), len(tokens))]
         names = sorted((a['id'], a['content'], a['special']) for a in data['added_tokens'])
         number = {name: i for i, name, _ in names}
         template = config.get('chat_template') or ''
+        if not template and path.with_name('chat_template.jinja').exists():
+            template = path.with_name('chat_template.jinja').read_text()
         if '<think>' in template or '<｜Assistant｜>' in template:
             known = {k: x if isinstance(x, str) else x['content'] for k, x in config.items()
                      if k.endswith('_token') and isinstance(x, (str, dict))}
             texts, system = around(template, known)
-            return named(tokens, merges, names, system=system, frames=texts)
+            return named(tokens, merges, names, system=system, frames=texts, rules=1 if composed else 3)
+        need(composed, 'only a chat with thoughts is known for Qwen 4')
         chat = re.search(r"<\|im_start\|>system\\n(You are .*?)<\|im_end\|>", template)
         need('im_start' in template, 'only the chat format of Qwen is known')
         return named(tokens, merges, names, number['<|im_start|>'], number['<|im_end|>'], chat[1] if chat else '')

@@ -53,5 +53,35 @@ python compress.py join model --parts parts --out deepseek-r1-8b.zdram \
 For Nemotron-Cascade-8B the commands are the same, with its name. The chat format comes from the template of the model. `join` stops
 if the engine could not write it: it knows the system prompt, the frames of questions and answers, and thoughts.
 
+**DeepSeek-V4-Flash** has a program of its own. We used an A100 with 80 GB, 167 GB of main memory and 400 GB of disk. After the statistics it
+needs 1.8 hours:
+
+```bash
+hf download deepseek-ai/DeepSeek-V4-Flash-0731 --local-dir model
+python thoughts.py qwen.npz model texts.npz
+python deepseek.py statistics model --data texts.npz --statistics statistics.pt --rows 64
+python deepseek.py run model --data texts.npz --statistics statistics.pt --rows 1024 --step 1e-6 --dense 3 --parts parts --keep last.pt
+python deepseek.py join model --parts parts --out deepseek-v4-flash.zdram \
+    --name DeepSeek-V4-Flash-0731 --license MIT --origin https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731
+```
+
+`python deepseek.py compare model --keep last.pt --file deepseek-v4-flash.zdram` lets the engine answer the test texts.
+
+**Qwen4-35B-A3B** has one, too. Three of four layers of this model are recurrences, the others choose with an index what they look at, and
+a table with 20 billion numbers belongs to it that is looked up with the last two or three tokens. We used an L4 with 24 GB, 53 GB of main
+memory and 236 GB of disk. After the statistics it needs 1.8 hours, and in the same time
+the CPU makes the table:
+
+```bash
+hf download Qwen/Qwen4-35B-A3B --local-dir model
+python qwen4.py texts model --data qwen.npz --old qwen3 --out texts.npz        # qwen3: the folder of the model that the texts were made for
+python qwen4.py statistics model --data texts.npz --statistics statistics.pt --rows 64
+python qwen4.py run model --data texts.npz --statistics statistics.pt --rows 896 --exam 49 --step 7e-6 --dense 1.5 --table 1.6e-5 --group 16 \
+    --book book.npy --parts parts --keep last.pt
+python qwen4.py grams model --book book.npy --parts parts
+python qwen4.py join model --parts parts --out qwen4-35b.zdram --name Qwen4-35B-A3B --origin https://huggingface.co/Qwen/Qwen4-35B-A3B
+python qwen4.py compare model --keep last.pt --file qwen4-35b.zdram
+```
+
 `compress.py compare model --data texts.npz --file qwen3-30b.zdram` lets the engine itself answer the test texts, and with `--gguf FILE`
 it measures GGUF files. `--after 4` takes other texts than `run` does.

@@ -1,6 +1,7 @@
 // Text to tokens and back: byte-level BPE as used by SmolLM2 and Qwen, read from the weight file.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,16 +58,20 @@ struct TextFile {
 
 // The same for other models. Token numbers: single bytes, the merges, then from `named` on tokens with a name. The bytes
 // of the single byte tokens and the parts of the merges follow (32 bits, 4-byte aligned), then the names and the
-// default system message. The highest bit of the length of a name: the token is ordinary text. split 1: the text is cut
-// as for Qwen 2, after its characters have been composed.
+// default system message. The highest bit of the length of a name: the token is ordinary text, as those around thoughts
+// always are. split 1: the text is cut as for Qwen 2, after its characters have been composed. 3: as for Qwen 4, where
+// they stay as they are and marks count as letters. There a merge can use later tokens, and its parts can be -1 and the
+// number of a word that no merge makes: only a whole word becomes this token. Those words come last, after the default
+// system message.
 // With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
 // the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
-// that choice. Names of tokens in them are these tokens. The default system message comes last.
+// that choice. Names of tokens in them are these tokens. The default system message comes last. With mark -3 there is a
+// tenth text, which stands before the first message if the answer has thoughts.
 struct NamedFile {
-    int32_t mark; // -1 or -2. An older section has a positive number here
+    int32_t mark; // -1, -2 or -3. An older section has a positive number here
     int32_t singles, merges, named, names;
-    int32_t start, end; // 0 with mark -2
-    int32_t split;
+    int32_t start, end; // 0 with marks -2 and -3
+    int32_t split;      // Text::Rules
     int32_t bytes;
 };
 
@@ -89,7 +94,8 @@ public:
     void decode(int64_t token, std::string& out) const; // special tokens are left out
     // The tokens before the next answer. A chat without a system message gets the default one, if there is one. Thoughts
     // in earlier answers are left out. think: the model shall write its thoughts first, if it leaves the choice.
-    std::vector<int64_t> prompt(const std::vector<Message>&, bool think) const;
+    // more: the last message is the beginning of the answer, which goes on.
+    std::vector<int64_t> prompt(const std::vector<Message>&, bool think, bool more = false) const;
 
     bool thinks() const { return thoughts; }           // answers can contain thoughts, between THINK and THOUGHT
     bool choice() const { return !before[1].empty(); } // the caller decides about them
@@ -114,7 +120,8 @@ private:
     const uint8_t *singles = nullptr, *pairs = nullptr;
     // Tokens: with names, single bytes from `lowest` on, merges from `first` on.
     int64_t named = 0, lowest = 0, first = 0, merges = 0;
-    bool wide = false, modern = false; // modern: as for Qwen 2
+    bool wide = false, modern = false; // modern: some tokens at the end have names
+    enum Rules { GPT2, QWEN, DEEPSEEK, QWEN4 } rules = GPT2;
 
     // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.
@@ -126,6 +133,8 @@ private:
 
     std::vector<uint16_t> table;
     std::vector<uint8_t> high;
+    std::vector<std::string> alone;                    // words that no merge makes
+    std::map<std::string, uint32_t, std::less<>> only; // their tokens
     uint32_t byte[256] = {}; // 1 + token of a byte, 0 if there is none
     std::vector<std::string> names;
     std::vector<bool> spoken; // the token with this name is ordinary text
@@ -137,7 +146,7 @@ private:
     };
 
     Frame frame[3];                          // system, user, assistant
-    std::vector<int64_t> opening, before[2]; // before the first message, and before an answer without and with thoughts
+    std::vector<int64_t> opening[2], before[2]; // before the first message and before an answer, without and with thoughts
     std::string usual;                       // default system message
     bool thoughts = false, deep = false;     // deep: every answer begins inside of thoughts
 };

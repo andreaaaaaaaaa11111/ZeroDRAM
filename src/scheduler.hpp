@@ -19,7 +19,7 @@ struct TooLong : std::invalid_argument {
 struct Options {
     double temperature = .2, top_p = .9; // temperature 0: always the best token
     int top_k = 40;
-    int limit = 1024; // most tokens of the answer
+    int limit = 1024; // most tokens of the answer. 0: only read the prompt, for the next one that begins like it
     uint64_t seed = 0;
     std::vector<std::string> stop;
     bool guess = true; // false: one pass per token
@@ -124,6 +124,7 @@ private:
         size_t fed = 0;                 // so many tokens are in the cache
         uint64_t used = 0;              // when it was used
         std::shared_ptr<Answer> answer; // the one that is being written, if any
+        bool waits = false;             // until the others have finished, as there is no room beside them
         zd_session* aid = nullptr;      // the session of the draft model
         size_t aided = 0;               // and its tokens
         // Guesses are copies from the conversation (kind 0), tokens of the draft model (1) or of the table (2). ease:
@@ -135,6 +136,9 @@ private:
             tokens.push_back(token);
             echo.push(tokens);
         }
+
+        // Tokens that must be read. The last one is only needed for an answer.
+        size_t due() const { return tokens.size() - fed - !answer->o.limit; }
 
         double chance(int kind, double expected) const;
         double expected(int kind, double chance) const; // the other way round
@@ -166,6 +170,7 @@ private:
         int most;  // so many are allowed
         int deep;  // so many behind each other
         int write; // so many come from the draft model
+        bool line; // every guess must follow the one before
         std::vector<Guess> guess;
 
         // Each follows the one before, so the session can take them as they are.
@@ -195,6 +200,7 @@ private:
     Limits limits;
     int64_t unit = 0;
     std::vector<std::unique_ptr<Seat>> seat;
+    bool less();
     uint64_t clock = 0;
     zd_model* draft;
     // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, of a pass of the draft model, and for the choice

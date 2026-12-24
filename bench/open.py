@@ -1,12 +1,14 @@
 """A server that stays open: how fast it answers the questions of answers.py, one after the other, and how much memory it
 really takes.
 
-    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--wait 10]
+    open.py OUT.jsonl NAME=MODEL[,MEMORY[,PROGRAM[,OPTION...]]] ... [--questions 8] [--words 150] [--wait 10] [--busy FILE]
 
 MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. OPTION: of the program, like --skip,0.1.
-system_bytes: how much more memory the computer has when the server has ended. What a system says about a process is not
-enough: a Mac can hold memory for a process without counting it. disk_mb_s: the speed of the disk just before, with pieces
-as large as experts. All configurations must write the same texts, except those with other options."""
+Nothing of the file is in the memory of the system when a server starts. process_peak: what the server says about itself.
+system_bytes: how much more memory the computer has when the server has ended, and what it had of the file. What a system
+says about a process is not enough: a Mac can hold memory for a process without counting it, for example pages of a file.
+disk_mb_s: the speed of the disk just before, with pieces as large as experts. All configurations of a model must write
+the same texts, except those with other options."""
 import argparse
 import fcntl
 import http.client
@@ -14,13 +16,14 @@ import json
 import os
 import random
 import re
+import signal
 import socket
 import subprocess
 import sys
 import time
 
 from answers import QUESTIONS
-from common import PROGRAM, append, cached, fields, machine, middle, output, usage
+from common import PROGRAM, append, cached, fields, forget, machine, middle, output, usage
 
 
 def held():
@@ -86,6 +89,11 @@ class Server:
         c.close()
         return text, tokens, first - start, last - first, counted
 
+    def health(self):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+        c.request('GET', '/health')
+        return json.loads(c.getresponse().read())
+
     def close(self):
         self.process.terminate()
         self.process.wait()
@@ -96,30 +104,42 @@ def main():
     p.add_argument('out')
     p.add_argument('configs', nargs='+')
     p.add_argument('--questions', type=int, default=len(QUESTIONS))
+    p.add_argument('--words', type=int, default=150, help='tokens of an answer')
     p.add_argument('--wait', type=float, default=10)
+    p.add_argument('--busy', help='meanwhile another program reads this file again and again')
     o = p.parse_args()
     first, texts = machine(), {}
     for config in o.configs:
         name, rest = config.split('=', 1)
         path, memory, program, *more = fields(rest, '0', '')
-        speed, before = disk(path), cached(path)
+        forget(path)
+        speed = disk(path)
+        forget(path)
+        before = cached(path)
         s = Server(program, path, ['--memory', memory] * (float(memory) > 0) + more)
+        other = subprocess.Popen(['sh', '-c', 'while cat "$0" > /dev/null; do :; done', o.busy], start_new_session=True) if o.busy else None
         try:
             time.sleep(o.wait)
-            rows = [s.ask(q, i) for i, q in enumerate(QUESTIONS[:o.questions])]
-            counters, full = usage(s.process.pid), held()
+            rows = [s.ask(q, i, o.words) for i, q in enumerate(QUESTIONS[:o.questions])]
+            counters, full, state = usage(s.process.pid), held(), s.health()
+            full += round(cached(path) * os.path.getsize(path)) if float(memory) > 0 else 0
         finally:
+            if other:
+                os.killpg(other.pid, signal.SIGKILL)
+                other.wait()
             s.close()
         time.sleep(1.5)
-        if texts.setdefault(tuple(more), [r[0] for r in rows]) != [r[0] for r in rows]:
+        written = [r[0] for r in rows]
+        if '--prefer' not in more and texts.setdefault((path, *more), written) != written:
             raise SystemExit('the answers differ: ' + config)
         speeds, starts = [(n - 1) / t for _, n, _, t, _ in rows], [1000 * a for _, _, a, _, _ in rows]
-        line = dict(first, name=name, limit_mb=float(memory), options=more, program=output(program or PROGRAM, 'version'),
+        line = dict(first, name=name, limit_mb=float(memory), options=more, **{'other_program_reads': True} if o.busy else {}, program=output(program or PROGRAM, 'version'),
                     ended=time.strftime('%H:%M'), wait_s=o.wait, answers=len(rows), tokens=sum(r[1] for r in rows),
                     tokens_per_second=middle(speeds), tokens_per_second_all=[round(x, 2) for x in speeds],
                     first_ms=middle(starts), first_ms_all=[round(x) for x in starts],
                     **{k: sum(r[4][k] for r in rows) for k in ('experts', 'experts_read', 'bytes_read') if k in rows[0][4]},
-                    process_peak=counters.get('peak'), process_resident=counters.get('resident'), system_bytes=full - held(),
+                    process_peak=state['memory']['process_peak'], process_resident=counters.get('resident'),
+                    system_bytes=full - held(),
                     disk_mb_s=speed, in_cache=before)
         append(o.out, [line])
         print({k: line[k] for k in ('name', 'limit_mb', 'tokens_per_second', 'tokens_per_second_all', 'first_ms',

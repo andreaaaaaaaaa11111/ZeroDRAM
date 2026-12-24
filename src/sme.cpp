@@ -92,6 +92,12 @@ __arm_locally_streaming __arm_new("za") void tiles(const uint8_t* xp, int rows, 
         }
 }
 
+// Two digits of a number. Without __arm_preserves every use would save and restore the unit, in calls that cost more than all
+// products.
+inline svint32_t both(svbool_t p, svint32_t hi, svint32_t lo) __arm_streaming __arm_preserves("za") {
+    return svmla_x(p, lo, hi, 128);
+}
+
 __arm_locally_streaming __arm_new("za") void pairs(const uint8_t* xp, int rows, size_t k, const int8_t* w,
                                                    size_t panels, int32_t* acc) {
     const svcount_t q = svptrue_c32();
@@ -103,10 +109,9 @@ __arm_locally_streaming __arm_new("za") void pairs(const uint8_t* xp, int rows, 
             for (int i = 0; i < std::min(16, rows - h); i += 4) {
                 const svint32x4_t a = h ? svread_hor_za32_s32_vg4(2, i) : svread_hor_za32_s32_vg4(0, i),
                                   b = h ? svread_hor_za32_s32_vg4(3, i) : svread_hor_za32_s32_vg4(1, i);
-                const auto both = [&](svint32_t hi, svint32_t lo) __arm_streaming { return svmla_x(p, lo, hi, 128); };
                 svst1(q, acc + (h + i) / 2 * R,
-                      svcreate4(both(svget4(a, 0), svget4(a, 1)), both(svget4(b, 0), svget4(b, 1)),
-                                both(svget4(a, 2), svget4(a, 3)), both(svget4(b, 2), svget4(b, 3))));
+                      svcreate4(both(p, svget4(a, 0), svget4(a, 1)), both(p, svget4(b, 0), svget4(b, 1)),
+                                both(p, svget4(a, 2), svget4(a, 3)), both(p, svget4(b, 2), svget4(b, 3))));
             }
     }
 }
@@ -203,9 +208,76 @@ __arm_locally_streaming __arm_new("za") void pv(const float* pr, size_t stride, 
     }
 }
 
+// 16 rows and 64 columns: v has the first 32, w the others.
+inline void sixteen(const uint8_t* x, size_t groups, const int8_t* v, const int8_t* w) __arm_streaming __arm_inout("za") {
+    const svcount_t c = svptrue_c8();
+    const svbool_t p = svptrue_b8();
+    svzero_za();
+    const auto one = [&](svuint8_t row, svint8_t v0, svint8_t v1, svint8_t w0, svint8_t w1)
+                         __arm_streaming __arm_inout("za") {
+        const svint8_t r = svreinterpret_s8(row);
+        svmopa_za32_m(0, p, p, r, v0);
+        svmopa_za32_m(1, p, p, r, v1);
+        svmopa_za32_m(2, p, p, r, w0);
+        svmopa_za32_m(3, p, p, r, w1);
+    };
+    for (size_t g = 0; g < groups; g += 4) {
+        const svuint8x4_t r = svld1_u8_x4(c, x + g * 64);
+        const svint8x4_t a = svld1_s8_x4(c, v + g * 128), b = svld1_s8_x4(c, w + g * 128);
+        one(svget4(r, 0), svget4(a, 0), svget4(a, 1), svget4(b, 0), svget4(b, 1));
+        one(svget4(r, 1), svget4(a, 2), svget4(a, 3), svget4(b, 2), svget4(b, 3));
+        const svint8x4_t d = svld1_s8_x4(c, v + g * 128 + 256), e = svld1_s8_x4(c, w + g * 128 + 256);
+        one(svget4(r, 2), svget4(d, 0), svget4(d, 1), svget4(e, 0), svget4(e, 1));
+        one(svget4(r, 3), svget4(d, 2), svget4(d, 3), svget4(e, 2), svget4(e, 3));
+    }
+}
+
+__arm_locally_streaming __arm_new("za") void keys(const uint8_t* x, size_t groups, const int8_t* w, size_t panels,
+                                                  int32_t* acc, size_t stride) {
+    const svcount_t q = svptrue_c32();
+    const svbool_t p = svptrue_b32();
+    for (size_t n = 0; n < panels; n += 2, w += groups * 256, acc += 64) {
+        sixteen(x, groups, w, w + groups * 128);
+        for (int i = 0; i < 16; i += 4) {
+            const svint32x4_t a = svread_hor_za32_s32_vg4(0, i), b = svread_hor_za32_s32_vg4(1, i),
+                              c = svread_hor_za32_s32_vg4(2, i), d = svread_hor_za32_s32_vg4(3, i);
+            for (int k = 0; k < 2; k++) {
+                const svint32x4_t o =
+                    k ? svcreate4(both(p, svget4(a, 2), svget4(a, 3)), both(p, svget4(b, 2), svget4(b, 3)),
+                                  both(p, svget4(c, 2), svget4(c, 3)), both(p, svget4(d, 2), svget4(d, 3)))
+                      : svcreate4(both(p, svget4(a, 0), svget4(a, 1)), both(p, svget4(b, 0), svget4(b, 1)),
+                                  both(p, svget4(c, 0), svget4(c, 1)), both(p, svget4(d, 0), svget4(d, 1)));
+                svst1(q, acc + size_t(i / 2 + k) * stride, o);
+            }
+        }
+    }
+}
+
+__arm_locally_streaming __arm_new("za") void values(const uint8_t* x, size_t groups, const int8_t* w, size_t half,
+                                                    int halves, int32_t* acc) {
+    const svcount_t q = svptrue_c32();
+    const svbool_t p = svptrue_b32();
+    for (int n = 0; n < halves; n += 2) {
+        sixteen(x, groups, w + size_t(n) * half, w + size_t(n + 1) * half);
+        for (int i = 0; i < 16; i += 4) {
+            const svint32x4_t a = svread_hor_za32_s32_vg4(0, i), b = svread_hor_za32_s32_vg4(1, i),
+                              c = svread_hor_za32_s32_vg4(2, i), d = svread_hor_za32_s32_vg4(3, i);
+#define SUM(k)                                                                                                         \
+    {                                                                                                                  \
+        int32_t* o = acc + size_t(i + k) * 32 * size_t(halves) + 32 * n;                                               \
+        const svint32x4_t old = svld1_x4(q, o);                                                                        \
+        svst1(q, o, svcreate4(svadd_x(p, svget4(old, 0), svget4(a, k)), svadd_x(p, svget4(old, 1), svget4(b, k)),      \
+                              svadd_x(p, svget4(old, 2), svget4(c, k)), svadd_x(p, svget4(old, 3), svget4(d, k))));    \
+    }
+            SUM(0) SUM(1) SUM(2) SUM(3)
+#undef SUM
+        }
+    }
+}
+
 __arm_locally_streaming uint64_t width() { return svcntb(); }
 
-const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, pairs, qk, pv};
+const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, pairs, qk, pv, keys, values};
 } // namespace
 
 const Isa* sme_isa() {

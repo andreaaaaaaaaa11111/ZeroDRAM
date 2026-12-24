@@ -9,7 +9,8 @@ struct Settings {
     int threads = 0, gpu = -1;          // 0: as many as are useful. -1: no GPU
     int64_t memory = 0, gpu_memory = 0; // limits in bytes for the whole program and for the GPU, 0: none
     bool ram = false;                   // conversations stay in memory, on top of the limit
-    double skip = 0;                    // see zd_skip
+    double skip = 0, prefer = 0;        // see zd_skip and zd_prefer
+    bool local = false;                 // see ZD_LOCAL
     Scheduler::Limits limits;
 };
 
@@ -35,14 +36,16 @@ struct Host {
 
 // Memory of this computer, 0 if it is not known.
 int64_t installed();
-// The most memory that this process has had, without the pages of files. -1: unknown, as Linux gives this number only
-// together with these pages, while a weight file is used in place.
+// The memory that this process has now and the most so far, with the pages of the weight file that it keeps there. Not the
+// cache of the system, for example the whole file if there is no limit. -1: unknown, as Linux gives the second number only
+// together with these pages.
+int64_t footprint(const zd_model*);
 int64_t footprint_peak(const zd_model*);
 // Number of the weights of a model.
-double weights(const Header&);
+double weights(const zd_model&);
 // Bytes of weights that were read from the disk since the model was opened.
 int64_t bytes_read(const zd_model&);
-extern const char* const KIND_NAME[3];
+extern const char* const KIND_NAME[5];
 
 // JSON
 std::string memory_and_work(Host&);                             // memory, sessions and work so far

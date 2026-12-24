@@ -161,6 +161,40 @@ class Server(unittest.TestCase):
         for r in (other, again):
             self.assertEqual(r['choices'][0]['message'], same['choices'][0]['message'])
 
+    def test_only_read(self):
+        """No tokens: the text is read, so the next one that begins like it needs less time."""
+        text = 'Some words that are known before the question. ' * 6
+        cached = lambda r: r['usage']['prompt_tokens_details']['cached_tokens']
+        for stream in (False, True):
+            body = dict(messages=[dict(role='user', content=text)], max_tokens=0, user=f'early {stream}', temperature=0)
+            if stream:
+                events = self.call(body | dict(stream=True, stream_options=dict(include_usage=True)))[1].decode().split('\n\n')
+                self.assertEqual(json.loads(events[-4][6:])['choices'][0]['finish_reason'], 'length')
+                early = json.loads(events[-3][6:])
+            else:
+                early = self.json(body)
+                self.assertEqual((early['choices'][0]['message']['content'], early['choices'][0]['finish_reason']), ('', 'length'))
+            self.assertEqual(early['usage']['completion_tokens'], 0)
+            again, first, other = (self.json(b) for b in (body, self.ask(text + TEXT[0], temperature=0, user=body['user']),
+                                                          self.ask(text + TEXT[0], temperature=0, user=f'late {stream}')))
+            self.assertEqual(cached(again), early['usage']['prompt_tokens'] - 1)
+            self.assertGreater(cached(first), early['usage']['prompt_tokens'] - 20)
+            self.assertEqual(cached(other), 0)
+            self.assertEqual(first['choices'], other['choices'])
+
+    def test_go_on(self):
+        """An answer that was cut goes on where it ended."""
+        question = dict(role='user', content=TEXT[1])
+        with zd.Model(self.model) as m:
+            for begin in ('Once upon', 'a\n\n1.'):
+                ids = np.concatenate([m.chat([question]), m.encode(begin)])
+                talk = [question, dict(role='assistant', content=begin)]
+                got = self.json(dict(messages=talk, continue_final_message=True, max_tokens=20, temperature=0))
+                self.assertEqual(got['usage']['prompt_tokens'], len(ids))
+                self.assertEqual(got['choices'][0]['message']['content'], m.decode(follow(m, ids, 0, 0, 20)[len(ids):]))
+                plain = self.json(dict(messages=talk, max_tokens=1))
+                self.assertEqual(plain['usage']['prompt_tokens'], len(m.chat(talk)))
+
     def test_ends(self):
         text = self.single[4]
         word = next(text[i:i + 3] for i in range(len(text) // 2, len(text) - 3) if text[i:i + 3].isascii())
@@ -293,6 +327,14 @@ class Thoughts(Server):
                     parts = [json.loads(e[6:]) for e in self.call(body | dict(stream=True))[1].decode().split('\n\n')[:-2]]
                     parts = [p['choices'][0]['delta'] for p in parts]
                     self.assertEqual(tuple(''.join(p.get(k, '') for p in parts) for k in ('reasoning_content', 'content')), want)
+            for effort, begin in ((None, '</think>'), ('high', '<think>\n</think>\n\n')):  # an answer that goes on has no thoughts
+                ids = m.encode(f'<|im_start|>{user}A<｜Assistant｜>{begin}B', special=True)
+                body = dict(messages=talk[:2], continue_final_message=True, max_tokens=20, temperature=0)
+                body |= {} if effort is None else dict(reasoning_effort=effort)
+                got = self.json(body)
+                self.assertEqual(got['usage']['prompt_tokens'], len(ids))
+                self.assertEqual(got['choices'][0]['message'],
+                                 dict(role='assistant', content=m.decode(follow(m, ids, 0, 0, 20, last=lambda t: 994 <= t < 997 or t > 1001)[len(ids):])))
         self.assertGreater(both, 2)
 
 
@@ -320,7 +362,7 @@ class Exchange(unittest.TestCase):
     def close(self):
         self.process.terminate()
         log = self.process.communicate(timeout=20)[1].decode()
-        self.assertEqual(self.process.returncode, 0, log[-3000:])
+        self.assertEqual(self.process.returncode, 0, log[:9000])
 
     def change(self, status=200, **k):
         got, content = Server.call(k, '/engine')
@@ -340,7 +382,7 @@ class Exchange(unittest.TestCase):
             self.assertEqual(about['model']['file'], f'{name}.zdram')
             self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want[name])
         for status, k in ((404, dict(model='d.zdram')), (404, dict(model='../a.zdram')), (400, dict(model='broken.zdram')),
-                          (400, dict(memory=1000)), (400, dict(skip=.5)), (400, dict(threads=-1)), (400, dict(memory='x'))):
+                          (400, dict(memory=1000)), (400, dict(skip=.5)), (400, dict(prefer=9)), (400, dict(prefer=1)), (400, dict(threads=-1)), (400, dict(memory='x'))):
             with self.subTest(k):
                 self.change(status, **k)
                 self.assertEqual(Server.get('/engine')['model']['file'], 'b.zdram')

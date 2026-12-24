@@ -1,6 +1,6 @@
-// How much the experts of a large model are used. Old uses count less, so the numbers follow the text: half after ten
-// tokens when they come one by one, later when a pass has many, since such a pass uses most experts. This keeps the
-// right experts in memory for real texts, see docs/large.md.
+// How much the experts of a large model are used. Old uses count less, so the numbers follow the text: half after eight
+// tokens when they come one by one, later when a pass has many, since such a pass uses most experts. A longer memory helps a
+// little as long as a text stays the same, and costs much more when the subject changes, see docs/large.md.
 #pragma once
 #include <cmath>
 #include <vector>
@@ -14,12 +14,14 @@ public:
 
     // A pass with so many tokens begins. New uses get larger instead of old ones smaller.
     void fade(int tokens) {
-        unit *= std::exp2(std::pow(float(tokens), .4f) / 10);
-        if (unit < 1e20f) return;
-        for (float& x : v) x /= unit;
-        unit = 1;
+        unit *= std::exp2(std::pow(float(tokens), .7f) / 8);
+        if (unit > 1e20f) {
+            for (float& x : v) x /= unit;
+            unit = 1;
+        }
     }
 
+    // Only for comparing them.
     float operator[](int e) const { return v[size_t(e)]; }
 
 private:

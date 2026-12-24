@@ -55,6 +55,14 @@ memory that it still holds at the end, with the conversation.
 | exact-360m (v1.1.0) | smallest | 4 | 14.6 | 9.3 | 1002 (973 to 1088) | 103.87 (102.40 to 189.23) | 118.47 (117.57 to 125.86) |
 | exact-360m-fast (v1.1.0) | none | 8 | 67.0 | 44.9 | 226 (225 to 233) | 3.38 (3.33 to 3.47) | 4.71 (4.68 to 4.81) |
 
+Version 2.2 against 2.1 in turns, three rounds, the next token after 32 in ms ([small-v2.2.0.jsonl](../results/raw/small-v2.2.0.jsonl)):
+
+| file | 1 thread | 4 threads | 8 threads |
+| --- | --- | --- | --- |
+| compact-135m-fast | 4.87 to 3.85 | 1.87 to 1.77 | 1.34 to 1.28 |
+| compact-360m-fast | 12.78 to 10.00 | 4.28 to 3.93 | 3.25 to 2.91 |
+| exact-135m-fast | 2.41 to 2.41 | 1.75 to 1.74 | 1.47 to 1.47 |
+
 Fewer threads need less memory, and more memory for weights gives more speed. With the small compact 135M file:
 
 | file | limit | threads | peak, MB | afterwards, MB | prompt of 1,024 tokens, ms | next token after 32, ms | after 1,024, ms |
@@ -259,20 +267,30 @@ agrees with it: at 8,192 places of these texts the divergence is 0.055 for the s
 
 This is the file of version 2.0, with which all speeds below were measured. The compressor of 2.1 keeps small scales more exactly. The same
 file written again has a divergence of 0.0539, a loss of 1.4707, 91.4% with the same best token, and 77.9% in the exam
-([large-30b-scales-v2.1.0.txt](../results/raw/large-30b-scales-v2.1.0.txt)).
+([large-30b-scales-v2.1.0.txt](../results/raw/large-30b-scales-v2.1.0.txt)). It has the same size and structure, and it is the one that can be
+downloaded.
 
 ### Speed and memory
 
-MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. A server that stays open answers the same eight questions as for the
-small models, one after the other, with up to 150 tokens each. All rows wrote the same texts. Just before, the disk read this file at
-1.7 to 1.8 GB per second. `bench/open.py`, raw results in [large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
+MacBook Air with an M4 and 16 GB, 8 threads chosen by the program, 4 with a small limit. A server that stays open answers the same eight questions
+as for the small models, one after the other, with up to 150 tokens each. The rows of a run wrote the same texts: `bench/open.py` compares them
+and stops if they differ. Just before, the disk read this file at 1.7 to 1.8 GB per second. 3.0 and 2.1 in turns on one evening, raw results in
+[large-open-v3.0.0.jsonl](../results/raw/large-open-v3.0.0.jsonl) and, for 2.0 and the last row of 2.1,
+[large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
 
 | version | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2.1 | 8 GB | 26.0 (23.2 to 30.2) | 0.7 | 6.1 GB | 6.9 GB | 345 | 21 | 32 |
-| 2.1 | 8 GB | 28.1 (23.5 to 30.5) | 0.5 | 7.4 GB | 7.7 GB | 343 | 15 | 22 |
-| 2.1 | 4 GB | 15.7 (11.9 to 17.0) | 1.4 | 3.8 GB | 3.8 GB | 344 | 67 | 117 |
-| 2.1 | 2 GB | 6.5 (4.9 to 7.3) | 1.7 | 1.7 GB | 1.8 GB | 343 | 183 | 339 |
+| 3.0 | 8 GB | 40.0 (35.2 to 42.7) | 0.2 | 8.0 GB | 8.0 GB | 345 | 7 | 10 |
+| 3.0 | 8 GB | 29.7 (22.1 to 30.6) | 0.4 | 7.3 GB | 8.0 GB | 346 | 13 | 19 |
+| 3.0 | 4 GB | 18.8 (13.7 to 20.6) | 1.4 | 4.0 GB | 4.0 GB | 344 | 60 | 104 |
+| 3.0 | 4 GB | 18.2 (11.8 to 20.0) | 1.4 | 4.0 GB | 4.0 GB | 345 | 60 | 104 |
+| 3.0 | 2 GB | 6.9 (5.5 to 7.8) | 1.8 | 2.0 GB | 2.0 GB | 343 | 165 | 304 |
+| 3.0 | 1 GB | 2.9 (2.7 to 3.2) | 1.9 | 1.0 GB | 1.0 GB | 347 | 278 | 694 |
+| 2.1 | 8 GB | 27.2 (24.9 to 29.4) | 0.3 | 7.8 GB | 7.8 GB | 345 | 8 | 11 |
+| 2.1 | 8 GB | 22.2 (7.5 to 25.6) | 1.1 | 7.4 GB | 7.4 GB | 340 | 48 | 81 |
+| 2.1 | 4 GB | 14.9 (11.2 to 15.8) | 1.4 | 3.7 GB | 3.8 GB | 344 | 67 | 117 |
+| 2.1 | 4 GB | 15.6 (11.7 to 16.9) | 1.4 | 3.8 GB | 3.8 GB | 344 | 67 | 117 |
+| 2.1 | 2 GB | 6.4 (4.7 to 7.4) | 1.7 | 1.8 GB | 1.8 GB | 343 | 183 | 339 |
 | 2.1 | 1 GB | 2.5 (2.4 to 2.8) | 1.9 | 0.7 GB | 0.8 GB | 347 | 331 | 792 |
 | 2.0 | 8 GB | 24.1 (18.6 to 30.7) | 0.4 | 10.1 GB | 7.8 GB |  |  |  |
 | 2.0 | 4 GB | 12.6 (9.0 to 16.1) | 1.8 | 10.9 GB | 3.8 GB |  |  |  |
@@ -285,8 +303,36 @@ small models, one after the other, with up to 150 tokens each. All rows wrote th
   the limit was. With less free memory than that the system began to compress and swap, and the answers became slower. Linux was not
   affected. In 2.1 both columns agree.
 * A server starts with the experts that most texts need while nobody asks anything, here for ten seconds before the first question.
-* The two rows with 8 GB are two runs of the same program. How much memory it really takes with such a limit depends on what the other
-  programs of the computer need at that time: when macOS begins to take pages away, the buffer stops growing for a while.
+* With a limit of 8 GB the speed depends on what the other programs of the computer need at that time. During the second rows with 8 GB the
+  moving wallpaper of the locked screen took 1.1 GB, and the engine gave some of its memory back.
+* With `--prefer 1`, see [large.md](large.md#the-group-in-memory), on the same evening:
+
+|   | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `--prefer 1` | 4 GB | 28.1 (24.5 to 29.9) | 1.5 | 3.9 GB | 4.0 GB | 329 | 45 | 80 |
+| `--prefer 1` | 2 GB | 11.7 (8.2 to 18.3) | 1.7 | 2.0 GB | 2.0 GB | 297 | 105 | 199 |
+
+While another program read a large file again and again, at about 2 GB per second
+([large-busy-v3.0.0.jsonl](../results/raw/large-busy-v3.0.0.jsonl)):
+
+| version | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3.0 | 8 GB | 31.4 (19.6 to 37.2) | 0.6 | 7.9 GB | 8.0 GB | 343 | 9 | 13 |
+| 2.1 | 8 GB | 2.2 (1.7 to 4.3) | 3.6 | 2.1 GB | 4.5 GB | 344 | 228 | 419 |
+| 3.0 | 8 GB | 15.6 (7.0 to 20.7) | 1.2 | 6.4 GB | 8.0 GB | 342 | 22 | 35 |
+| 2.1 | 8 GB | 2.4 (1.8 to 3.6) | 3.6 | 1.4 GB | 3.2 GB | 344 | 232 | 426 |
+
+A long text, and a question about it ([large-document-v3.0.0.jsonl](../results/raw/large-document-v3.0.0.jsonl), `bench/document.py`). *Before*: the
+model gets the text first and the question later, as in the page, where it reads while somebody still writes:
+
+| version | limit | the text comes | tokens | first token after the question | tokens per second then |
+| --- | --- | --- | --- | --- | --- |
+| 3.0 | 8 GB | with the question | 4,116 | 13.6 s | 31.3 |
+| 3.0 | 8 GB | before | 4,116 | 0.3 s | 32.2 |
+| 2.1 | 8 GB | with the question | 4,116 | 16.5 s | 17.4 |
+| 3.0 | 4 GB | with the question | 4,116 | 15.9 s | 11.8 |
+| 3.0 | 4 GB | before | 4,116 | 0.9 s | 12.0 |
+| 2.1 | 4 GB | with the question | 4,116 | 17.0 s | 9.9 |
 
 With a new process for every answer, version 2.0. The peaks in this table are those that macOS reported, see above:
 
@@ -320,12 +366,13 @@ On a rented computer with an NVIDIA A100 (80 GB) and an Intel Xeon with AVX-512,
 | A100 | `--gpu-memory 4000 --memory 4000` | 19.4 (14.7 to 22.1) | 1,847 | 75 |
 | Xeon, 8 threads, no GPU | none | 14.5 (14.2 to 16.8) | 4,473 |  |
 
-A prompt of 1,024 tokens and the tokens after it (`zerodram bench`):
+A prompt of 1,024 tokens and the tokens after it (`zerodram bench`). The MacBook with version 2.2
+([large-prompt-v2.2.0.jsonl](../results/raw/large-prompt-v2.2.0.jsonl)), the others with 2.0:
 
 |  | limit | prompt | tokens of the prompt per second | next token after 32 | after 1,024 |
 | --- | --- | --- | --- | --- | --- |
-| MacBook Air | 4 GB | 3.4 s | 298 | 41 ms | 39 ms |
-| MacBook Air | 8 GB | 3.3 s | 310 | 38 ms | 39 ms |
+| MacBook Air | 4 GB | 3.2 to 3.7 s | 275 to 318 | 24 ms | 26 ms |
+| MacBook Air | 8 GB | 3.2 to 3.5 s | 295 to 320 | 23 to 24 ms | 26 ms |
 | A100 | none | 0.43 s | 2,400 | 11 ms | 16 ms |
 | A100 | `--gpu-memory 4000` | 0.97 s | 1,060 | 14 ms | 18 ms |
 | Xeon, 8 threads | none | 17.9 s | 57 | 55 ms | 60 ms |
@@ -336,6 +383,34 @@ at 8.1 and 21.3 tokens per second.
 On each computer all rows except those with `--skip` wrote the same texts. To compare the computers, a fixed sequence of prompts,
 branches and steps runs on them, and the digest of all states and scores is the same on the M4, on the Xeon and on the A100, with
 and without limits.
+
+### A part of the file
+
+`zerodram get MODEL --disk MB` keeps only a part of a file: what every token needs, and the experts that are used most. The answers are those
+of the whole file, because missing experts come from the network when a token asks for them. This was measured on the MacBook Air with
+Qwen3-30B-A3B, a limit of 4 GB and a simulated network of 50 MB per second that answers after 0.05 seconds. Four questions, one after the other:
+
+| on the disk | seconds to the first token | tokens per second | loaded for a question |
+| --- | --- | --- | --- |
+| 90%, 9.6 GB | 8.4, 7.4, 5.0, 3.7 | 4.0, 1.5, 4.7, 8.3 | 178 to 843 MB |
+| 75%, 8.0 GB | 22.4, 20.4, 13.7 | 1.4, 0.7, 1.5 | 1.2 to 2.6 GB |
+
+With 6 MB per second and 0.3 seconds, a common line, the first token took 51 seconds with 90% of the file, and 0.6 came per second. So this is
+for a disk that lacks the last tenth, and for the time while the file still arrives.
+
+`--local` uses such a part without the network. The best experts that are there take the place of the missing ones, and the answers get worse. The
+divergence from the whole file, for texts of five kinds:
+
+| on the disk |  | chats | English books | other languages | Python | tables | all | same best token |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 90% | 9.6 GB | 0.34 | 0.63 | 0.43 | 0.92 | 0.27 | 0.52 | 74% |
+| 75% | 8.0 GB | 0.89 | 0.73 | 0.81 | 2.09 | 0.54 | 1.01 | 63% |
+| 60% | 6.4 GB | 2.20 | 2.06 | 1.91 | 3.62 | 1.15 | 2.19 | 41% |
+| 50% | 5.4 GB | 3.56 | 2.99 | 2.89 | 4.88 | 2.13 | 3.29 | 30% |
+
+For comparison: the whole file has a divergence of 0.05 from the original. Even with 90%, where only 4% of all requests for an expert miss,
+the model is far from itself: the experts that are rarely asked matter very much when they are. Therefore a file is used from three
+quarters on, and `--local` is for emergencies. Raw results: [large-part-v3.0.0.txt](../results/raw/large-part-v3.0.0.txt).
 
 ## Models with 8 billion parameters that think
 
@@ -398,6 +473,95 @@ Speed with a prompt of 984 tokens and for the tokens after it (`zerodram bench`)
 
 Without `--gpu-memory` the GPU also reserves room for the longest conversation, 32,768 tokens in 2.5 GB. These two files were not measured
 on a Mac yet.
+
+## DeepSeek V4 Flash
+
+DeepSeek-V4-Flash-0731 has 284 billion parameters in 43 layers with 256 experts each, of which a token asks 6. The original file has 167 GB,
+with 4 bits for most weights. Raw results: [large-v4-v2.2.0.txt](../results/raw/large-v4-v2.2.0.txt).
+
+The original and the compressed model read the same texts, 1,024 tokens each, which no decision has used:
+
+| texts | divergence | loss | same best token |
+| --- | --- | --- | --- |
+| chats | 0.012 | 1.671 → 1.672 | 94.4% |
+| many languages | 0.181 | 1.770 → 1.842 | 87.4% |
+| programs | 0.014 | 0.824 → 0.822 | 96.7% |
+| mathematics | 0.017 | 0.966 → 0.963 | 96.7% |
+| web | 0.051 | 2.013 → 2.030 | 89.4% |
+| encyclopedia | 0.185 | 1.503 → 1.564 | 87.3% |
+| thoughts | 0.017 | 0.978 → 0.981 | 96.0% |
+| exam | 0.103 | 1.731 → 1.767 | 90.3% |
+| all | 0.064 | 1.386 → 1.405 | 92.6% |
+
+* Exam: 83.1% of 498 questions of MMLU are answered right, 84.9% by the original. The standard error is 1.7 points.
+* These numbers come from the simulation on the GPU, which the compressor works with. The engine itself read the first 8 texts of five
+  kinds: divergence 0.043, loss 1.366 → 1.374, the same best token in 93.8% of the cases.
+* The model loses more in languages other than English than elsewhere.
+* The file has 114 GB, 3.2 bits for a weight. We have not measured other files of this size, so there is no comparison here.
+* **With little memory it is slow.** 3.3 GB always have to be in memory, and a token needs 258 experts of 10 MB; those that are not in
+  memory come from the disk. On the virtual machine 434 tokens, prompts and single ones, took 124 seconds with the whole file in memory (8
+  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits. A Mac is not measured: the file did not fit on the disk of
+  our MacBook.
+
+Another virtual machine, 8 threads of an AMD EPYC 7B12, had a slow disk: 230 to 250 MB per second for one reader. A server answered two questions
+with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.jsonl), `bench/open.py`):
+
+| limit | seconds per token | first token, s | experts read per token | read per token | reported for the process | with the cache of the system |
+| --- | --- | --- | --- | --- | --- | --- |
+| 24 GB | 3.9 | 69 | 146 | 1.6 GB | 24.0 GB | 25.7 GB |
+| 16 GB | 3.2 | 55 | 176 | 1.9 GB | 16.0 GB | 17.9 GB |
+| 8 GB | 3.6 | 53 | 229 | 2.6 GB | 8.0 GB | 10.5 GB |
+| 4 GB | 4.2 | 46 | 313 | 3.8 GB | 4.0 GB | 6.6 GB |
+
+With two short answers and a rented disk that is not always equally fast, the differences between the limits say little. All of them are slow,
+and all work. The last column also counts parts of the file that Linux keeps copies of after it has read them. It gives them up as soon as a
+program needs the memory.
+
+## Qwen4 35B
+
+Qwen4-35B-A3B has 40 layers with 256 experts each, of which a token asks 8. Three layers of four have a recurrence instead of an attention,
+and 20.5 billion of its 35.1 billion weights are a table for the last two and three tokens. Raw results:
+[large-qwen4-v3.0.0.txt](../results/raw/large-qwen4-v3.0.0.txt).
+
+The original (114 GB, without the parts for pictures and for guesses) and the engine with the compressed file (17.8 GB, 4.05 bits for a weight)
+read the same texts, which no decision has used:
+
+| texts | divergence | loss | same best token |
+| --- | --- | --- | --- |
+| chats | 0.087 | 1.681 → 1.677 | 90.2% |
+| many languages | 0.397 | 3.133 → 3.144 | 76.0% |
+| programs | 0.203 | 1.364 → 1.369 | 90.7% |
+| mathematics | 0.124 | 1.029 → 1.047 | 91.1% |
+| web | 0.136 | 2.349 → 2.386 | 83.5% |
+| encyclopedia | 0.334 | 2.822 → 2.876 | 75.7% |
+| exam | 0.205 | 1.703 → 1.786 | 85.0% |
+| all | 0.213 | 2.063 → 2.083 | 84.5% |
+
+* Exam: 76.9% of 489 questions of MMLU are answered right, 77.7% by the original. The standard error is 1.9 points.
+* The divergence is about four times that of Qwen3 30B, although the file has more bits for a weight. The original itself is less sure of
+  these texts, and small errors move more of its probabilities. The loss says how much worse it predicts the texts: 1% on average.
+
+On the MacBook Air a server that stays open answers the eight questions of `bench/open.py`
+([mac-qwen4-v3.0.0.jsonl](../results/raw/mac-qwen4-v3.0.0.jsonl)):
+
+|   | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  | 8 GB | 25.3 (24.1 to 28.4) | 0.7 | 8.1 GB | 8.0 GB | 368 | 27 | 33 |
+|  | 8 GB | 20.9 (15.6 to 23.3) | 1.2 | 8.1 GB | 8.0 GB | 366 | 49 | 61 |
+|  | 6 GB | 20.9 (18.3 to 22.8) | 1.2 | 6.3 GB | 6.0 GB | 368 | 48 | 59 |
+|  | 4 GB | 15.2 (12.7 to 18.1) | 1.5 | 4.1 GB | 4.0 GB | 366 | 90 | 116 |
+|  | 4 GB | 15.3 (12.4 to 17.9) | 1.5 | 4.1 GB | 4.0 GB | 367 | 90 | 116 |
+|  | 3 GB | 10.9 (9.2 to 13.3) | 1.6 | 3.3 GB | 3.0 GB | 369 | 132 | 173 |
+| `--prefer 1` | 4 GB | 21.3 (18.1 to 23.2) | 1.5 | 4.3 GB | 4.0 GB | 360 | 75 | 98 |
+| `--prefer 1` | 3 GB | 18.7 (16.7 to 20.6) | 1.6 | 3.3 GB | 3.0 GB | 357 | 94 | 125 |
+| later run | 3 GB | 10.5 (7.4 to 13.1) | 1.6 | 3.1 GB | 3.0 GB | 387 | 164 | 215 |
+| later run | 2 GB | 5.5 (4.6 to 5.9) | 1.7 | 2.1 GB | 2.0 GB | 388 | 247 | 401 |
+| later run | 1 GB | 1.5 (1.3 to 1.8) | 2.3 | 1.2 GB | 1.0 GB | 386 | 289 | 1405 |
+
+* The last three rows come from a later run on battery, with answers of up to 60 tokens instead of 150, and while the system synchronised files
+  with one of the cores. The row with 3 GB shows how much that matters.
+* While another program read a large file at about 2 GB per second, it wrote 6.6 to 6.8 tokens per second with a limit of 8 GB.
+* A text of 4,131 tokens and a question about it: the first token came after 22.0 s, and after 0.7 s if the model had read the text before.
 
 ## Linux
 

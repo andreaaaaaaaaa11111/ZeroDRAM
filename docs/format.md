@@ -1,7 +1,8 @@
 # Weight file
 
-Files of small models have format 5, files of large ones format 7, or 6 if they come from version 2.0. The first part is about both, and the section
-[large models](#large-models) says what is different there.
+Files of small models have format 5, files of large ones format 7, or 6 if they come from version 2.0. DeepSeek V4 has format 8, and
+Qwen4 has format 9. The first part is about all of them, and the sections [large models](#large-models), [DeepSeek V4](#deepseek-v4) and
+[Qwen4](#qwen4) say what is different there.
 
 One file holds everything: weights, tokenizer, chat format, origin and licence, and optionally a table of likely next tokens. It
 is written by `python -m zerodram` and read by `src/engine.cpp`. All numbers are little endian. Offsets count from the start of the
@@ -69,7 +70,13 @@ share what is left of the chance. `python/zerodram/guesses.py` writes the table 
 `src/text.hpp` describes the section: special tokens, single bytes, then the merges by rank as pairs of token numbers, and the
 default system message. The byte-level BPE type with the text rules of GPT-2 (SmolLM2) or of Qwen is known, and the chat format
 that both share. A section for other chats names the texts around the messages of the system, the user and the assistant, and two
-beginnings of an answer if the model leaves the choice whether it writes thoughts. DeepSeek needs that.
+beginnings of an answer if the model leaves the choice whether it writes thoughts. DeepSeek needs that. In a chat with Qwen4 the
+beginning of the whole text depends on this choice, too.
+
+The vocabulary of Qwen4 is one of the kind that has no list of merges: always the pair is joined whose result has the lowest number, and
+a word that is a token stays whole. For its tokens this is the same as merges in the order of their numbers, except for 201 tokens that no
+merge reaches. The section has these as whole words. We compared 1.1 million tokens with the original: real texts, every character of
+Unicode and every token.
 
 ## Large models
 
@@ -124,3 +131,41 @@ group of 4 dimensions, and each row has one scale for its keys and one for its v
 
 `python/zerodram/large.py` writes these files from numpy arrays. It needs the finished integers: choosing them is the work of the
 compressor, see [large.md](large.md).
+
+## DeepSeek V4
+
+Format 8, files of kind 3, is for DeepSeek-V4-Flash: 43 layers with 256 experts each, of which a token uses 6, and one more expert in
+each layer for all tokens. Blocks, products, experts and checks are those of the large models. The rest follows the network:
+
+* The header goes on after its 320 bytes with `DeepFile` (`src/model.hpp`): the weights that join the four branches of the state at
+  the end, rotary tables for the layers with older vectors, and the sizes of the attention.
+* A layer has twelve matrices: from the state to a short query, to the vector that is key and value at once, and to what makes the older
+  vectors; from the short query to all queries; eight for the results of eight heads each, and one that joins these; and the router.
+* Its vectors come in two groups. In half precision: the weights that mix the branches before both blocks, the scales and shifts of the
+  inputs, the scales of the keys, and in layers with older vectors what is added to the weights of their tokens. With 32 bits: the
+  constants of the mixing, the score of an empty vector for every head, and the biases of the router.
+* The first three layers have no biases, but a table with the six experts of every token.
+* The experts follow by layer, 257 each. The last one of a layer is the one that all tokens use, and the engine loads it when it opens the file.
+* An expert has scales for its hidden units, because it clamps them before it multiplies the two halves.
+
+Tokens are numbered by how often they occur, as in all files, so these tables are in that order, too.
+
+## Qwen4
+
+Format 9, files of kind 4, is for Qwen4-35B-A3B: 40 layers with 256 experts each, of which a token uses 8, and one more expert in each
+layer for all tokens. Three of four layers have a recurrence, the others an attention. Blocks, products, experts and checks are those of
+the large models. The rest follows the network:
+
+* The header goes on after its 320 bytes with `HybridFile` (`src/model.hpp`): which layers have an attention, the sizes of their parts,
+  the gate after the last layer, and the table of n-grams.
+* A layer has up to eight matrices: from the n-grams to keys for the four branches of the state and to values, in one layer only; two for the
+  gate before the recurrence or attention; one to all of its inputs, and one from its results back to the state; two for the gate before the
+  experts; and the router. The last column of the router is the score of the expert that all tokens use.
+* Its vectors have half precision. For both gates: scales and shifts of the inputs, and the weights of the sum of the branches. Then the scales
+  of the results, and either the convolution and the decay of the recurrence, or the scales of queries and keys of the attention and its index.
+* The experts follow by layer, 257 each, with the one that all tokens use at the end of its layer.
+* The table of n-grams comes last. It has 160 million rows, and a token needs 16 of them, for the last two and three tokens. It never has to be
+  in memory: a page of 4,096 bytes has 170 rows and a CRC-32C, and 16 small reads bring what a token needs. A row of 128 numbers is a ring of
+  192 bits. Every two numbers are one of 1,024 pairs that a book in the file lists. Ten bits say which one, and those for the next pair begin
+  three bits later, so neighbours share seven bits. The encoder finds the ring with the smallest error by dynamic programming. A row takes 24
+  bytes in place of 256.

@@ -12,19 +12,18 @@ shift || true
 arch=${ARCH:-$(uname -m)}
 case $arch in
 arm64 | aarch64) base=(-march=armv8.2-a+dotprod) crypto=(-march=armv8.2-a+dotprod+crypto) ;;
-x86_64)
-    base=(-march=x86-64-v3) crypto=(-march=x86-64-v3 -maes)
-    [[ $(uname) = Darwin ]] && base+=(-arch x86_64) crypto+=(-arch x86_64)
-    ;;
+x86_64) base=(-march=x86-64-v3) crypto=(-march=x86-64-v3 -maes) ;;
 *)
     echo 'ZeroDRAM needs an arm64 CPU with dot product instructions, or an x86-64 CPU with AVX2.' >&2
     exit 2
     ;;
 esac
 
-cxx=${CXX:-c++} link=()
-flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra -Wshadow -Iinclude -fPIC "${base[@]}" "$@")
+cxx=${CXX:-c++} link=() shadow=-Wshadow
+[[ $("$cxx" --version) = *'Free Software'* ]] && shadow=-Wshadow=local # GCC would also warn of names that a class has
+flags=(-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra $shadow -Iinclude -fPIC "${base[@]}" "$@")
 if [[ $(uname) = Darwin ]]; then
+    flags+=(-arch "$arch") # a Mac can make programs for both kinds
     kind=(-dynamiclib -install_name @rpath/libzerodram.dylib) ext=dylib
     if [[ $arch = arm64 ]]; then
         wide=(-march=armv8.4-a+dotprod+sha3) # three-way logic, in every Apple chip
@@ -41,13 +40,13 @@ fi
 obj=$(mktemp -d)
 trap 'rm -rf "$obj"' EXIT
 mkdir -p "$out"
-rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram
+rm -f "$out"/libzerodram.* "$out"/libzerodram_cuda.* "$out"/zerodram "$out"/zerodram-reader
 jobs=()
 compile() { # NAME FLAGS. NAME: of the source file, and maybe of the object
     "$cxx" "${flags[@]}" "${@:2}" -c "src/${1%:*}.cpp" -o "$obj/${1#*:}.o" &
     jobs+=($!)
 }
-for f in card engine experts grid head neon exact round pack system text scheduler host server main; do compile $f "${wide[@]}"; done
+for f in card engine experts source grid head neon exact round pack system text scheduler host child library server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 if [[ $arch = x86_64 ]]; then # the same file for three kinds of CPUs, chosen when the program starts
@@ -60,9 +59,17 @@ for p in "${jobs[@]}"; do wait "$p" || bad=1; done
 [[ $bad = 0 ]] || exit 1
 
 "$cxx" "${flags[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/zerodram"
-rm "$obj"/{scheduler,host,server,main}.o
+rm "$obj"/{scheduler,host,library,server,main}.o
 "$cxx" "${flags[@]}" "${kind[@]}" "$obj"/*.o -pthread ${link[@]+"${link[@]}"} -o "$out/libzerodram.$ext"
 echo "$out/zerodram $out/libzerodram.$ext"
+
+# Reads documents and pictures for the server.
+if [[ $(uname) = Darwin ]]; then
+    apple=(-std=c++20 -fobjc-arc -O2 -Wall -Wextra -arch "$arch")
+    "$cxx" "${apple[@]}" "$@" src/reader.mm -framework AppKit -framework PDFKit -framework Vision -framework ImageIO -o "$out/zerodram-reader"
+else
+    install -m 755 src/reader.sh "$out/zerodram-reader"
+fi
 
 # Large models on NVIDIA GPUs: a library that is loaded only for them.
 if nvcc=$(command -v "${NVCC:-nvcc}"); then

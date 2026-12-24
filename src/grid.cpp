@@ -47,12 +47,11 @@ template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t*
                               o[7],
                               vextq_u8(o[0], o[0], 4),
                               vextq_u8(o[1], o[1], 4),
-                              vextq_u8(o[2], o[2], 4)},
-                     one = vdupq_n_u8(1);
+                              vextq_u8(o[2], o[2], 4)};
+    const uint8x16_t one = vdupq_n_u8(1);
     UNROLL
-    for (int j = 0; j < 8; j++) {
-        o[j] = vsliq_n_u8(f[j + 1], vbslq_u8(one, parity(f[j], f[j + 3], f[j + 4]), f[j + 1]), 1);
-    }
+    for (int j = 0; j < 8; j++)
+        o[j] = vsliq_n_u8(f[j + 1], choice(one, parity(f[j], f[j + 3], f[j + 4]), f[j + 1]), 1);
     if constexpr (B == 8)
         for (int j = 0; j < 8; j++) o[j] = veorq_u8(o[j], vdupq_n_u8(128));
     if constexpr (B > 8) unpack<B - 7>(p + 16 * L, h);

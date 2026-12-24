@@ -3,6 +3,7 @@
 #include "cipher.hpp"
 #include "experts.hpp"
 #include "json.hpp"
+#include "source.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <dirent.h>
@@ -14,13 +15,16 @@ namespace zd {
 namespace {
 constexpr int64_t OWN = 3000000; // code, stacks, heap
 
+// 0: there is none, or it cannot be used yet.
 int64_t file_size(const std::string& path) {
     struct stat s;
-    return stat(path.c_str(), &s) || !S_ISREG(s.st_mode) ? 0 : int64_t(s.st_size);
+    if (!stat(path.c_str(), &s)) return S_ISREG(s.st_mode) ? int64_t(s.st_size) : 0;
+    Source::Now now; // it is still on its way
+    return Source::look(path, now) && now.ready() ? now.bytes : 0;
 }
 } // namespace
 
-const char* const KIND_NAME[3] = {"exact", "compact", "large"};
+const char* const KIND_NAME[5] = {"exact", "compact", "large", "deep", "hybrid"};
 
 int64_t installed() {
     const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
@@ -34,7 +38,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
         a.ram |= !Cipher::usable();
         chosen = true;
     }
-    const int flags = a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0;
+    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0);
     int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
     // What is left goes to the draft model first, which reads its weights for every token of a guess.
     if (large && !a.draft.empty()) {
@@ -54,6 +58,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
     model = load(a.model, large, a.gpu);
     opening = now() - start;
     if (a.skip > 0) need(!zd_skip(model.get(), float(a.skip)), zd_error());
+    if (a.prefer > 0) need(!zd_prefer(model.get(), float(a.prefer)), zd_error());
     if (!a.draft.empty()) draft = load(a.draft, small, -1); // a small model computes on the CPU
     least = OWN + model->least + (draft ? draft->least : 0);
     if (a.memory && model->feed) a.memory = std::max(a.memory, least);
@@ -73,17 +78,33 @@ void Host::close() {
     model.reset();
 }
 
-double weights(const Header& h) {
+double weights(const zd_model& m) {
+    const Header& h = m.h;
+    if (m.shape) {
+        // Not the numbers of a table of n-grams.
+        double n = double(h.dim) * (double(h.vocab) * 2 + 3 * double(h.hidden) * double(h.layers * (h.experts + 1)));
+        const auto add = [&](const Matrix& w) { n += double(w.t.k) * double(w.t.panels) * R; };
+        for (const DeepLayer& l : m.deep) {
+            for (const Matrix& w : l.m) add(w);
+            n += double(h.dim) * 2 * 4 * 24;
+        }
+        for (const HybridLayer& l : m.hybrid)
+            for (const Matrix& w : l.m) add(w);
+        for (const Matrix& w : m.tail.m) add(w);
+        return n;
+    }
     const double heads = double((h.heads + h.kv) * (h.kind == 2 ? h.head : int64_t(HD))), E = double(h.experts);
     return double(h.dim) * double(h.vocab) * (h.first.tree ? 2 : 1) +
            double(h.layers) * double(h.dim) * (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
 }
 
-int64_t footprint_peak([[maybe_unused]] const zd_model* m) {
+int64_t footprint(const zd_model* m) { return footprint() + (m->store ? int64_t(m->store->outside()) : 0); }
+
+int64_t footprint_peak(const zd_model* m) {
 #ifndef __APPLE__
     if (!m->feed) return -1; // it counts what is in memory of the weight file, too
 #endif
-    return footprint_peak();
+    return std::max(footprint_peak(), m->store ? m->store->mostly() : 0);
 }
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }
@@ -97,7 +118,7 @@ std::string memory_and_work(Host& h) {
     if (h.draft) zd_stats(h.draft.get(), d);
     const auto t = h.scheduler->totals();
     const auto n = number;
-    return "\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) + "," +
+    return "\"memory\":{" + n("process", footprint(m)) + "," + n("process_peak", footprint_peak(m)) + "," +
            n("returned", m->store ? int64_t(m->store->returned()) : 0) + "," +
            n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," + n("conversations", t.cache) +
            "," + n("conversations_on_disk", t.filed) + "," + n("scratch_reserved", v[1] + d[1]) + "," + n("gpu", v[10]) +
@@ -114,8 +135,8 @@ std::string describe(const zd_model& m, const std::string& file) {
     char share[32];
     std::snprintf(share, sizeof share, "%.4g", double(h.share));
     return "{\"file\":" + quote(file) + ",\"kind\":\"" + KIND_NAME[h.kind] + "\",\"storage\":\"" +
-           (h.storage ? "coded" : "plain") + "\"," + n("bytes", h.bytes) + "," + n("weights", int64_t(weights(h))) + "," +
-           n("layers", h.layers) + "," + n("dim", h.dim) + "," + n("experts", h.experts) + "," + n("top", h.top) +
+           (h.storage ? "coded" : "plain") + "\"," + n("bytes", h.bytes) + "," + n("weights", int64_t(weights(m))) + "," +
+           n("layers", h.layers) + "," + n("dim", h.dim) + "," + n("experts", h.experts + m.shared) + "," + n("top", h.top + m.shared) +
            ",\"share\":" + share + "," + n("vocab", h.vocab) + "," + n("positions", h.positions) +
            ",\"tokenizer\":" + (m.text.ready() ? "true" : "false") + "," + n("guesses", m.guesses.entries) +
            ",\"thoughts\":\"" + (m.text.choice() ? "choice" : m.text.thinks() ? "own" : "none") +
@@ -126,7 +147,8 @@ std::vector<Found> weight_files(const std::string& folder) {
     std::vector<Found> v;
     if (DIR* d = opendir(folder.empty() ? "." : folder.c_str())) {
         while (const dirent* e = readdir(d)) {
-            const std::string f = e->d_name;
+            std::string f = e->d_name;
+            if (f.size() > 5 && !f.compare(f.size() - 5, 5, ".part")) f.resize(f.size() - 5);
             if (f.size() < 7 || f[0] == '.' || f.compare(f.size() - 6, 6, ".zdram")) continue;
             if (const int64_t n = file_size((folder.empty() ? "" : folder + "/") + f)) v.push_back({f, n});
         }

@@ -1,28 +1,32 @@
 // HTTP server with the chat page, the part of the OpenAI interface that a chat needs, and the settings of the engine:
 //   GET  /engine          the open model, its settings, memory and work so far
 //   POST /engine          other settings: model (a file of the folder), memory (bytes, 0: as the program likes), skip,
-//                         threads, context. Those that are missing stay. Only for servers that other computers cannot reach
+//                         local, threads, context. Those that are missing stay. Only for servers that other computers
+//                         cannot reach
 //   GET  /engine/models   the weight files of the folder
 //   GET  /engine/experts  a byte for every expert, see Store::map
+//   GET  /library         the models that can be downloaded, and how far the downloads are
+//   POST /read            the text of the document or picture in the body, whose name is in the header X-Name (encoded as in
+//                         an address). The answer has a line of JSON for every page as soon as it is read, see reader.mm
+//   POST /library         {"get": id}: begins a download or goes on with it. {"stop": id}. {"remove": file}: deletes it
 // One thread per connection; the scheduler does the work.
 #include "server.hpp"
+#include "child.hpp"
 #include "experts.hpp"
 #include "json.hpp"
 #include "sha.hpp"
 #include <arpa/inet.h>
 #include <csignal>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <random>
-#include <spawn.h>
 #include <sys/socket.h>
-
-extern char** environ;
 
 namespace zd {
 namespace {
-constexpr size_t HEAD_LIMIT = 16384, BODY_LIMIT = 8 << 20; // bytes
+constexpr size_t HEAD_LIMIT = 16384, BODY_LIMIT = 8 << 20, FILE_LIMIT = 256 << 20; // bytes
 constexpr double REQUEST = 30, IDLE = 60;                  // seconds for a whole request, and between two
 constexpr std::string_view PAGE_HTML =
 #include "page.inc"
@@ -33,9 +37,37 @@ struct Refusal {
     std::string text;
 };
 
+// A temporary file without a name.
+struct Paper {
+    int n = -1;
+
+    Paper() {
+        const char* const place = std::getenv("TMPDIR");
+        std::string path = (place && *place ? std::string(place) : "/tmp") + "/zerodram-XXXXXX";
+        n = mkstemp(path.data());
+        if (n < 0) throw std::runtime_error("cannot make a temporary file");
+        unlink(path.c_str());
+        fcntl(n, F_SETFD, FD_CLOEXEC);
+    }
+
+    ~Paper() { close(n); }
+
+    Paper(const Paper&) = delete;
+    Paper& operator=(const Paper&) = delete;
+
+    void add(std::string_view s) {
+        while (!s.empty()) {
+            const ssize_t k = write(n, s.data(), s.size());
+            if (k < 0 && errno != EINTR) throw std::runtime_error("there is no room for a temporary file");
+            s.remove_prefix(size_t(std::max<ssize_t>(k, 0)));
+        }
+    }
+};
+
 struct Request {
     std::string method, path, body;
     std::vector<std::pair<std::string, std::string>> head;
+    std::shared_ptr<Paper> file; // instead of the body, for documents
 
     std::string_view get(std::string_view k) const {
         for (auto& h : head)
@@ -70,6 +102,7 @@ const char* phrase(int c) {
     case 413: return "Content Too Large";
     case 415: return "Unsupported Media Type";
     case 431: return "Request Header Fields Too Large";
+    case 501: return "Not Implemented";
     case 503: return "Service Unavailable";
     default: return "Internal Server Error";
     }
@@ -85,8 +118,9 @@ public:
     Line(const Line&) = delete;
     Line& operator=(const Line&) = delete;
 
-    // Reads a request. False: the other side is gone, or said nothing for too long.
-    bool request(Request& r) {
+    // Reads a request. False: the other side is gone, or said nothing for too long. check: looks at the head before the body
+    // is read, and throws if there is no use for it.
+    template <class F> bool request(Request& r, const F& check) {
         const bool fresh = rest.empty();
         double end = now() + (fresh ? IDLE : REQUEST);
         size_t cut;
@@ -107,7 +141,7 @@ public:
         const size_t a = first.find(' '), b = first.rfind(' ');
         if (a == std::string::npos || a == b || first.compare(b + 1, 7, "HTTP/1."))
             throw Refusal{400, "not an HTTP/1 request"};
-        r = {first.substr(0, a), first.substr(a + 1, b - a - 1), {}, {}};
+        r = {first.substr(0, a), first.substr(a + 1, b - a - 1), {}, {}, nullptr};
         r.path = r.path.substr(0, r.path.find('?'));
         while (at != std::string::npos) {
             const size_t from = at + 2;
@@ -129,10 +163,22 @@ public:
             length = size_t(std::stoul(n));
         } else if (r.method == "POST")
             throw Refusal{411, "send the length of the body"};
-        if (length > BODY_LIMIT) throw Refusal{413, "the body is too long"};
+        const bool document = r.method == "POST" && r.path == "/read";
+        if (length > (document ? FILE_LIMIT : BODY_LIMIT)) throw Refusal{413, "the body is too long"};
+        check(r);
         if (length && rest.size() < length && lower(std::string(r.get("expect"))) == "100-continue" &&
             !send("HTTP/1.1 100 Continue\r\n\r\n"))
             return false;
+        if (document) {
+            r.file = std::make_shared<Paper>();
+            for (size_t left = length;;) {
+                const size_t k = std::min(left, rest.size());
+                r.file->add(std::string_view(rest).substr(0, k));
+                rest.erase(0, k);
+                if (!(left -= k)) return true;
+                if (!more(now() + REQUEST)) throw Refusal{408, "the request did not arrive in time"};
+            }
+        }
         while (rest.size() < length)
             if (!more(end)) throw Refusal{408, "the request did not arrive in time"};
         r.body = rest.substr(0, length);
@@ -283,16 +329,21 @@ const std::string& policy() {
 // The model of the server. It can be exchanged while the server runs.
 class House {
 public:
-    House(std::unique_ptr<Host> h, const Settings& s, const Site& w, bool f)
-        : site(w), fixed(f), host(std::move(h)), settings(host ? host->settings : s) {
+    House(std::unique_ptr<Host> h, const Settings& s, const Site& w, Library& l, bool f)
+        : site(w), library(l), fixed(f), host(std::move(h)), settings(host ? host->settings : s) {
         if (host) settings.memory = host->chosen ? 0 : s.memory;
     }
 
-    // Waits while the model is exchanged. Empty: none is open.
+    // Waits while the model is exchanged. Empty: none is open. An exchange waits until nobody holds it any more.
     std::shared_ptr<Host> get() {
         std::unique_lock<std::mutex> g(lock);
         ready.wait(g, [&] { return !busy; });
-        return host;
+        if (!host) return nullptr;
+        users++;
+        return {host.get(), [this](Host*) {
+                    std::lock_guard<std::mutex> h(lock);
+                    if (!--users) ready.notify_all();
+                }};
     }
 
     bool opening() {
@@ -306,34 +357,36 @@ public:
     }
 
     // Ends the answers that are being written and opens the model with other settings. If that is not possible, the old
-    // one comes back.
+    // one comes back. Without a model: only closes the old one.
     void change(const Settings& next) {
-        std::shared_ptr<Host> old;
+        std::unique_ptr<Host> old;
         {
             std::lock_guard<std::mutex> g(lock);
             if (busy) throw Refusal{409, "another change is on its way"};
             busy = true;
             old = std::move(host);
-            host = nullptr;
         }
         std::string error;
         const auto open = [&](const Settings& s) {
             try {
-                auto h = std::make_shared<Host>(s, s.limits.sessions);
+                auto h = std::make_unique<Host>(s, s.limits.sessions);
                 h->work();
                 return h;
             } catch (const std::exception& e) {
                 if (error.empty()) error = e.what();
-                return std::shared_ptr<Host>();
+                return std::unique_ptr<Host>();
             }
         };
         if (old) {
             old->scheduler->end();
-            while (old.use_count() > 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            {
+                std::unique_lock<std::mutex> g(lock);
+                ready.wait(g, [&] { return !users; });
+            }
             old->close();
         }
-        std::shared_ptr<Host> h = open(next);
-        const bool good = h != nullptr;
+        std::unique_ptr<Host> h = next.model.empty() ? nullptr : open(next);
+        const bool good = h || next.model.empty();
         if (!good && old) h = open(settings);
         {
             std::lock_guard<std::mutex> g(lock);
@@ -346,13 +399,20 @@ public:
     }
 
     const Site& site;
+    Library& library;
+    const std::string reader = [] { // a program that reads documents, if this build has one
+        const std::string path = own_folder() + "/zerodram-reader";
+        return access(path.c_str(), X_OK) ? std::string() : path;
+    }();
+    std::timed_mutex desk; // one document at a time
     const bool fixed; // other computers can reach the server, so its settings stay as they are
 
 private:
     std::mutex lock;
     std::condition_variable ready;
     bool busy = false;
-    std::shared_ptr<Host> host;
+    int users = 0; // of host
+    std::unique_ptr<Host> host;
     Settings settings; // as asked for
 };
 
@@ -365,7 +425,11 @@ public:
         for (Request r;;) {
             bool keep = true;
             try {
-                if (!line.request(r)) return;
+                if (!line.request(r, [&](const Request& head) {
+                        guard(head);
+                        if (head.path != "/" || head.method != "GET") login(head);
+                    }))
+                    return;
                 keep = lower(std::string(r.get("connection"))) != "close";
                 if (!handle(r, keep)) return;
                 if (!keep) return;
@@ -412,17 +476,18 @@ private:
     }
 
     bool handle(const Request& r, bool keep) {
-        guard(r);
         const bool get = r.method == "GET", post = r.method == "POST";
         const std::string& at = r.path;
         const auto json = [&](const std::string& s) { return line.reply(200, "application/json", s, keep); };
         if (at == "/" && get) return line.reply(200, "text/html; charset=utf-8", PAGE_HTML, keep, policy());
-        login(r);
         const bool chat = at == "/v1/chat/completions", text = at == "/v1/completions";
         if (at == "/engine" && post) change(body(r));
         if (at == "/engine" && (get || post)) return json(engine());
         if (at == "/engine/models" && get) return json(models());
-        if (at == "/" || at == "/engine" || at == "/engine/models" ||
+        if (at == "/library" && post) fetch(body(r));
+        if (at == "/library" && (get || post)) return json(house.library.describe());
+        if (at == "/read" && post) return read(r);
+        if (at == "/" || at == "/engine" || at == "/engine/models" || at == "/library" || at == "/read" ||
             (at == "/health" || at == "/v1/models" || at == "/engine/experts" ? !get : (chat || text) && !post))
             throw Refusal{405, get ? "use POST" : "use GET"};
         if (!chat && !text && at != "/health" && at != "/v1/models" && at != "/engine/experts")
@@ -435,8 +500,8 @@ private:
         if (!h) throw Refusal{503, "no model is open"};
         if (at == "/health") return json("{\"status\":\"ok\"," + memory_and_work(*h) + "}");
         if (at == "/engine/experts") {
-            const Header& x = h->model->h;
-            std::string o(size_t(x.layers * x.experts), '\0');
+            const zd_model& m = *h->model;
+            std::string o(size_t(m.h.layers * (m.h.experts + m.shared)), '\0');
             if (h->model->store) h->model->store->map(reinterpret_cast<uint8_t*>(o.data()));
             return line.reply(200, "application/octet-stream", o, keep);
         }
@@ -449,22 +514,24 @@ private:
         const bool opening = house.opening();
         const std::shared_ptr<Host> h = opening ? nullptr : house.get();
         const Settings s = h ? h->settings : house.wanted();
-        char skip[32];
-        std::snprintf(skip, sizeof skip, "%.4g", h ? double(h->model->skip) : s.skip);
+        char trade[64];
+        std::snprintf(trade, sizeof trade, ",\"skip\":%.4g,\"prefer\":%.4g", h ? double(h->model->skip) : s.skip, s.prefer);
         const std::string& file = s.model;
+        Source::Now part;
+        const bool some = !file.empty() && access(file.c_str(), F_OK) && Source::look(file, part) && !part.whole;
         return "{\"version\":\"" ZD_VERSION "\",\"opening\":" + std::string(yes(opening)) + ",\"fixed\":" +
-               yes(house.fixed) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
+               yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
-               yes(h ? h->chosen : !s.memory) + ",\"skip\":" + skip + "," + n("threads", h ? h->model->threads : s.threads) +
+               yes(h ? h->chosen : !s.memory) + trade + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
                "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
                ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
-               quote(h ? h->model->isa->name : "") + "},\"model\":" +
+               quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
                (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";
     }
 
     std::string models() {
         std::string o;
-        for (auto& f : weight_files(site.folder))
+        for (auto& f : weight_files(house.library.folder))
             o += (o.empty() ? "" : ",") + ("{\"file\":" + quote(f.file)) + ",\"bytes\":" + std::to_string(f.bytes) + "}";
         return "{\"models\":[" + o + "]}";
     }
@@ -473,21 +540,78 @@ private:
         if (house.fixed) throw Refusal{403, "other computers can reach this server, so its settings are fixed"};
         Settings s = house.wanted();
         if (const Json* f = j.get("model")) {
-            const auto all = weight_files(site.folder);
+            const auto all = weight_files(house.library.folder);
             if (f->type != Json::TEXT ||
                 std::none_of(all.begin(), all.end(), [&](const Found& x) { return x.file == f->text; }))
                 throw Refusal{404, "there is no such weight file"};
-            const std::string path = site.folder + "/" + f->text;
-            if (path != s.model) s.skip = 0; // it belongs to the model
+            const std::string path = house.library.folder + "/" + f->text;
+            if (path != s.model) s.skip = s.prefer = 0, s.local = false; // they belong to the model
             s.model = path;
         }
         s.memory = int64_t(number(j, "memory", double(s.memory), 0, 1e13));
         if (s.memory && s.memory < 1000000) throw Refusal{400, "memory must be a number of bytes"};
         s.skip = number(j, "skip", s.skip, 0, .12);
+        s.prefer = number(j, "prefer", s.prefer, 0, 3);
+        if (const Json* v = j.get("local")) s.local = v->type == Json::BOOL && v->yes;
         s.threads = int(number(j, "threads", s.threads, 0, 64));
         s.limits.context = int(number(j, "context", s.limits.context, 0, 1 << 20));
         if (s.model.empty()) throw Refusal{400, "which model?"};
         house.change(s);
+    }
+
+    // The text of a document, a line for every page.
+    bool read(const Request& r) {
+        if (house.reader.empty()) throw Refusal{501, "this program was built without a reader for documents"};
+        const std::string_view from = r.get("x-name");
+        std::string name; // tells the kind of the file
+        for (size_t i = 0; i < from.size() && name.size() < 1024; i++) {
+            unsigned c;
+            if (from[i] == '%' && i + 2 < from.size() && std::sscanf(std::string(from.substr(i + 1, 2)).c_str(), "%2x", &c) == 1) {
+                name += char(c);
+                i += 2;
+            } else
+                name += from[i];
+        }
+        if (name.empty() || name.find('\0') != name.npos || !r.file) throw Refusal{400, "the file has no name"};
+        std::unique_lock<std::timed_mutex> turn(house.desk, std::defer_lock);
+        while (!turn.try_lock_for(std::chrono::milliseconds(200)))
+            if (line.gone()) return false;
+        lseek(r.file->n, 0, SEEK_SET);
+        Child reader({house.reader, "./" + name.substr(name.rfind('/') + 1)}, r.file->n);
+        if (!line.send("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\n"
+                       "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"))
+            return false;
+        std::string part(65536, '\0');
+        bool any = false, broken = false;
+        for (ssize_t k; (k = reader.read(part.data(), part.size(), .2)) != 0;) {
+            if (line.gone() || (k > 0 && !line.send(std::string_view(part).substr(0, size_t(k))))) return false;
+            if (k > 0) {
+                any = true;
+                broken = part[size_t(k) - 1] != '\n';
+            }
+        }
+        if (const int e = reader.wait(); e < 0 || !any || broken) // it has crashed
+            line.send((broken ? "\n" : "") + std::string("{\"error\":\"this file cannot be read\"}\n"));
+        return false;
+    }
+
+    void fetch(const Json& j) {
+        if (house.fixed) throw Refusal{403, "other computers can reach this server, so its models are fixed"};
+        const auto text = [&](const char* k) {
+            const Json* v = j.get(k);
+            if (v && v->type != Json::TEXT) throw Refusal{400, std::string(k) + " must be text"};
+            return v ? v->text : std::string();
+        };
+        if (const std::string id = text("get"); !id.empty()) return house.library.get(id);
+        if (const std::string id = text("stop"); !id.empty()) return house.library.stop(id);
+        const std::string file = text("remove");
+        if (file.empty()) throw Refusal{400, "get, stop or remove?"};
+        if (Settings s = house.wanted(); s.model == house.library.folder + "/" + file) { // it is open
+            s.model.clear();
+            s.skip = s.prefer = 0;
+            house.change(s);
+        }
+        house.library.remove(file);
     }
 
     bool answer(Host& host, const Json& j, bool chat, bool keep) {
@@ -498,7 +622,7 @@ private:
         o.top_p = number(j, "top_p", o.top_p, 0, 1);
         o.top_k = int(number(j, "top_k", o.top_k, 0, 1024));
         const int most = scheduler.context();
-        o.limit = int(number(j, "max_tokens", number(j, "max_completion_tokens", most, 1, 1e9), 1, 1e9));
+        o.limit = int(number(j, "max_tokens", number(j, "max_completion_tokens", most, 0, 1e9), 0, 1e9));
         const Json* seed = j.get("seed");
         o.seed = seed ? uint64_t(int64_t(number(j, "seed", 0, -9e15, 9e15)))
                       : std::random_device{}() | uint64_t(std::random_device{}()) << 32;
@@ -525,6 +649,7 @@ private:
         const bool stream = yes(j.get("stream")), usage = so && yes(so->get("include_usage")),
                    progress = so && yes(so->get("include_progress")),
                    think = effort && effort->type == Json::TEXT && effort->text != "none";
+        bool more = chat && yes(j.get("continue_final_message"));
         std::vector<int64_t> prompt;
         if (chat) {
             const Json* v = j.get("messages");
@@ -534,7 +659,8 @@ private:
                 const Json* r = x.get("role");
                 talk.push_back({r ? r->text == "developer" ? "system" : r->text : "", content(x.get("content"))});
             }
-            prompt = m->text.prompt(talk, think);
+            more = more && talk.back().role == "assistant";
+            prompt = m->text.prompt(talk, think, more);
         } else {
             const Json* p = j.get("prompt");
             if (!p || p->type != Json::TEXT || p->text.empty()) throw Refusal{400, "prompt must be text"};
@@ -574,7 +700,7 @@ private:
                    ",\"total_tokens\":" + std::to_string(n.prompt + n.written) +
                    ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(n.reused) + "}}" + own;
         };
-        Thoughts divide(chat && m->text.thinks(), m->text.inside(think));
+        Thoughts divide(chat && m->text.thinks() && !more, m->text.inside(think));
         std::string text, fresh, thoughts;
         Answer::State state;
         bool open = false;
@@ -645,7 +771,8 @@ private:
 };
 } // namespace
 
-void serve(std::unique_ptr<Host> host, const Settings& settings, const Site& site, const std::atomic<bool>& stop) {
+void serve(std::unique_ptr<Host> host, const Settings& settings, const Site& site, Library& library,
+           const std::atomic<bool>& stop) {
     signal(SIGPIPE, SIG_IGN);
     addrinfo hint{}, *list = nullptr;
     hint.ai_socktype = SOCK_STREAM;
@@ -678,28 +805,30 @@ void serve(std::unique_ptr<Host> host, const Settings& settings, const Site& sit
 
     const int on = 1;
     need(door.n >= 0, "no socket");
+    fcntl(door.n, F_SETFD, FD_CLOEXEC); // not for the programs that are started here
     setsockopt(door.n, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     need(!bind(door.n, list->ai_addr, list->ai_addrlen) && !listen(door.n, 64), "the address is in use or not allowed");
     if (!site.page.empty()) {
 #if defined(__APPLE__)
-        const char* const opener = "open";
+        launch({"open", site.page});
 #else
-        const char* const opener = "xdg-open";
+        launch({"xdg-open", site.page});
 #endif
-        char* const words[] = {const_cast<char*>(opener), const_cast<char*>(site.page.c_str()), nullptr};
-        pid_t child;
-        signal(SIGCHLD, SIG_IGN); // nobody waits for it
-        posix_spawnp(&child, opener, nullptr, nullptr, words, environ);
     }
-    House house(std::move(host), settings, site, !loop);
+    House house(std::move(host), settings, site, library, !loop);
     std::mutex lock;
     std::condition_variable empty;
     int open = 0;
     while (!stop) {
         pollfd p{door.n, POLLIN, 0};
         if (poll(&p, 1, 200) <= 0) continue;
+#if defined(__linux__)
+        const int c = accept4(door.n, nullptr, nullptr, SOCK_CLOEXEC);
+#else
         const int c = accept(door.n, nullptr, nullptr);
+#endif
         if (c < 0) continue;
+        fcntl(c, F_SETFD, FD_CLOEXEC);
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 #if defined(SO_NOSIGPIPE)
         setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);

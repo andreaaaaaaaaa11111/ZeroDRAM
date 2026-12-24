@@ -28,31 +28,67 @@ raise the limit: at 0.10 a token needs 4.7 experts per layer instead of 7.2, for
 With a memory limit, what every token needs stays in memory first: attention, routers, the table for the output, together 855 MB.
 What is left is a buffer for experts.
 
-* **Who stays?** Every use of an expert counts, and old uses count less. The expert with the smallest number makes room. Real texts keep
-  using the same experts: with room for a fifth of all experts, 260 of the 335 that a token needs are already there, with
-  room for half of them 325. If a pass has many tokens, as for a prompt, old uses fade more slowly, because such a pass uses most
-  experts.
+* **Who stays?** Every use of an expert counts, and eight tokens later only half as much. The expert with the smallest number makes
+  room. So the buffer follows a new subject within a sentence. Real texts keep using the same experts: with a limit of 4 GB, 284 of
+  the 345 that a token of Qwen3-30B-A3B needs are already there, with 8 GB 338. A pass with many tokens, as for a prompt, uses most
+  experts, so old uses fade by less than its number of tokens.
 * **Reading ahead.** The router of a layer needs only the state before that layer, and this state changes slowly. So the routers of the
   next three layers are asked early, with the state of now. For the next layer they name nine of ten experts correctly, three layers ahead
   eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
-  count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides.
+  count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides. The states of Qwen4
+  change faster. There the forecast is for one layer, and the engine adds what its last forecasts have missed on average.
 * **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
   the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
   uses, so the first answer of a new process is not slower than the later ones.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
-  encrypted temporary file, as always with small models.
-* **Reads bypass the cache of the system.** The memory of an expert that leaves goes to the next one, nothing is copied or moved. An
-  expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
-* **The limit is what the computer misses**, not only what the system counts for the process. Every place in the buffer is a mapping of its
-  own, because macOS keeps the pages of a mapping that is given back in part, without telling anybody.
-* **Other programs come first.** A system without free memory packs what its programs use rarely, or moves it to the disk. For
-  experts this is useless: they hardly get smaller, and reading them again is faster than unpacking them. So when the system starts to
-  take pages away, the buffer gives back four times as much, and more if that was not enough. After ten seconds without such signs it
-  grows in small steps, up to the limit. If the system takes pages again, the next attempt comes later.
+  encrypted temporary file, as always with small models. DeepSeek V4 and Qwen4 change their states with every token, so they keep them
+  in memory. There is always room for one conversation of 8,192 tokens, and longer ones or more of them take it from the experts. The
+  server keeps the states of conversations that wait for the next question, too, but in no more than an eighth of this memory.
+* **Long prompts borrow.** A pass with thousands of tokens needs up to 180 MB for their numbers, a pass with a single one nearly
+  nothing. So this part of the limit holds experts, too. A long prompt gets it at once, and gives it back with the first new token.
+* **On a Mac the buffer consists of pages of the file.** The engine tells the system which experts to read and which ones to forget, and
+  nothing is copied. macOS keeps more than a third of its memory for pages of files. If a program needs more than the rest, its pages
+  are packed, and packed experts do not get smaller. Pages of the file avoid that. On Linux the reads bypass the cache of the system, and the memory of an expert that leaves goes to the next one.
+  An expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
+* **The limit counts everything.** A Mac does not count pages of a file for a process, so the Activity Monitor shows less than
+  the engine takes. The numbers of the program and all tables here contain them.
+* **A program that reads large files does not push the experts out.** macOS makes room for a backup or a download with pages that nobody
+  has used for a second or two, and most experts are used less often. So the engine asks the system to hold them while it works. Next to
+  a program that read 2 GB per second, Qwen3-30B-A3B with a limit of 8 GB wrote 16 to 31 tokens per second, and version 2.1 wrote 2.2 to 2.4.
+* **A program that needs memory gets it.** If macOS says that memory is short, the engine first holds only half as many experts, so
+  that the system can take the others, and then gives back an eighth of the buffer per second until that is enough. It takes the memory
+  again when nobody uses it, or in small steps after ten quiet seconds, and later if the signs come back. Five minutes after the last
+  answer it does not hold any. On Linux the sign is that memory of the program was moved to the disk: then the buffer gives back four
+  times as much.
 * **Every expert is checked** with a CRC-32C when it comes from the disk.
 
 The answers do not depend on the limit. Every limit, any number of threads, every processor and the GPU give the same bits.
+
+### The group in memory
+
+With `--prefer` this is different. Most of the time that a token takes with a small limit is spent waiting for a few experts, and often others are
+nearly as good and already there. So a token takes the group that is in memory, and another expert is read only if its score is
+higher by a margin: `--prefer 1` means one standard deviation of the scores in this layer. The better ones that a token went without
+are read when the disk has nothing else to do, so the group follows the subject. A prompt is always read with the best experts.
+
+| model | margin | time per token | experts read | divergence | same first choice |
+| --- | --- | --- | --- | --- | --- |
+| Qwen3-30B-A3B | none | 48 ms | 39 | 0.000 | 100% |
+| Qwen3-30B-A3B | 0.5 | 37 ms | 34 | 0.008 | 96% |
+| Qwen3-30B-A3B | 1 | 32 ms | 28 | 0.022 | 94% |
+| Qwen3-30B-A3B | 1.5 | 31 ms | 24 | 0.046 | 91% |
+| Qwen4-35B-A3B | none | 56 ms | 62 | 0.000 | 100% |
+| Qwen4-35B-A3B | 0.5 | 42 ms | 52 | 0.028 | 92% |
+| Qwen4-35B-A3B | 1 | 39 ms | 49 | 0.044 | 90% |
+| Qwen4-35B-A3B | 1.5 | 38 ms | 47 | 0.078 | 87% |
+
+Both with a limit of 4 GB, 400 tokens of an English text and of a program, one after another.
+
+The divergence says how far the probabilities of the next token are from those with the best experts. For comparison: compressing
+Qwen3-30B-A3B has cost 0.054. The answers depend on what is in memory at the moment, so the same question can get another answer the next
+time, even with a temperature of 0. That is why the option is off unless somebody asks for it.
+[`bench/prefer.py`](../bench/prefer.py) makes this table.
 
 Without `--memory`, a file that is larger than half of the memory of the computer gets a limit of that half. `--memory 0` maps the file
 and leaves everything to the system.
@@ -100,3 +136,45 @@ What did not help: leaving every text out of its own fit (the errors of the samp
 stronger ties to the original weights, other weights for rare tokens.
 
 The programs for this need a large GPU. They are in [large/](../large/README.md).
+
+## DeepSeek V4 Flash
+
+DeepSeek-V4-Flash-0731 has 284 billion parameters, nine times as many as the model above. Its published weights take 167 GB, most of them
+with 4 bits already. The file for ZeroDRAM has 114 GB. What is said above holds for it, too: the experts stay on the disk, the
+routers of the next layers are asked early, and the limit changes the speed and not the answer. The rest is different enough to need a
+decoder of its own (`src/deep.hpp`):
+
+* **A token needs 3% of the model.** Each of the 43 layers has 256 experts and asks six of them, so a token needs 258 of 11,008. One more
+  expert per layer works for all tokens and stays in memory with the attention, the routers and the tables, together 3.3 GB.
+* **The experts are large**: 25 million parameters, 10 MB in the file. With a limit of 8 GB the buffer holds about 430 of them,
+  less than two tokens need, so the disk decides the speed.
+* **A conversation takes little memory.** A token leaves one vector of 512 bytes per layer for all heads, and it is key and value at
+  once. The first two layers see only the last 128 tokens. In the others an older token is seen as a part of a group: of 4 tokens in every
+  second layer, of 128 in the rest. If there are more than 512 groups of 4, an index chooses the best 512 for each token. A conversation
+  needs 26 KB per token, half as much as with Qwen3-30B-A3B.
+* **Four states instead of one** go through the layers. Every block takes a mixture of them, gives its result back to all four, and mixes
+  them anew. The weights of these mixtures depend on the token.
+* **The first three layers choose by table**: the token alone says which experts work, without a router. So their experts can be read as
+  soon as the token is known.
+* **Thoughts** are a choice: `--think` or `reasoning_effort`, or "think" in the chat page.
+
+The compressor (`large/deepseek.py`) keeps the states of 1.1 million tokens for the original and for the compressed model in main memory,
+73 GB, and works on one layer at a time: an A100 with 80 GB needs 1.8 hours. The original weights have only 4 bits, so what is
+rounded here was rounded before. This version runs on the CPU, not on a GPU yet.
+
+## Qwen4
+
+`large/qwen4.py` makes files of kind 4 from Qwen4-35B-A3B. Its experts and its four states work like those above. What is different:
+
+* **Three of four layers have a recurrence instead of an attention.** 32 heads keep a matrix of 128 x 128 numbers each, which every token
+  changes. It is as large after 60,000 tokens as after the first one, so long texts cost neither more memory nor more time there. The engine
+  keeps what the last tokens add to it apart, and adds it up when 32 of them are complete. So a result does not depend on how a text is
+  divided into passes, and the last tokens can be taken back.
+* **The other layers have an attention that chooses.** A token reads at most 2,048 earlier ones: groups of four, which an index with one key
+  for each group finds. A conversation takes 11 KB per token, a quarter of what Qwen3-30B-A3B needs.
+* **A table knows about the last two and three tokens.** It has 160 million rows and more than half of all weights, but a token needs only 16
+  rows. They are read from the disk as soon as the token is known, while the first layers work.
+* **Left out:** the part that sees pictures, and the one that guesses several tokens at once.
+
+The compressor works like that for DeepSeek V4, with less memory: an L4 with 24 GB needs 2.5 minutes for each of the 40 layers, and the
+processor makes the table in the same time.

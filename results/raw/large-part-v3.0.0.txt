@@ -1,0 +1,46 @@
+A part of the file of Qwen3-30B-A3B (10,718,756,864 bytes), MacBook Air M4, December 24, 2026, version 3.0.0 in development
+
+1. Without the network (--local). The part has what every token needs and the experts that are used most. 8 texts of 128 tokens of each kind.
+   kl: divergence of the next token from that of the whole file, same: share of the tokens with the same best next token.
+
+{"name": "whole", "kind": "chats", "loss": 3.0576, "kl": 0.0, "same": 1.0, "tokens": 1024, "seconds": 43.8}
+{"name": "whole", "kind": "English books", "loss": 3.263, "kl": 0.0, "same": 1.0, "tokens": 1024, "seconds": 43.8}
+{"name": "whole", "kind": "other languages", "loss": 3.042, "kl": 0.0, "same": 1.0, "tokens": 1024, "seconds": 43.8}
+{"name": "whole", "kind": "Python", "loss": 1.6389, "kl": 0.0, "same": 1.0, "tokens": 1024, "seconds": 43.8}
+{"name": "whole", "kind": "tables", "loss": 1.3798, "kl": 0.0, "same": 1.0, "tokens": 1024, "seconds": 43.8}
+{"name": "50", "kind": "chats", "loss": 5.6495, "kl": 3.562, "same": 0.2471, "tokens": 1024, "seconds": 17.8}
+{"name": "50", "kind": "English books", "loss": 6.1567, "kl": 2.9921, "same": 0.2539, "tokens": 1024, "seconds": 17.8}
+{"name": "50", "kind": "other languages", "loss": 5.7476, "kl": 2.8871, "same": 0.293, "tokens": 1024, "seconds": 17.8}
+{"name": "50", "kind": "Python", "loss": 6.406, "kl": 4.8751, "same": 0.2422, "tokens": 1024, "seconds": 17.8}
+{"name": "50", "kind": "tables", "loss": 3.4048, "kl": 2.1292, "same": 0.4697, "tokens": 1024, "seconds": 17.8}
+{"name": "60", "kind": "chats", "loss": 4.6375, "kl": 2.1974, "same": 0.4102, "tokens": 1024, "seconds": 28.1}
+{"name": "60", "kind": "English books", "loss": 5.2845, "kl": 2.0569, "same": 0.3408, "tokens": 1024, "seconds": 28.1}
+{"name": "60", "kind": "other languages", "loss": 4.8273, "kl": 1.9051, "same": 0.3945, "tokens": 1024, "seconds": 28.1}
+{"name": "60", "kind": "Python", "loss": 5.1962, "kl": 3.6165, "same": 0.3008, "tokens": 1024, "seconds": 28.1}
+{"name": "60", "kind": "tables", "loss": 2.477, "kl": 1.1535, "same": 0.6279, "tokens": 1024, "seconds": 28.1}
+{"name": "75", "kind": "chats", "loss": 3.5153, "kl": 0.8894, "same": 0.6592, "tokens": 1024, "seconds": 40.8}
+{"name": "75", "kind": "English books", "loss": 3.9861, "kl": 0.7296, "same": 0.6396, "tokens": 1024, "seconds": 40.8}
+{"name": "75", "kind": "other languages", "loss": 3.7716, "kl": 0.8102, "same": 0.5898, "tokens": 1024, "seconds": 40.8}
+{"name": "75", "kind": "Python", "loss": 3.7061, "kl": 2.0861, "same": 0.4922, "tokens": 1024, "seconds": 40.8}
+{"name": "75", "kind": "tables", "loss": 1.8765, "kl": 0.5371, "same": 0.7656, "tokens": 1024, "seconds": 40.8}
+{"name": "90", "kind": "chats", "loss": 3.346, "kl": 0.3362, "same": 0.7979, "tokens": 1024, "seconds": 41.4}
+{"name": "90", "kind": "English books", "loss": 3.8436, "kl": 0.6259, "same": 0.6943, "tokens": 1024, "seconds": 41.4}
+{"name": "90", "kind": "other languages", "loss": 3.4011, "kl": 0.4276, "same": 0.7168, "tokens": 1024, "seconds": 41.4}
+{"name": "90", "kind": "Python", "loss": 2.5117, "kl": 0.9237, "same": 0.6602, "tokens": 1024, "seconds": 41.4}
+{"name": "90", "kind": "tables", "loss": 1.6445, "kl": 0.2739, "same": 0.8281, "tokens": 1024, "seconds": 41.4}
+
+2. With a network that was simulated: 50 MB per second, 0.05 s until every answer. Limit of 4 GB, four questions, up to 60 tokens each, one after the other.
+   Below: 6 MB per second and 0.3 s, one question.
+
+part of 9.6 GB in 42 s
+first    8.4 s |   3.98 parts/s of 60 | network   415.5 MB, 274 requests
+first    7.4 s |   1.50 parts/s of 53 | network   843.2 MB, 528 requests
+first    5.0 s |   4.65 parts/s of 58 | network   286.3 MB, 170 requests
+first    3.7 s |   8.25 parts/s of 60 | network   177.5 MB, 94 requests
+part of 8.0 GB in 33 s
+first   22.4 s |   1.41 parts/s of 60 | network  1596.7 MB, 995 requests
+first   20.4 s |   0.65 parts/s of 55 | network  2615.4 MB, 1710 requests
+first   13.7 s |   1.51 parts/s of 58 | network  1182.3 MB, 706 requests
+
+part of 9.6 GB, 6 MB/s, 0.3 s
+first   51.5 s |   0.59 parts/s | network   388.5 MB, 261 requests

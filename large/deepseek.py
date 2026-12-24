@@ -3,6 +3,8 @@
     deepseek.py check MODEL --data TEXTS.npz                              the loss of the original
     deepseek.py statistics MODEL --data TEXTS.npz --statistics FILE.pt
     deepseek.py run MODEL --data TEXTS.npz --statistics FILE.pt --parts FOLDER
+    deepseek.py join MODEL --parts FOLDER --out FILE.zdram
+    deepseek.py compare MODEL --keep FILE.pt --file FILE.zdram            the engine against the original, --keep: from run
 
 The states of all texts are in main memory (100 GB), the weights of two layers and what the experts of a layer need are on
 the GPU (70 GB). Finished layers stay in the folder: a run that has ended early goes on after the last one of them."""
@@ -523,6 +525,13 @@ def ordered(S, net, i):
     return s
 
 
+def pinned(*shape, dtype):
+    """Main memory that the GPU reads directly. With pin_memory=True its size would be rounded up to a power of two."""
+    x = torch.empty(*shape, dtype=dtype)
+    torch.cuda.check_error(int(torch.cuda.cudart().cudaHostRegister(x.data_ptr(), x.numel() * x.element_size(), 0)))
+    return x
+
+
 def rows8(x):
     """Rows of 8-bit numbers with a size of their own, as the engine keeps them."""
     unit = x.abs().amax(-1, keepdim=True) / 127 + 1e-30
@@ -548,7 +557,7 @@ def run(files, S, train, test, names, o):
     f = lambda x: x.float().cpu().numpy()
     rate, start, step, resid = Report(), time.time(), o.step, S['resid'].to(dev)
     half = torch.bfloat16
-    store = lambda: torch.empty(N, BRANCHES, D, dtype=half, pin_memory=True)
+    store = lambda: pinned(N, BRANCHES, D, dtype=half)
     X, Y = store(), store()  # teacher X, student Y
     log(f'{N} tokens, states ready after {time.time() - start:.0f} s')
     table, head, ends = files('embed.weight')[:, resid], files('head.weight')[:, resid], Head(files, net)
@@ -625,36 +634,36 @@ def run(files, S, train, test, names, o):
         fb = product('b', m, L.B[None], imp[None])
         lap('ab')
         # the way back
-        m, yt = [Sums(*L.OA.shape[1:]) for _ in range(net.groups)], room(L.OB.shape[0])
+        m, zt, size = [Sums(*L.OA.shape[1:]) for _ in range(net.groups)], room(), torch.empty(N, device=dev)
         student = lambda t: net.attention(fa(xs[t].float()), L, fb, rows8)
         for t in CH:
             y = net.back(net.attention(xt[t].float() @ L.A, L, lambda q: q @ L.B), L)
-            yt[t] = y.to(half)
             if t.start < Nt:
                 for g, (x, z) in enumerate(zip(student(t).chunk(net.groups, 1), y.chunk(net.groups, 1))):
                     m[g].add(x, z)
+                del x, z
+            want = net.join(y @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
+            X[t] = want.to(half)
+            zt[t], size[t] = (net.norm(net.mix(want, L.HF)[0]) * L.n2).to(half), want.square().mean((1, 2))
+            del y, want
         fo = product('o', m, L.OA, fisher(s['go'].view(net.groups, -1)))
         lap('o')
         # its last product: towards the states of the teacher
         del xt
-        m, ys, zt = Sums(*L.OB.shape), room(L.OB.shape[0]), room()
-        after2, c2, size = room(4), torch.empty(N, 4, 4, device=dev), torch.empty(N, device=dev)
+        m, ys = Sums(*L.OB.shape), room(L.OB.shape[0])
+        after2, c2 = room(4), torch.empty(N, 4, 4, device=dev)
         for t in CH:
             y = student(t)
             y = torch.cat([fo(x, g) for g, x in enumerate(y.chunk(net.groups, 1))], 1)
             ys[t] = y.to(half)
-            want = net.join(yt[t].float() @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
-            X[t] = want.to(half)
-            x, w, k = net.mix(want, L.HF)
-            zt[t], size[t] = (net.norm(x) * L.n2).to(half), want.square().mean((1, 2))
             if t.start < Nt:
                 w = after[t, :4].float()
-                left = want - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
+                left = up_(X[t]) - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
                 p = w.square().sum(1)
                 left = torch.einsum('nb,nbd->nd', w, left) / (p + 1e-3 * p.mean())[:, None]
                 m.add(y, left, p / p.mean() * (size[t].mean() / size[t]))
         fx = product('x', m, L.OB[None], fisher(s['gx'])[None], o.pull)
-        del xs, yt
+        del xs
         zs = room()
         for t in CH:
             h = net.join(fx(ys[t].float()), up_(Y[t]), after[t, :4].float(), c[t, 0])
@@ -821,21 +830,73 @@ def run(files, S, train, test, names, o):
         f'{time.time() - start:.0f} s')
     if count == net.count:
         a, b = (torch.cat([ends(up_(Z[t])) for t in CH if t.start >= Nt]) for Z in (X, Y))
+        if o.keep:
+            torch.save(dict(ids=ids[Nt:].cpu(), names=[str(n) for n in names], length=T, order=resid.cpu(), original=a.cpu(),
+                            file=b.cpu()), o.keep)
         compress.compare(*[[x.to(dev) for x in y] for y in tables], net, a, b, ids[Nt:], names)
     if out:
         out.last.result()
         log(f'{o.parts} is complete')
 
 
+def join(o):
+    """Writes the file from the finished layers."""
+    from zerodram.large import write_large
+    from zerodram.text import from_deepseek
+    start, load = time.time(), lambda k: pickle.load(open(f'{o.parts}/{k}.pickle', 'rb'))
+    m, (section, new) = load('whole'), from_deepseek(f'{o.model}/tokenizer.json')
+    c, count = m['config'], len([x for x in os.listdir(o.parts) if x.endswith('.npy')])
+    layers, often = [], []
+    for i in range(count):
+        x = load(i)
+        half = [x['ha'][0], x['hf'][0]] + [x[k] for k in ('n1', 'z1', 'n2', 'z2', 'qn', 'zb', 'ao', 'zo', 'kn')]
+        half += [x[k] for k in ('cn', 'place', 'icn', 'iplace') if k in x]
+        full = [x['ha'][1], x['hf'][1], x['sink']] + ([x['bias']] if x['hash'] is None else [])
+        table = x['hash']
+        if table is not None:
+            table = table.copy()
+            table[new] = x['hash']
+        layers.append(dict(m=[x['a'], x['b'], *x['o'], x['x'], x['r']], half=half, full=full, hash=table, ratio=x['kind']))
+        often.append(x['often'])
+    tables = [(w, kind, scale, new[tokens]) for w, kind, scale, tokens in (m['table'], m['first'])]
+    m.update(kv=1, heads=c['n_heads'], head=c['head_dim'], hidden=c['moe_inter_dim'], eps=1e-6,
+             top=c['n_activated_experts'], count=c['n_routed_experts'], share=o.share, often=np.stack(often), layers=layers,
+             table=tables[0], first=tables[1], speed=m['speeds'][0],
+             deep=dict(query=c['q_lora_rank'], rank=c['o_lora_rank'], choice=c['index_topk'], limit=c['swiglu_limit'],
+                       scale=c['route_scale'], mixer=(m['mix'], m['base']), speed=m['speeds'][1]))
+
+    def experts():
+        for i in range(count):
+            with open(f'{o.parts}/{i}.experts', 'rb') as f:
+                yield from (f.read(n) for n in np.load(f'{o.parts}/{i}.npy'))
+    note = dict(kind='large', source=o.name or os.path.basename(o.model), license=o.license, origin=o.origin,
+                changes='weights rounded and fitted anew', options=m['note'])
+    size = write_large(o.out, m, experts(), o.positions, section, note, os.cpu_count())
+    log(f'{o.out}: {size / 1e9:.2f} GB, {time.time() - start:.0f} s')
+
+
+def against(files, o):
+    """What the engine answers with the finished file, against the original."""
+    from zerodram.text import from_deepseek
+    k, (_, new) = torch.load(o.keep), from_deepseek(f'{o.model}/tokenizer.json')
+    T, new, names = k['length'], torch.as_tensor(new.astype('i8'), device=dev), k['names'][:o.most or None]
+    ids, order = k['ids'][:len(names) * T].to(dev), k['order'].to(dev)
+    first = files('head.weight')[:, order], files('norm.weight')[order]
+    scores = compress.engine(o.file, new[ids].view(-1, T).cpu().numpy(), o.skip)
+    compress.compare(first, lambda r: scores(r)[:, new], Net(files.config, T), k['original'].to(dev), None, ids, names)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0],
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument('what', choices=['check', 'statistics', 'run'])
+    p.add_argument('what', choices=['check', 'statistics', 'run', 'join', 'compare'])
     p.add_argument('model', help='folder of the original')
     p.add_argument('--data', help='texts of texts.py')
     p.add_argument('--length', type=int, default=1024, help='tokens of a text')
     p.add_argument('--tests', type=int, default=2, help='texts of every kind for the test')
     p.add_argument('--exam', type=int, default=24, help='texts with exam questions for the test')
+    p.add_argument('--after', type=int, default=0, help='the test takes other texts than the first ones of every kind, and '
+                                                        'leaves out six times as many exam texts')
     p.add_argument('--layers', type=int, default=0, help='stop after so many layers')
     p.add_argument('--statistics', help='file of the statistics')
     p.add_argument('--rows', type=int, default=1024, help='sample texts, a multiple of 16. 64 are enough for the '
@@ -853,12 +914,28 @@ def main():
     p.add_argument('--correct', type=float, default=1, help='share of the earlier errors that a layer corrects')
     p.add_argument('--group', type=int, default=16, help='experts at the same time')
     p.add_argument('--every', type=int, default=1, help='layers between tests')
+    p.add_argument('--keep', help='the last states of the test texts, written by run and read by compare')
+    p.add_argument('--file', help='compare: the file')
+    p.add_argument('--most', type=int, default=0, help='compare: only so many texts')
+    p.add_argument('--skip', type=float, default=0, help='compare: the engine leaves out experts with a smaller part')
+    p.add_argument('--out', help='the file')
+    p.add_argument('--share', type=float, default=0, help='experts with a smaller part in a result are left out')
+    p.add_argument('--positions', type=int, default=65536, help='longest conversation')
+    p.add_argument('--name')
+    p.add_argument('--license', default='MIT')
+    p.add_argument('--origin', default='')
     o = p.parse_args()
+    if o.what == 'join':
+        return join(o)
     torch.backends.cuda.matmul.allow_tf32 = True
-    files, data = Files(o.model), np.load(o.data)
+    files = Files(o.model)
     answers(files)
+    if o.what == 'compare':
+        return against(files, o)
+    data = np.load(o.data)
     names = data['names']
-    pick = [i for i, x in enumerate(names) if list(names[:i]).count(x) < (o.exam if x == 'mmlu' else o.tests)]
+    place = [list(names[:i]).count(x) - (6 * o.after if x == 'mmlu' else o.after) for i, x in enumerate(names)]
+    pick = [i for i, x in enumerate(names) if 0 <= place[i] < (o.exam if x == 'mmlu' else o.tests)]
     test, names = data['test'][pick, :o.length], names[pick]
     if o.what == 'check':
         return check(files, test, names, o.layers)

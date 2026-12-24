@@ -13,11 +13,16 @@ using namespace zd;
 namespace {
 constexpr char HELP[] = R"(zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
-                                        The page can open the other models of the folder. MODEL: may be a folder
+zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can download models and open those of the folder. MODEL: may be a
+                                        folder. Without it: the one for downloads
+zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
+                                        A large one can be used before all of it is there
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
+
+MODEL             a weight file, or the name of a model that was downloaded with get
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
@@ -28,10 +33,20 @@ zerodram version
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
-                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
-                  option that changes them. The file names a share as well, and the larger one counts
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The file
+                  names a share as well, and the larger one counts
+--prefer X        models with experts and --memory: a token takes the group of experts that is in memory, and others
+                  only if they are better by X, from 0 to 3. With 1 answers are 1.4 to 1.7 times as fast if there
+                  is little memory, and change a bit, not always in the same way. All other options except --skip
+                  and --local leave them as they are
+--local           models of which only a part was downloaded, see --disk: nothing comes from the network. The experts that
+                  are missing are not asked, the best ones of the others take their place. The answers are not those
+                  of the whole model
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
+--disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
+                  used least are missing, and come from the network when they are needed. This happens without
+                  this option, too, if the disk has not enough room for all of a file but for three quarters of it
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -42,6 +57,7 @@ zerodram version
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
 --open            serve: opens the page in the browser
+--tied            serve: ends when its standard input ends, for programs that start it
 --json            run, bench, info: for programs
 )";
 std::atomic<bool> stopped{false};
@@ -53,11 +69,12 @@ struct Usage {
 };
 
 struct Arguments {
-    std::string command, system, text;
+    std::string command, system, text, folder;
     Settings settings;
     Options o;
     Site site;
-    bool raw = false, json = false, seeded = false, think = false, open = false;
+    int64_t disk = 0;
+    bool raw = false, json = false, seeded = false, think = false, open = false, tied = false;
 
     Arguments(int n, char** v) {
         std::vector<std::string> free;
@@ -102,12 +119,20 @@ struct Arguments {
                 open = true;
                 continue;
             }
+            if (k == "--tied") {
+                tied = true;
+                continue;
+            }
             if (k == "--ram-only") {
                 settings.ram = true;
                 continue;
             }
             if (k == "--gpu") {
                 settings.gpu = 0;
+                continue;
+            }
+            if (k == "--local") {
+                settings.local = true;
                 continue;
             }
             std::string x;
@@ -124,8 +149,12 @@ struct Arguments {
                 settings.gpu = int(number(k, x, 0, 63));
             else if (k == "--gpu-memory")
                 settings.gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+            else if (k == "--disk")
+                disk = int64_t(number(k, x, .001, 1e8) * 1e6);
             else if (k == "--skip")
                 settings.skip = number(k, x, 0, .12);
+            else if (k == "--prefer")
+                settings.prefer = number(k, x, 0, 3);
             else if (k == "--threads")
                 settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -163,10 +192,15 @@ struct Arguments {
             return;
         }
         command = free[0];
-        if (free.size() < 2) throw Usage{"which weight file?"};
-        settings.model = free[1];
+        if (free.size() < 2 && command != "get" && command != "serve") throw Usage{"which weight file?"};
+        if (free.size() > 1) settings.model = free[1];
+        if (command == "get" && free.size() == 3) {
+            folder = free[2];
+            free.pop_back();
+        }
         for (size_t i = 2; i < free.size(); i++) text += (i > 2 ? " " : "") + free[i];
         if (!text.empty() && command != "run") throw Usage{"unexpected " + free[2]};
+        if (disk && command != "get") throw Usage{"--disk is for get"};
         if (!settings.draft.empty() && (command == "info" || command == "bench"))
             throw Usage{"--draft is for chat, run and serve"};
     }
@@ -216,7 +250,7 @@ void memory(zd_model* m, Scheduler& s, FILE* f) {
     const auto t = s.totals();
     const int64_t most = footprint_peak(m);
     std::fprintf(f, "memory of this program: %s now, %s at most so far. Weights: %s. Conversations: %s%s\n",
-                 size(footprint()).c_str(), most < 0 ? "unknown" : size(most).c_str(),
+                 size(footprint(m)).c_str(), most < 0 ? "unknown" : size(most).c_str(),
                  v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                       : ("the file of " + size(v[0]) + " is in the cache of the system").c_str(),
                  size(t.cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
@@ -320,7 +354,7 @@ int run(Host& h, Arguments& a) {
                                          : "failed",
             n.prompt, n.written, n.passes, (long long)w.guessed, (long long)w.right, (long long)w.drafted,
             (long long)w.drafted_right, n.first * 1e3,
-            n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(),
+            n.written > 1 ? (n.written - 1) / std::max(1e-9, n.total - n.first) : 0., (long long)footprint(m),
             (long long)footprint_peak(m), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
         return state == Answer::FAILED;
     }
@@ -346,12 +380,12 @@ int info(Host& host, const Arguments& a) {
         "%s\n%s weights, %s storage: %s, %.2f bits per weight (%.1f million weights)\n%lld layers of %lld dimensions, "
         "%lld tokens, up to %lld positions\none conversation: %s%.0f bytes per token\nkernels: %s. checksum verified\n",
         a.settings.model.c_str(), h.kind ? KIND_NAME[h.kind] : "exact INT8", h.storage ? "coded" : "plain",
-        size(h.bytes).c_str(), double(h.bytes) * 8 / weights(h), weights(h) / 1e6, (long long)h.layers,
+        size(h.bytes).c_str(), double(h.bytes) * 8 / weights(*m), weights(*m) / 1e6, (long long)h.layers,
         (long long)h.dim, (long long)h.vocab, (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32,
         m->isa->name);
     if (h.experts)
-        std::printf("%lld experts in every layer, a token uses %s%lld of them\n", (long long)h.experts,
-                    m->skip > 0 ? "up to " : "", (long long)h.top);
+        std::printf("%lld experts in every layer, a token uses %s%lld of them%s\n", (long long)h.experts,
+                    m->skip > 0 ? "up to " : "", (long long)h.top, m->shared ? ", and one that all tokens share" : "");
     if (m->guesses.pages)
         std::printf("table of likely next tokens: %u entries, %s of the file\n", m->guesses.entries,
                     size(h.bytes - int64_t(h.guess) * GuessFile::PAGE).c_str());
@@ -424,7 +458,7 @@ int bench(Host& host, const Arguments& a) {
             "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%lld,\"experts\":%lld,\"experts_read\":"
             "%lld,\"gpu_bytes\":%lld,\"experts_copied\":%lld}\n",
             quote(a.settings.model).c_str(), zd_tier(m), m->threads, host.opening * 1e3, n, prompt, early, n, late,
-            (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
+            (long long)footprint(m), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
             (long long)zd_filed(s), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
     else
         std::printf(
@@ -432,7 +466,7 @@ int bench(Host& host, const Arguments& a) {
             "second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, "
             "at most %s\nweights in memory %s, conversation %s%s\n",
             host.name.c_str(), m->threads, zd_tier(m), host.opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
-            1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
+            1e3 / early, n, late, 1e3 / late, size(footprint(m)).c_str(),
             footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
                  : ("none (the file of " + size(v[0]) + " is in the cache of the system)").c_str(),
@@ -456,21 +490,89 @@ void tell(const Host& h, int64_t asked) {
                      size(h.settings.memory).c_str(), h.settings.limits.sessions > 1 ? " and --sessions" : "");
 }
 
+bool is_folder(const std::string& path) {
+    struct stat s;
+    return !stat(path.c_str(), &s) && S_ISDIR(s.st_mode);
+}
+
+// The name of a model from the list becomes the path of its file.
+void find(std::string& model, bool local) {
+    struct stat s;
+    if (model.empty() || model.find('/') != model.npos || !stat(model.c_str(), &s)) return;
+    Library library(Library::usual_folder());
+    const Offer* const o = library.find(model);
+    if (!o) return;
+    const auto n = library.now(*o);
+    if (!n.ready) throw std::runtime_error(o->id + " is not on this computer yet. This downloads it: zerodram get " + o->id);
+    if (n.state != Library::HERE)
+        std::fprintf(stderr, "%s of %s are on this computer. What is missing %s.\n", Library::size(n.done).c_str(),
+                     Library::size(o->bytes).c_str(), local ? "is not used" : "comes from the network when it is needed");
+    model = library.folder + "/" + o->file;
+}
+
+// Downloads a model, or shows the list.
+int get(const Arguments& a) {
+    Library library(a.folder.empty() ? Library::usual_folder() : a.folder);
+    if (a.settings.model.empty()) {
+        for (auto& o : library.offers) {
+            const auto n = library.now(o);
+            std::printf("%-22s %8s  %s\n    %s\n", o.id.c_str(), Library::size(o.bytes).c_str(),
+                        n.state == Library::HERE   ? "on this computer"
+                        : n.state == Library::PART ? "begun"
+                                                   : "",
+                        o.about.c_str());
+        }
+        std::printf("\nFolder: %s\n", library.folder.c_str());
+        return 0;
+    }
+    library.get(a.settings.model, a.disk);
+    const Offer& o = *library.find(a.settings.model);
+    const bool person = isatty(2);
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
+        const auto n = library.now(o);
+        if (person) std::fputs("\r\033[K", stderr);
+        if (n.state == Library::HERE) break;
+        if (n.state == Library::PART && n.ready && n.limit) {
+            std::fprintf(stderr, "%s of %s are on this computer. What is missing comes from the network when it is needed.\n",
+                         Library::size(n.done).c_str(), Library::size(o.bytes).c_str());
+            break;
+        }
+        if (n.state == Library::FAILED) throw std::runtime_error(n.error);
+        if (stopped) {
+            library.stop(o.id);
+            std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
+            return 130;
+        }
+        if (!person) continue;
+        const int64_t all = n.limit ? std::min(n.limit, o.bytes) : o.bytes;
+        std::fprintf(stderr, "%s %3.0f%%  %.2f of %.2f GB", n.state == Library::CHECKING ? "checking" : "downloading",
+                     100. * double(n.done) / double(all), double(n.done) / 1e9, double(all) / 1e9);
+        if (n.speed > 0) {
+            const int64_t left = int64_t(double(all - n.done) / n.speed);
+            std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
+        }
+        if (n.ready) std::fputs("  can be used", stderr);
+    }
+    std::printf("%s/%s\n", library.folder.c_str(), o.file.c_str());
+    return 0;
+}
+
 int server(Arguments& a) {
     if (const char* k = std::getenv("ZERODRAM_KEY")) a.site.key = k;
     a.site.defaults = a.o;
-    std::string& path = a.settings.model;
+    std::string &path = a.settings.model, folder;
     while (path.size() > 1 && path.back() == '/') path.pop_back();
+    if (path.empty()) path = Library::usual_folder();
     std::unique_ptr<Host> h;
-    if (struct stat s; !stat(path.c_str(), &s) && S_ISDIR(s.st_mode)) {
-        a.site.folder = path;
+    if (is_folder(path) || path == Library::usual_folder()) {
+        folder = path;
         const auto all = weight_files(path);
-        need(!all.empty(), "there is no weight file in this folder");
         path = all.size() == 1 ? path + "/" + all[0].file : "";
     } else {
         const size_t slash = path.rfind('/');
-        a.site.folder = slash == path.npos ? "." : slash ? path.substr(0, slash) : "/";
+        folder = slash == path.npos ? "." : slash ? path.substr(0, slash) : "/";
     }
+    Library library(folder);
     if (!path.empty()) {
         const int64_t asked = a.settings.memory;
         h = std::make_unique<Host>(a.settings, a.settings.limits.sessions);
@@ -479,9 +581,15 @@ int server(Arguments& a) {
     }
     const std::string page = "http://" + (a.site.host == "0.0.0.0" ? "localhost" : a.site.host) + ":" + std::to_string(a.site.port);
     std::fprintf(stderr, "%s\n%s  (chat page and /v1/chat/completions). Ctrl-C ends.\n",
-                 h ? h->name.c_str() : a.site.folder.c_str(), page.c_str());
+                 h ? h->name.c_str() : folder.c_str(), page.c_str());
     if (a.open) a.site.page = page;
-    serve(std::move(h), a.settings, a.site, stopped);
+    if (a.tied)
+        std::thread([] {
+            char c[64];
+            for (ssize_t got; (got = read(0, c, sizeof c)) > 0 || (got < 0 && errno == EINTR);) {}
+            stopped = true;
+        }).detach();
+    serve(std::move(h), a.settings, a.site, library, stopped);
     return 0;
 }
 } // namespace
@@ -494,12 +602,15 @@ int main(int n, char** v) {
             return 0;
         }
         const bool serves = a.command == "serve", talks = a.command == "chat" || a.command == "run";
-        if (!serves && !talks && a.command != "info" && a.command != "bench")
+        if (!serves && !talks && a.command != "info" && a.command != "bench" && a.command != "get")
             throw Usage{"unknown command " + a.command};
         struct sigaction act{};
         act.sa_handler = on_signal;
         sigaction(SIGINT, &act, nullptr);
         sigaction(SIGTERM, &act, nullptr);
+        if (a.command == "get") return get(a);
+        find(a.settings.model, a.settings.local);
+        find(a.settings.draft, false);
         if (serves) return server(a);
         if (a.command == "info") a.settings.gpu = -1;
         a.settings.limits.sessions = 1;

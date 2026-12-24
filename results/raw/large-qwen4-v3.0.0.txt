@@ -1,0 +1,31 @@
+# Qwen4-35B-A3B -> qwen4-35b.zdram, 2026-12-24, on a virtual machine with an NVIDIA L4 (24 GB) and a Xeon with 12 threads and 53 GB.
+# Original: Qwen/Qwen4-35B-A3B, 113,646,523,896 bytes (without the parts for pictures and for guesses). Times are UTC.
+# large/qwen4.py run: rows 896, step 7e-6, dense 1.5, table 1.6e-5; 144 to 154 s for each of the 40 layers.
+# large/qwen4.py grams, at the same time on the CPU:
+159 of 160 million rows, 5276 s
+0.977580 of 200000 rows of the texts are the same
+done, 5314 s
+# large/qwen4.py join, 155 s. zerodram info:
+hybrid weights, plain storage: 17761 MB, 4.05 bits per weight (35056.8 million weights)
+40 layers of 2048 dimensions, 248320 tokens, up to 65536 positions
+one conversation: 10752 bytes per token
+kernels: avx512. checksum verified
+256 experts in every layer, a token uses up to 8 of them, and one that all tokens share
+{"kind": "large", "source": "Qwen4-35B-A3B", "license": "Apache-2.0", "origin": "https://huggingface.co/Qwen/Qwen4-35B-A3B", "changes": "weights rounded and fitted anew", "options": {"rows": 896, "step": 7e-06, "dense": 1.5, "table": 1.6e-05}}
+17,761,206,272 bytes, sha256 e8234bdca288b2ac2db40c14cab9610dcaf598c1df24474017a9c82a4b3bf266
+
+# The same bits with other threads, kernels and limits (digest of the states and choices of 434 tokens):
+threads flags memory: 8 0 0          | cec1cd8c5b0b9b63 434 tokens in 30581 ms, avx512, open 394 ms
+threads flags memory: 12 1 6000000000 | cec1cd8c5b0b9b63 434 tokens in 23257 ms, avx512, open 1494 ms
+threads flags memory: 5 0 2500000000 | cec1cd8c5b0b9b63 434 tokens in 36139 ms, avx512, open 1940 ms
+
+# The engine itself with the file, against the original, on texts that no decision has used (large/qwen4.py compare):
+chat  KL 0.0870 loss 1.6811 -> 1.6770 same first choice 0.902
+world KL 0.3971 loss 3.1325 -> 3.1440 same first choice 0.760
+code  KL 0.2029 loss 1.3637 -> 1.3694 same first choice 0.907
+math  KL 0.1244 loss 1.0290 -> 1.0471 same first choice 0.911
+web   KL 0.1357 loss 2.3493 -> 2.3862 same first choice 0.835
+wiki  KL 0.3335 loss 2.8215 -> 2.8757 same first choice 0.757
+mmlu  KL 0.2049 loss 1.7027 -> 1.7858 same first choice 0.850
+all   KL 0.2134 loss 2.0629 -> 2.0832 same first choice 0.845
+mmlu right answers 0.777 -> 0.769 of 489 questions

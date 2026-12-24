@@ -1,174 +1,163 @@
 # ZeroDRAM
 
-Modelli linguistici su computer con poca memoria. *([English](README.md))*
+Grandi modelli linguistici su computer con poca memoria. *([English](README.md))*
 
-ZeroDRAM esegue **Qwen3-30B-A3B, un modello di chat con 30 miliardi di parametri, in 4 GB di memoria, oppure in 2, o in 1**. Su un
-computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 15,7 token al secondo con un limite di 4 GB per
-l'intero programma, 6,5 con 2 GB e 2,5 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
-per i modelli piccoli: SmolLM2-135M chatta con un picco di **6,6 MB**.
+**Qwen4 35B, un modello di chat con 35 miliardi di pesi, in 4 GB di memoria, oppure in 2. DeepSeek V4 Flash, che ne ha 284 miliardi, in 4
+GB.** Sul tuo computer, senza scheda grafica e, dopo il download, senza internet. Su un MacBook Air Qwen4 scrive da 21 a 25 token al secondo
+in 8 GB, 15 in 4 GB e 5,5 in 2 GB. DeepSeek V4 in così poca memoria è lento, circa 4 secondi per token, e su un Mac non è ancora stato provato.
 
-È un programma di 1 MB senza dipendenze, in C++, per i chip Apple, altri processori arm64, i processori x86-64 con AVX2 e le
-GPU NVIDIA. Ha una sua pagina di chat.
+**[App per Mac](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip)** ·
+**[Programma per Linux](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest)** ·
+**[Modelli su Hugging Face](https://huggingface.co/dgjy)**
 
-![La pagina di chat: il modello da 30 miliardi risponde in 1,8 GB, e una mappa mostra quali esperti sono in memoria](docs/page.jpg)
+![L'app: una risposta di Qwen4 35B, e una mappa che mostra quali esperti sono in memoria](docs/app.jpg)
 
-## 30 miliardi di parametri
+Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 1 MB di C++ senza dipendenze.
+
+## I modelli
+
+| modello | pesi | file | gira con | adatto a |
+| --- | --- | --- | --- | --- |
+| [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 1 GB, meglio 6 o 8 | nuovo: ragiona prima o risponde subito, e i testi lunghi quasi non lo rallentano |
+| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
+| [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Il più veloce dei grandi e un download più piccolo: buono per cominciare |
+| [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
+| [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
+| [**SmolLM2 360M**](https://huggingface.co/dgjy/SmolLM2-ZeroDRAM) | 362 milioni | 235 MB | 9 MB | provare il programma in un minuto, inglese semplice |
+| [**SmolLM2 135M**](https://huggingface.co/dgjy/SmolLM2-ZeroDRAM) | 135 milioni | 83 MB | 7 MB | dispositivi molto piccoli |
+
+Sono i modelli originali, compressi per questo programma. [Quanto sono vicini agli originali](#quanto-sono-vicini-alloriginale).
+
+## Per cominciare
+
+**Su un Mac:** scarica l'[app](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip), decomprimila, spostala
+nelle applicazioni e aprila. Scegli un modello, aspetta che finisca il download, scrivi.
+
+L'app non ha un certificato a pagamento di Apple, quindi la prima volta macOS si rifiuta di aprirla. In quel caso vai in Impostazioni di
+Sistema → Privacy e sicurezza e premi *Apri comunque*. Basta farlo una volta. Serve macOS 12 o successivo, su un chip Apple o un processore Intel
+con AVX2.
+
+**Nel terminale, su Mac o Linux:** con un compilatore C++20 (su un Mac: `xcode-select --install`)
+
+```bash
+git clone https://github.com/andreaaaaaaaaa11111/ZeroDRAM && cd ZeroDRAM && ./build.sh
+python/zerodram/zerodram get qwen4-35b
+python/zerodram/zerodram serve --open
+```
+
+`get` da solo elenca i modelli. Un download interrotto riprende da dove si era fermato, e ogni file viene controllato. Per Linux c'è anche un
+programma già pronto, nelle [versioni pubblicate](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest).
+
+**File.** Trascina sulla pagina un PDF, una scansione, una foto o un file di Word, Excel, PowerPoint o LibreOffice. Questi modelli leggono
+solo testo, quindi ZeroDRAM legge il file al posto loro, con il riconoscimento del testo di macOS, o con Tesseract su Linux. Anche questo
+succede sul tuo computer. Il modello non vede l'immagine: conosce le parole che contiene e, su un Mac, qualche parola su ciò che mostra.
+Legge il file mentre scrivi la domanda. Di un file troppo lungo, come un libro, riceve i passi che c'entrano con la domanda, e la pagina li
+mostra.
+
+## Quanta memoria, quanto veloce
+
+Qwen4 35B su un MacBook Air (M4, 16 GB, senza ventola):
 
 | limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
 | --- | --- | --- | --- | --- |
-| 8 GB | da 6,1 a 7,4 GB | da 26 a 28 | da 0,5 a 0,7 s | da 22 a 32 MB |
-| 4 GB | 3,8 GB | 15,7 | 1,4 s | 117 MB |
-| 2 GB | 1,7 GB | 6,5 | 1,7 s | 339 MB |
-| 1 GB | 0,7 GB | 2,5 | 1,9 s | 792 MB |
+| 8 GB | 8,1 GB | da 21 a 25 | da 0,7 a 1,2 s | da 33 a 61 MB |
+| 6 GB | 6,3 GB | 21 | 1,2 s | 59 MB |
+| 4 GB | 4,1 GB | 15 | 1,5 s | 116 MB |
+| 3 GB | 3,3 GB | 11 | 1,6 s | 173 MB |
+| 2 GB | 2,1 GB | 5,5 | 1,7 s | 401 MB |
+| 1 GB | 1,2 GB | 1,5 | 2,3 s | 1405 MB |
 
-MacBook Air con M4 e 16 GB. Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il
-programma finisce, con tutto dentro: pesi, conversazioni, tokenizer, programma. I pesi non passano dalla cache del sistema, quindi lì non
-se ne nasconde nessuna copia. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
+Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il programma finisce, con tutto
+dentro: pesi, conversazioni, tokenizer, programma. Monitoraggio Attività mostra meno, perché macOS non conta per il programma gli esperti
+in memoria: sono pagine del file. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
+Mentre un altro programma leggeva file grandi a 2 GB al secondo, come può fare un backup, con 8 GB Qwen4 ha scritto 7 token al secondo, e Qwen3 30B
+da 16 a 31.
 
-Il file occupa 10,7 GB invece di 61. Quanto è vicino all'originale? Ecco il confronto con i file più usati per llama.cpp, sugli
-stessi testi, che non sono serviti a creare nessuno di loro:
+**Più veloce con poca memoria:** con `--prefer 1`, o con il cursore nell'app, un token prende gli esperti che sono già in memoria, a meno che
+un altro sia chiaramente migliore. Con 3 GB Qwen4 35B scrive così 19 token al secondo invece di 11, e con 4 GB 21 invece di 15. Le
+risposte cambiano un po', quindi all'inizio è spento. [Quanto cambiano](docs/large.md#the-group-in-memory) (in inglese).
 
-| file | dimensione | divergenza | esame |
-| --- | --- | --- | --- |
-| originale | 61,1 GB | 0 | 78,8% |
-| Q4_K_M | 18,6 GB | 0,014 | 78,5% |
-| UD-Q3_K_XL | 13,8 GB | 0,035 | 78,5% |
-| **ZeroDRAM** | **10,7 GB** | **0,055** | **77,5%** |
-| UD-IQ2_M | 10,8 GB | 0,072 | 76,3% |
-| UD-Q2_K_XL | 11,8 GB | 0,073 | 76,7% |
+Qwen3 30B sullo stesso computer:
 
-La *divergenza* dice quanto le probabilità previste sono lontane da quelle dell'originale, su sei tipi di testo (0: uguali).
-*Esame* è la quota di risposte giuste a 979 domande di MMLU. I file per llama.cpp devono entrare tutti in memoria per
-girare a velocità normale.
+| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| --- | --- | --- | --- | --- |
+| 8 GB | da 7,3 a 8,0 GB | da 30 a 40 | da 0,2 a 0,4 s | da 10 a 19 MB |
+| 4 GB | 4,0 GB | da 18 a 19 | 1,4 s | 104 MB |
+| 2 GB | 2,0 GB | 6,9 | 1,8 s | 304 MB |
+| 1 GB | 1,0 GB | 2,9 | 1,9 s | 694 MB |
 
-**Due modelli che ragionano prima di rispondere**, con 8 miliardi di parametri ciascuno:
+DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
+Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
+al secondo, 3,6 secondi con un limite di 8 GB e 4,2 con 4 GB. Su un Mac non è stato provato: il file non entrava nel disco del nostro.
 
-| modello | originale | file | divergenza | esame | esame dell'originale |
-| --- | --- | --- | --- | --- | --- |
-| DeepSeek-R1-0528-Qwen3-8B | 16,4 GB | 3,6 GB | 0,096 | 69,2% | 68,9% |
-| Nemotron-Cascade-8B di NVIDIA | 16,4 GB | 4,3 GB | 0,169 | 69,7% | 70,8% |
+I modelli da 8 miliardi non hanno esperti: ogni token ha bisogno di tutti i pesi. Quindi sono veloci solo con un limite grande quanto il loro
+file, altrimenti circa quanto il disco impiega a leggere il resto.
 
-Non hanno esperti. Ogni token ha bisogno di tutti i pesi, quindi sono veloci solo con un limite grande quanto il loro file.
-
-[docs/large.md](docs/large.md) spiega come funziona, [docs/results.md](docs/results.md#large-models) contiene tutti i numeri, anche quelli
-delle GPU e dei processori x86-64 (in inglese).
-
-## Modelli piccoli
-
-SmolLM2-135M, un modello di chat con 135 milioni di parametri, gira con un picco di 6,6 MB per l'intero processo in una chat
-breve. Con un testo di partenza di 1.024 token sono 9 MB. In questo modo scrive circa 54 token al secondo. Senza limite, e con
-la forma `-fast` del file, più grande, arriva a circa 770.
+**Modelli piccoli.** SmolLM2-135M chatta con un picco di 6,6 MB per l'intero processo, a 54 token al secondo, oppure a 770 senza limite.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/memory-dark.svg">
   <img src="docs/memory-light.svg" width="760" alt="Picco di memoria con un testo di 1.024 token: ZeroDRAM da 9 a 42 MB, llama.cpp da 135 a 284 MB">
 </picture>
 
-Lo stesso testo di partenza e i token che lo seguono, sullo stesso MacBook Air M4:
+Tutte le misure, anche su schede grafiche e processori x86-64, e come ripeterle: [docs/results.md](docs/results.md) (in inglese).
 
-|  | limite | picco di memoria | testo di 1.024 token | token successivo |
+## Quanto sono vicini all'originale
+
+La *divergenza* dice quanto le probabilità previste sono lontane da quelle dell'originale, su vari tipi di testo che nessun compressore ha
+visto (0: uguali). *Esame* è la quota di risposte giuste a domande di MMLU.
+
+| | file | divergenza | esame | esame dell'originale |
 | --- | --- | --- | --- | --- |
-| ZeroDRAM, `compact-135m-fast` | nessuno | 27 MB | 101 ms | 1,4 ms |
-| ZeroDRAM, `exact-135m-fast` | nessuno | 42 MB | 100 ms | 1,6 ms |
-| ZeroDRAM, `compact-135m` | il minimo | 9 MB | 289 ms | 30 ms |
-| ZeroDRAM, `exact-135m` | il minimo | 12 MB | 443 ms | 41 ms |
-| llama.cpp, Q8_0 | nessuno | 284 MB | 981 ms | 2,4 ms |
-| llama.cpp, Q4_K_M | nessuno | 197 MB | 1.229 ms | 2,2 ms |
-| llama.cpp, Q4_0 | nessuno | 231 MB | 871 ms | 1,8 ms |
-| llama.cpp, Q8_0, sulla GPU | nessuno | 135 MB | 151 ms | 4,9 ms |
+| **Qwen4 35B** | 17,8 GB invece di 114 | 0,213 | 76,9% | 77,7% |
+| **DeepSeek V4 Flash** | 114 GB invece di 167 | 0,064 | 83,1% | 84,9% |
+| **Qwen3 30B** | 10,7 GB invece di 61 | 0,054 | 77,9% | 78,8% |
+| **DeepSeek R1 8B** | 3,6 GB invece di 16 | 0,096 | 69,2% | 68,9% |
+| **Nemotron Cascade 8B** | 4,3 GB invece di 16 | 0,169 | 69,7% | 70,8% |
 
-I pesi soltanto mappati dal loro file non sono compresi in questi numeri, per tutti e due i programmi: senza limite occupano anche la
-cache del sistema, che gli altri programmi possono riprendersi. Con un limite lì non resta niente, e la velocità la decide il
-disco. Per llama.cpp vale il migliore fra quattro e otto thread, con la versione compresa in Ollama 0.32.14; una che usa la
-libreria Accelerate di Apple ha letto il testo in 469 ms. Tutti i numeri, le impostazioni e come ripeterli:
-[docs/results.md](docs/results.md).
+Il confronto con i file più usati di Qwen3 30B per llama.cpp, sugli stessi testi:
 
-## Perché basta così poco
+| file | dimensione | divergenza | esame |
+| --- | --- | --- | --- |
+| Q4_K_M | 18,6 GB | 0,014 | 78,5% |
+| UD-Q3_K_XL | 13,8 GB | 0,035 | 78,5% |
+| **ZeroDRAM** | **10,7 GB** | **0,054** | **77,9%** |
+| UD-IQ2_M | 10,8 GB | 0,072 | 76,3% |
+| UD-Q2_K_XL | 11,8 GB | 0,073 | 76,7% |
 
-* **I pesi compressi si moltiplicano così come sono.** Un blocco di pesi viene decodificato nei registri e usato subito. Non esiste mai una
-  copia decompressa, nemmeno di un solo strato.
-* **I pesi possono restare sul disco.** Un modello grande interroga per ogni token pochi dei suoi molti esperti. Si leggono quando
-  servono, i prossimi si prevedono, e la memoria va a quelli usati di più. Di un modello piccolo il programma rilegge a ogni
-  passaggio quello che non entra, a blocchi grandi e in anticipo sui calcoli.
-* **Pesi da uno a quattro bit**, scelti blocco per blocco secondo quanto un errore in quel punto cambia le risposte, da un
-  compressore scritto per questo motore.
-* **Le conversazioni sono piccole e possono uscire dalla memoria**: da 2 a 8 bit per numero, oppure senza nessuna perdita. Quello che
-  non trova posto nel limite va in un file temporaneo senza nome, cifrato con una chiave che esiste solo in memoria.
-* **Un passaggio, più token.** Il programma prova a indovinare i token successivi, dal testo stesso, da una tabella nel file dei
-  pesi o con un modello più piccolo, e li verifica tutti in un passaggio. Un'ipotesi sbagliata costa un po' di tempo e non cambia
-  mai la risposta.
+I file per llama.cpp devono entrare tutti in memoria per girare a velocità normale.
+
+## Perché ha bisogno di così poco
+
+* **I pesi compressi vengono moltiplicati così come sono.** Un blocco di pesi viene decodificato nei registri e usato subito. Non esiste mai
+  una copia decompressa, nemmeno di un solo strato.
+* **I pesi possono restare sul disco.** Per ogni token un modello grande interroga pochi dei suoi molti esperti. Vengono letti quando
+  servono, i prossimi vengono previsti, e la memoria va a quelli più usati.
+* **Pesi che occupano da uno a quattro bit**, scelti blocco per blocco in base a quanto un errore in quel punto cambia le risposte, da un
+  compressore fatto apposta per questo motore.
+* **Le conversazioni sono piccole e possono anche uscire dalla memoria**: da 2 a 8 bit per numero, oppure senza nessuna perdita. Ciò che non
+  entra nel limite va in un file temporaneo senza nome, cifrato con una chiave che esiste solo in memoria.
+* **Un passaggio, più token.** Il programma indovina i prossimi token, dal testo stesso, da una tabella nel file dei pesi o con un modello più
+  piccolo, e li controlla tutti in un passaggio. Un tentativo sbagliato costa un po' di tempo e non cambia mai una risposta.
 
 [docs/architecture.md](docs/architecture.md) spiega il motore, [docs/large.md](docs/large.md) che cosa cambia per i modelli grandi e
-[docs/compression.md](docs/compression.md) il compressore.
-
-## Provalo
-
-Servono macOS o Linux, un compilatore C++20 (su Mac: `xcode-select --install`) e un processore arm64 con le istruzioni per il prodotto
-scalare, come tutti i chip Apple, oppure x86-64 con AVX2. Il programma da solo non ha bisogno né di Python né di altre librerie.
-
-```bash
-./build.sh
-```
-
-**Un modello piccolo.** Il file dei pesi si crea con Python 3.10 o più recente e i pacchetti `numpy` e `onnx`:
-
-```bash
-EXACT=1 tools/make.sh 135m
-python/zerodram/zerodram chat models/exact-135m.zdram --memory 20
-```
-
-La prima riga scarica da Hugging Face la versione INT8 di SmolLM2-135M (136 MB), la controlla e la converte: finito il download
-bastano pochi secondi. Senza `EXACT=1` lo script crea anche il file compatto, in circa mezz'ora.
-
-**Il modello da 30 miliardi.** Il suo file dei pesi si fa una volta sola, su un computer con una GPU grande (80 GB di memoria, circa 2,2
-ore, vedi [large/](large/README.md)). Poi lo fa girare qualunque computer con 10,7 GB liberi sul disco:
-
-```bash
-python/zerodram/zerodram chat models/qwen3-30b.zdram --memory 4000
-```
-
-`--memory` è il limite per tutto il programma in MB. Con `--skip 0.1` si lascia fuori qualche esperto in più: con poca memoria è
-circa il 40% più veloce, e un po' meno preciso.
-
-## Quale file per i modelli piccoli
-
-| | esatto | compatto |
-|---|---|---|
-| pesi | quelli INT8 della versione pubblica, invariati | interi calcolati dal compressore in `python/zerodram/compress.py` |
-| risultati | gli stessi della versione pubblica, bit per bit¹ | vicini all'originale in virgola mobile |
-| dimensione per 135M, 360M | 95 MB, 231 MB | 67 MB, 191 MB |
-| memoria di una conversazione | 21,8 KB per token (135M) | 7,9 KB per token |
-
-¹ Con `domain='prompt'` nell'interfaccia Python, l'aritmetica di ONNX Runtime. Il programma e il server usano invece una scala per
-ogni token, così una risposta non dipende da come il testo è stato diviso.
-
-Entrambi esistono in due forme con gli stessi numeri: quella normale e `-fast`, più grande dal 18% al 25%. Conviene `-fast` se non metti un
-limite, e l'altra se lo metti, perché allora decide il disco. Con risposte intere a otto domande:
-
-| file dei pesi | limite | picco di memoria del processo | file dei pesi nella cache del sistema | token al secondo |
-| --- | --- | --- | --- | --- |
-| `compact-135m` | il minimo | 6,6 MB | 0 | 54 |
-| `compact-135m-fast` | nessuno | 6,9 MB | fino a 83 MB | 770 |
-| `exact-135m` | il minimo | 9,0 MB | 0 | 38 |
-| `exact-135m-fast` | nessuno | 10,6 MB | fino a 112 MB | 703 |
-| `compact-360m` | il minimo | 7,9 MB | 0 | 22 |
-| `compact-360m-fast` | nessuno | 9,7 MB | fino a 235 MB | 351 |
-| `exact-360m` | il minimo | 10,8 MB | 0 | 14 |
-| `exact-360m-fast` | nessuno | 14,4 MB | fino a 275 MB | 338 |
-
-Il file compatto da 135M è più vicino all'originale della versione INT8 da 135 MB: nei libri, nelle altre lingue e nelle chat. È vicino
-all'originale più o meno quanto il Q4_K_M di llama.cpp, che per questo modello occupa 105 MB.
+[docs/compression.md](docs/compression.md) il compressore. Per comprimere un tuo modello: [large/README.md](large/README.md). Sono in inglese.
 
 ## Il programma
 
 ```
 zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
-                                        The page can open the other models of the folder. MODEL: may be a folder
+zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can download models and open those of the folder. MODEL: may be a
+                                        folder. Without it: the one for downloads
+zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
+                                        A large one can be used before all of it is there
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
+
+MODEL             a weight file, or the name of a model that was downloaded with get
 
 --memory MB       limit for the whole program, with the same results: weights that do not fit are read from
                   the file again and again, conversations stay in a temporary file, encrypted with a key
@@ -179,10 +168,20 @@ zerodram version
 --gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
-                  Fewer weights are read, so answers are faster with little memory, but not as good. The only
-                  option that changes them. The file names a share as well, and the larger one counts
+                  Fewer weights are read, so answers are faster with little memory, but not as good. The file
+                  names a share as well, and the larger one counts
+--prefer X        models with experts and --memory: a token takes the group of experts that is in memory, and others
+                  only if they are better by X, from 0 to 3. With 1 answers are 1.4 to 1.7 times as fast if there
+                  is little memory, and change a bit, not always in the same way. All other options except --skip
+                  and --local leave them as they are
+--local           models of which only a part was downloaded, see --disk: nothing comes from the network. The experts that
+                  are missing are not asked, the best ones of the others take their place. The answers are not those
+                  of the whole model
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
+--disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
+                  used least are missing, and come from the network when they are needed. This happens without
+                  this option, too, if the disk has not enough room for all of a file but for three quarters of it
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -193,36 +192,29 @@ zerodram version
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
 --open            serve: opens the page in the browser
+--tied            serve: ends when its standard input ends, for programs that start it
 --json            run, bench, info: for programs
 ```
 
-**La pagina di chat.** `zerodram serve` la apre su `http://localhost:8080`, o subito con `--open`. Con una cartella propone tutti i
-modelli che contiene:
+**La pagina.** `zerodram serve` la mostra su `http://localhost:8080`. È la stessa dell'app: chat che si ramificano, fino a quattro risposte
+insieme, ragionamenti, codice, tabelle, formule, file, e un pannello che mostra il motore al lavoro. Il limite di memoria e il modello si
+possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
+[docs/server.md](docs/server.md) (in inglese).
+
+**Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta solo
+su questo computer, a meno che tu non indichi `--host` e una chiave in `ZERODRAM_KEY`.
 
 ```bash
-python/zerodram/zerodram serve models --open
+curl http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages": [{"role": "user", "content": "Perché il cielo è blu?"}]}'
 ```
 
-Mostra il motore al lavoro: la memoria dell'intero programma, quali esperti sono in memoria in questo momento, i token al secondo e quello
-che arriva dal disco. Il limite di memoria e il modello si cambiano mentre funziona. Una domanda può avere fino a quattro risposte
-insieme, che si dividono il lavoro, risposte e domande possono avere più rami, e ragionamenti, codice, tabelle e formule si leggono bene. Funziona
-senza rete e le conversazioni restano nel browser. I dettagli sono in [docs/server.md](docs/server.md) (in inglese).
-
-**Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta
-solo su questo computer, a meno di indicare `--host` e una chiave in `ZERODRAM_KEY`.
-
-```bash
-curl http://localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
-```
-
-Le conversazioni contemporanee condividono ogni passaggio sui pesi. Una risposta non dipende da chi altro viene servito.
-
-## Python
+**Per Python:** dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .`
 
 ```python
 import zerodram as zd
 
-with zd.Model('models/exact-135m.zdram', memory=20e6, flags=zd.DISK) as model, model.session(1024) as chat:
+with zd.Model('compact-135m-fast.zdram', memory=20e6, flags=zd.DISK) as model, model.session(1024) as chat:
     state = chat.append(model.chat([dict(role='user', content='Name three rivers.')]))
     for _ in range(60):
         token = model.select(state)[0][0, 0]
@@ -233,38 +225,33 @@ with zd.Model('models/exact-135m.zdram', memory=20e6, flags=zd.DISK) as model, m
         state = chat.append([token])
 ```
 
-Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni si possono copiare (`fork`) e accorciare
-(`rewind`), e `zd.run` mette i token di più sessioni in un solo passaggio. L'interfaccia C è in
-[include/zerodram.h](include/zerodram.h).
+L'interfaccia C è [include/zerodram.h](include/zerodram.h).
 
 ## Limiti
 
-* **Modelli.** Provati con pesi veri: Qwen3-30B-A3B-Instruct-2507, DeepSeek-R1-0528-Qwen3-8B, Nemotron-Cascade-8B, Qwen3-0.6B, e
-  SmolLM2 da 135M e 360M parametri. Per i modelli fatti di altri tipi di strati serve altro lavoro.
-* **Un modello compresso non è l'originale.** Le tabelle qui sopra e in [docs/results.md](docs/results.md) dicono quanto è lontano. I
-  modelli piccoli sono veloci e si sbagliano spesso, quelli grandi meno.
-* **Con poca memoria la velocità la decide l'SSD**, che resta occupato: con un limite di 1 GB il modello da 30 miliardi legge circa
-  792 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
-* **I testi lunghi richiedono tempo.** Sul MacBook Air, con un limite di 4 GB, il modello da 30 miliardi legge 298 token
-  al secondo di un testo di partenza.
-* **Misurato** su un MacBook Air senza ventola e su macchine virtuali con Linux. Il Mac ha 16 GB. Il limite tiene il programma entro 4 GB o
-  meno anche lì, ma un computer che ne ha solo 8 non era a disposizione. La parte per GPU funziona solo su quelle NVIDIA, non su quella
-  dei Mac.
-* L'unità per le matrici (SME2) si usa da Apple M4 in poi.
+* **Solo questi modelli.** Il programma non legge i file per llama.cpp, e i modelli con altri tipi di strati richiedono lavoro.
+* **Un modello compresso non è l'originale**, e nessun modello ha sempre ragione.
+* **Con poca memoria è l'SSD a decidere la velocità**, e lavora di continuo: con un limite di 2 GB Qwen4 35B legge circa 400 MB
+  per ogni token. Legge soltanto; le conversazioni sono l'unica cosa che viene scritta. Un disco esterno o vecchio è molto più lento.
+* **I file lunghi richiedono tempo.** Sul MacBook Air Qwen4 35B legge circa 190 token al secondo e Qwen3 30B 300,
+  quindi dieci pagine richiedono circa 27 o 17 secondi. La pagina comincia mentre scrivi. Una conversazione può avere 65.536 token con Qwen4,
+  circa 120 pagine, e 32.768 con Qwen3.
+* **Misurato** su un MacBook Air e su macchine virtuali con Linux. Il Mac ha 16 GB. Lì il limite tiene il programma entro 4 GB o meno, ma
+  un computer che ha solo 8 GB non era disponibile. La parte per GPU funziona solo sulle GPU NVIDIA, non su quella di un Mac. Non c'è una
+  versione per Windows. In WSL 2 il programma per Linux dovrebbe funzionare, ma non è stato provato.
 
-## Prove
+## Test
 
 ```bash
 ./build.sh && cd tests && PYTHONPATH=../python python3 -m unittest
 ```
 
-Non serve nessun modello: ne creano di piccoli a caso, confrontano bit per bit tutti i kernel, i numeri di thread, i limiti e le
-forme dei file, confrontano i risultati con una versione in NumPy della stessa aritmetica, rovinano file, interrompono chiamate,
-riempiono il disco e usano programma e server come farebbe un cliente. La parte per GPU si prova anche senza GPU, con
-un'emulazione di quello che usa. Le prove pubbliche girano su macOS e su Linux, su arm64 e x86-64.
+Non hanno bisogno di nessun modello: ne creano di piccoli e casuali, confrontano bit per bit tutti i kernel, i numeri di thread, i limiti e le forme
+dei file, confrontano i risultati con una versione in NumPy della stessa aritmetica, danneggiano file, interrompono chiamate e download, riempiono
+il disco, e usano il programma, il server e l'app come farebbe una persona. I test pubblici girano su macOS e su Linux, su arm64 e x86-64.
 [docs/results.md](docs/results.md) elenca le altre verifiche con i modelli veri.
 
 ## Licenza
 
-Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza: Apache-2.0 per SmolLM2 e
-Qwen3, MIT per DeepSeek-R1-0528-Qwen3-8B, la NVIDIA Open Model License per Nemotron-Cascade-8B.
+Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza: Apache-2.0 per Qwen3, Qwen4 e
+SmolLM2, MIT per DeepSeek, la NVIDIA Open Model License per Nemotron.

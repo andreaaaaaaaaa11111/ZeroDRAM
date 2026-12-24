@@ -8,7 +8,9 @@ namespace zd {
 namespace {
 #include "unicode.inc"
 
-enum Kind { OTHER, LETTER_, NUMBER_, SPACE_ };
+constexpr uint32_t NONE = ~0u; // instead of a part
+
+enum Kind { OTHER, LETTER_, NUMBER_, SPACE_, MARK_, SIGN_ };
 
 template <size_t N> bool in(const uint32_t (&t)[N], uint32_t c) { return (std::upper_bound(t, t + N, c) - t) & 1; }
 
@@ -18,6 +20,15 @@ Kind kind(uint32_t c) {
     return in(LETTER, c) ? LETTER_ : in(NUMBER, c) ? NUMBER_ : in(SPACE, c) ? SPACE_ : OTHER;
 }
 
+// Which others are marks or signs, punctuation and symbols?
+Kind finer(uint32_t c) {
+    const Kind k = kind(c);
+    if (c < 128) return k == OTHER && c > 32 && c < 127 ? SIGN_ : k;
+    return k != OTHER ? k : in(MARK, c) ? MARK_ : in(SIGN, c) ? SIGN_ : OTHER;
+}
+
+Kind marked(uint32_t c) { return finer(c) == MARK_ ? LETTER_ : kind(c); }
+
 // A character of a text.
 struct Char {
     Kind kind;
@@ -25,15 +36,68 @@ struct Char {
 };
 
 // Broken bytes are of kind OTHER.
-std::vector<Char> characters(std::string_view s) {
+std::vector<Char> characters(std::string_view s, Kind (*of)(uint32_t) = kind) {
     std::vector<Char> o;
     o.reserve(s.size() + 1);
     for (size_t i = 0; i < s.size();) {
         const uint32_t at = uint32_t(i), c = character(s, i);
-        o.push_back({c == BROKEN ? OTHER : kind(c), at});
+        o.push_back({c == BROKEN ? OTHER : of(c), at});
     }
     o.push_back({SPACE_, uint32_t(s.size())});
     return o;
+}
+
+// The rules of DeepSeek: up to three digits; Chinese characters and kana; and in all that lies between these, every part
+// for itself: a sign with ASCII letters, another character with letters, a space and signs with the ends of lines after
+// them, spaces up to the last end of a line, spaces.
+template <class Cut> void deepseek(std::string_view text, Cut&& cut) {
+    const std::vector<Char> c = characters(text, finer);
+    const size_t n = c.size() - 1;
+    const auto byte = [&](size_t i) { return uint8_t(text[c[i].at]); };
+    const auto line = [&](size_t i) { return byte(i) == '\r' || byte(i) == '\n'; };
+    const auto latin = [&](size_t i) { return (byte(i) | 32u) - 'a' < 26u; };
+    const auto east = [&](size_t i) {
+        size_t at = c[i].at;
+        const uint32_t x = byte(i) < 0xE3 ? 0 : character(text, at);
+        return (x >= 0x4E00 && x <= 0x9FA5) || (x >= 0x3040 && x <= 0x30FF);
+    };
+    for (size_t i = 0, end; i < n; i = end) {
+        end = i + 1;
+        if (c[i].kind == NUMBER_) {
+            while (end < std::min(n, i + 3) && c[end].kind == NUMBER_) end++;
+            cut(c[i].at, c[end].at);
+            continue;
+        }
+        const bool here = east(i);
+        while (end < n && c[end].kind != NUMBER_ && east(end) == here) end++;
+        const auto is = [&](size_t j, Kind k) { return j < end && c[j].kind == k; };
+        const auto word = [&](size_t j) { return is(j, LETTER_) || is(j, MARK_); };
+        size_t rest = i; // where characters begin that no rule takes
+        for (size_t a = i, e; a < end; a = e) {
+            e = a + 1;
+            if (is(a, SIGN_) && byte(a) < 128 && e < end && latin(e)) {
+                while (e < end && latin(e)) e++;
+            } else if (word(a) || (word(e) && !is(a, SIGN_) && !line(a))) {
+                while (word(e)) e++;
+            } else if (is(a, SIGN_) || (byte(a) == ' ' && is(e, SIGN_))) {
+                while (is(e, SIGN_)) e++;
+                while (e < end && line(e)) e++;
+            } else if (is(a, SPACE_)) {
+                while (is(e, SPACE_)) e++;
+                size_t last = e;
+                while (last > a && !line(last - 1)) last--;
+                if (last > a)
+                    e = last;
+                else if (e < end && e - a > 1) // the last one belongs to the next word
+                    e--;
+            } else
+                continue;
+            if (rest < a) cut(c[rest].at, c[a].at);
+            cut(c[a].at, c[e].at);
+            rest = e;
+        }
+        if (rest < end) cut(c[rest].at, c[end].at);
+    }
 }
 } // namespace
 
@@ -173,12 +237,13 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     need(bytes >= int64_t(sizeof(NamedFile)));
     int64_t count, single, at, start, end; // names, single bytes, position, tokens around a message
     const int format = reinterpret_cast<const NamedFile*>(p)->mark;
-    modern = format == -1 || format == -2;
+    modern = format < 0 && format >= -3;
     if (modern) {
         const NamedFile* f = reinterpret_cast<const NamedFile*>(p);
-        need(f->bytes == bytes && f->split == 1 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
+        need(f->bytes == bytes && (f->split == QWEN || f->split == DEEPSEEK || f->split == QWEN4) && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
              f->names > 0 && int64_t(f->singles) + f->merges <= f->named && int64_t(f->named) + f->names <= vocab);
         wide = true;
+        rules = Rules(f->split);
         count = f->names;
         single = f->singles;
         merges = f->merges;
@@ -192,6 +257,7 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         need(f->bytes == bytes && f->specials > 0 && f->singles > 0 && f->singles <= 256 && f->merges >= 0 &&
              int64_t(f->specials) + f->singles + f->merges == vocab);
         wide = vocab > 65536;
+        rules = GPT2;
         count = f->specials;
         single = f->singles;
         merges = f->merges;
@@ -226,12 +292,14 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     spoken.clear();
     for (int64_t i = 0; i < count; i++) {
         names.push_back(text());
-        spoken.push_back(mark);
+        // The tokenizer of Qwen 4 calls these two special as well, but an answer goes on after its thoughts.
+        spoken.push_back(mark || names.back() == THINK || names.back() == THOUGHT);
         need(!names.back().empty());
     }
-    std::string around[9];
-    if (format == -2) {
-        for (auto& s : around) s = text();
+    std::string around[10];
+    if (modern && format < -1) {
+        for (int i = 0; i < 7 - format; i++) around[i] = text();
+        if (format == -2) around[9] = around[0];
     } else {
         const std::string open = names[size_t(start)], close = names[size_t(end)] + "\n";
         around[1] = open + "system\n";
@@ -240,6 +308,18 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         around[2] = around[4] = around[6] = close;
     }
     usual = text();
+    alone.clear();
+    only.clear();
+    if (rules == QWEN4) {
+        std::vector<uint32_t> token;
+        for (int64_t t = first; t < first + merges; t++) {
+            if (part(t, 0) != NONE) continue;
+            need(part(t, 1) == alone.size());
+            alone.push_back(text());
+            token.push_back(uint32_t(t));
+        }
+        for (size_t i = 0; i < alone.size(); i++) only.emplace(alone[i], token[i]);
+    }
     need(at == bytes);
     size_t size = 1024;
     while (size / 4 * 3 < size_t(merges)) size *= 2;
@@ -248,7 +328,9 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     high.assign(merges < 65535 ? 0 : size, 0);
     for (int64_t t = first; t < first + merges; t++) {
         const uint32_t a = part(t, 0), b = part(t, 1);
-        need(a >= lowest && b >= lowest && a < t && b < t);
+        if (rules == QWEN4 && a == NONE) continue;
+        const int64_t limit = rules == QWEN4 ? first + merges : t;
+        need(a >= lowest && b >= lowest && a < limit && b < limit);
         size_t h = slot(a, b);
         while (entry(h)) h = (h + 1) & (size - 1);
         const uint32_t v = uint32_t(t - first) + 1;
@@ -262,7 +344,8 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
         encode(s, true, v);
         return v;
     };
-    opening = tokens(around[0]);
+    opening[0] = tokens(around[0]);
+    opening[1] = tokens(around[9]);
     before[0] = tokens(around[7]);
     before[1] = tokens(around[8]);
     std::string_view head = around[7];
@@ -283,7 +366,8 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
 
 bool Text::same(const Text& o) const {
     return singles && o.singles && named == o.named && lowest == o.lowest && first == o.first && merges == o.merges &&
-           wide == o.wide && modern == o.modern && names == o.names && spoken == o.spoken &&
+           wide == o.wide && modern == o.modern && rules == o.rules && names == o.names && spoken == o.spoken &&
+           alone == o.alone &&
            !std::memcmp(singles, o.singles, size_t(first - lowest)) &&
            !std::memcmp(pairs, o.pairs, size_t(merges) * (wide ? 8 : 4));
 }
@@ -298,6 +382,9 @@ uint32_t Text::join(uint32_t a, uint32_t b) const {
 
 // Merges the pair of lowest rank first, the leftmost one of equals, until no pair of neighbours has a token.
 void Text::word(std::string_view s, std::vector<int64_t>& out) const {
+    if (!only.empty()) {
+        if (const auto i = only.find(s); i != only.end()) return out.push_back(i->second);
+    }
     struct Part {
         uint32_t token;
         int prev, next;
@@ -347,7 +434,9 @@ void Text::word(std::string_view s, std::vector<int64_t>& out) const {
 
 // Calls cut(first, last) for the characters of every word.
 template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
-    const std::vector<Char> c = characters(text);
+    if (rules == DEEPSEEK) return deepseek(text, cut);
+    const bool qwen = rules != GPT2;
+    const std::vector<Char> c = characters(text, rules == QWEN4 ? marked : kind);
     const size_t n = c.size() - 1;
     const auto is = [&](size_t i, char x) { return text[c[i].at] == x; };
     // 's 't 're 've 'm 'll 'd: how many characters?
@@ -356,11 +445,11 @@ template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
         static constexpr std::string_view tail[] = {"s", "t", "re", "ve", "m", "ll", "d"};
         for (auto t : tail) {
             const std::string_view x = text.substr(c[i].at + 1, t.size());
-            if (x == t || (modern && x.size() == t.size() &&
+            if (x == t || (qwen && x.size() == t.size() &&
                            std::equal(x.begin(), x.end(), t.begin(), [](char a, char b) { return (a | 32) == b; })))
                 return 1 + t.size();
         }
-        return modern && text.substr(c[i].at + 1, 2) == "\u017F" ? 2 : 0; // the long s is an s, too
+        return qwen && text.substr(c[i].at + 1, 2) == "\u017F" ? 2 : 0; // the long s is an s, too
     };
     const auto line = [&](size_t i) { return is(i, '\r') || is(i, '\n'); };
     for (size_t i = 0, e; i < n; i = e) {
@@ -372,7 +461,7 @@ template <class Cut> void Text::split(std::string_view text, Cut&& cut) const {
         if (const size_t m = k == OTHER ? short_form(i) : 0) {
             e = i + m;
         } else if (k == NUMBER_) { // stands alone
-        } else if (modern) {
+        } else if (qwen) {
             // One other character and letters, a space and others with the ends of lines after them, spaces up to the
             // last end of a line, spaces.
             const Kind next = e < n ? c[e].kind : SPACE_;
@@ -422,8 +511,8 @@ void Text::encode(std::string_view text, bool special, std::vector<int64_t>& out
         }
         return;
     }
-    const std::string whole = modern ? composed(text) : std::string();
-    if (modern) text = whole;
+    const std::string whole = rules == QWEN ? composed(text) : std::string();
+    if (rules == QWEN) text = whole;
     split(text, [&](size_t a, size_t b) { word(text.substr(a, b - a), out); });
 }
 
@@ -444,13 +533,18 @@ void Text::decode(int64_t t, std::string& out) const {
             continue;
         }
         if (n > 510) return;
-        stack[n++] = part(a, 1);
-        stack[n++] = part(a, 0);
+        const uint32_t x = part(a, 0), y = part(a, 1);
+        if (x == NONE) {
+            out += alone[y];
+            continue;
+        }
+        stack[n++] = y;
+        stack[n++] = x;
     }
 }
 
-std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) const {
-    std::vector<int64_t> out = opening;
+std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think, bool more) const {
+    std::vector<int64_t> out = opening[think && choice()];
     const auto add = [&](const std::vector<int64_t>& v) { out.insert(out.end(), v.begin(), v.end()); };
     const auto message = [&](const Frame& f, std::string_view text) {
         add(f.before);
@@ -465,6 +559,12 @@ std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) 
         if (const size_t end = who == 2 && thoughts ? text.rfind(THOUGHT) : text.npos; end != text.npos) {
             text.remove_prefix(end + THOUGHT.size());
             while (!text.empty() && text[0] == '\n') text.remove_prefix(1);
+        }
+        if (more && who == 2 && &m == &talk.back()) {
+            add(before[think && choice()]);
+            if (inside(think)) encode("\n" + std::string(THOUGHT) + "\n\n", true, out); // the thoughts are over
+            encode(text, false, out);
+            return out;
         }
         message(frame[who], text);
     }

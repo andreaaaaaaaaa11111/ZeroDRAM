@@ -26,7 +26,8 @@ With `--memory`, as many pieces of the file as the limit allows are held in memo
 uses the weights strictly in file order, so there is nothing to predict. Three threads read pieces of at most 512 KB ahead into
 three slots (four if the limit leaves room), and a slot is free again as soon as its last block was multiplied. The reads bypass the
 cache of the system, so the memory does not reappear somewhere else. The size of a piece matters: on the machine that we measured, a
-pass took a quarter longer with pieces of 256 KB, and the disk was not faster with larger ones.
+pass took a quarter longer with pieces of 256 KB, and the disk was not faster with larger ones. Neighbours that stay in memory become
+one piece, so the threads meet once for a matrix, and not after every 512 KB.
 
 Every pass reads the whole rest of the file. This is why the size of the file matters twice, and why several tokens should share a
 pass (see 5): one read of the weights then gives a token to each conversation, or several tokens to one. A prompt is processed with
@@ -102,6 +103,10 @@ of the cache. When the tokens are chosen, `zd_keep` appends those of the way tha
 number of rows this gives about a tenth more tokens per pass than one line. SpecInfer and Sequoia check trees of guesses from a
 draft model in a similar way. Here no second model is needed, and the results are those of one pass per token, bit for bit.
 
+The recurrences of hybrid models have one memory for the whole text, which cannot show a tree. But what the last tokens add to it
+is kept token by token until 32 of them are complete, so a few can be taken back without computing anything again. There the guesses
+form a line of up to five, which ends where the next 32 tokens are complete. DeepSeek V4 has no guesses.
+
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
 because it reads its weights once per guessed token and the large model only once per pass. The draft model writes only where this
 promises more tokens per second than the other guesses. For the 360M model the 135M model never paid in our measurements: it
@@ -128,6 +133,19 @@ Without a memory limit the engine takes all cores but two, from four to eight th
 other busy programs eight are faster than four here. With a memory limit that makes it read weights again, four threads are enough:
 the disk decides, and every thread needs its own workspace.
 
+Long prompts for models with experts had another place where threads waited. Each takes up to 256 rows of an expert, and the results
+have to be added in the order of the experts, as sums of floating-point numbers depend on the order. When every thread waited for its
+turn, one on a slow core kept the others from working for three quarters of the time. Now results that come too early are put aside, in
+memory that the attention has used just before, and whoever finishes the missing one adds all that follow it. With eight threads,
+Qwen3-30B-A3B reads 4,096 tokens in a third less time, and the sums are the same.
+
+After a long text, the attention takes much of the time of the next token: with 4,096 tokens in the cache a query of every head is
+compared with 4,096 keys, and as many values are added. In files with a compact cache these are sums of integers, which can be added
+in any order, so all threads share one head: each takes some blocks of 128 positions. The products of a block, 16 rows of digits
+with 64 columns at a time, are what the matrix unit of Apple chips is made for; it does them about eight times as fast as the
+instructions of a core. The powers of the softmax are shared as well. Only their sum, whose order matters, belongs to one thread. This
+way Qwen3-30B-A3B writes a token after 4,096 others in 28 ms instead of 35, with the same bits.
+
 ## Source files
 
 | file | content |
@@ -146,6 +164,7 @@ the disk decides, and every thread needs its own workspace.
 | `src/text.cpp`, `unicode.inc` | tokenizer |
 | `src/scheduler.cpp`, `host.cpp`, `main.cpp` | shared passes and guesses, opening models with their limits, the program |
 | `src/server.cpp`, `json.hpp`, `page.inc` | HTTP, the chat page ([server.md](server.md)) |
+| `src/library.cpp`, `source.cpp`, `child.cpp` | the models that can be downloaded, files of which only a part is here |
 | `src/round.cpp`, `pack.cpp` | used by the converter and the compressor only |
 | `python/zerodram/` | bindings, converter, compressor, table of likely tokens, writer of large files |
 | `large/` | the compressor for large models, for a GPU |
