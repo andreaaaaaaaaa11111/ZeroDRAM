@@ -9,7 +9,7 @@ import numpy as np
 
 import synthetic
 import zerodram as zd
-from zerodram.text import characters
+from zerodram.text import around, characters, deepseek, filled
 
 WHITE = '\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
 SPLIT = re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?(?:[^\w{WHITE}]|_)+|[{WHITE}]+(?![^{WHITE}])|[{WHITE}]+")
@@ -62,7 +62,72 @@ def reference(parts, number, rank, name):
     return out
 
 
+try:
+    import jinja2
+except ImportError:
+    jinja2 = None
+
+# Templates like those of Qwen 2.5, Qwen 3, Nemotron-Cascade and DeepSeek-R1
+CHATS = dict(
+    plain=("""{%- if messages[0]['role'] == 'system' %}
+    {{- '<|im_start|>system\n' + messages[0]['content'] + '<|im_end|>\n' }}
+{%- else %}
+    {{- '<|im_start|>system\nYou are kind.<|im_end|>\n' }}
+{%- endif %}
+{%- for m in messages %}
+    {%- if m.role != 'system' %}
+        {{- '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}""", 'You are kind.', '<|im_end|>\n<|im_start|>assistant\n', ''),
+    choice=("""{%- for m in messages %}
+    {{- '<|im_start|>' + m.role + '\n' + m.content.split('</think>')[-1] + '<|im_end|>\n' }}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+    {%- if enable_thinking is defined and enable_thinking is false %}
+        {{- '<think>\n\n</think>\n\n' }}
+    {%- endif %}
+{%- endif %}""", '', '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n', '<|im_end|>\n<|im_start|>assistant\n<think>\n'),
+    marks=("""{%- if messages[0].role != 'system' %}{{- '<|im_start|>system\nBe good.<|im_end|>\n' }}{%- endif %}
+{%- for m in messages %}
+    {{- '<|im_start|>' + m.role + '\n' + m.content }}
+    {%- if m.role == 'user' %}
+        {{- ' /think' if loop.last and enable_thinking else ' /no_think' }}
+    {%- endif %}
+    {{- '<|im_end|>\n' }}
+{%- endfor %}
+{{- '<|im_start|>assistant\n' }}""", 'Be good.', ' /no_think<|im_end|>\n<|im_start|>assistant\n',
+           ' /think<|im_end|>\n<|im_start|>assistant\n<think>\n'),
+    deep=("""{{ bos_token }}{% for m in messages %}{% if m['role'] == 'system' %}{{ m['content'] }}{% endif %}{% endfor %}
+{%- for m in messages %}{% if m['role'] == 'user' %}{{ '<｜User｜>' + m['content'] }}{% elif m['role'] == 'assistant' %}{{
+'<｜Assistant｜>' + m['content'] + eos_token }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<｜Assistant｜>' }}{%
+endif %}""", '', '<｜Assistant｜>', ''))
+
+
 class Tokens(unittest.TestCase):
+    @unittest.skipUnless(jinja2, 'needs jinja2')
+    def test_templates(self):
+        """The texts around the messages, found in the template of a model."""
+        names = dict(bos_token='<bos>', eos_token='<eos>')
+        long = [('system', 'S {x}'), ('user', 'one'), ('assistant', 'two'), ('user', 'three\n'), ('assistant', '4'), ('user', '5')]
+        for name, (template, system, quick, slow) in CHATS.items():
+            texts, found = around(template, names)
+            self.assertEqual((found, *texts[7:]), (system, quick, slow), name)
+            page = jinja2.Environment(trim_blocks=True, lstrip_blocks=True).from_string(template)
+            for chat in long, long[1:], long[:4], long[1:2]:
+                for think in (False, True)[:1 + bool(slow)]:
+                    want = page.render(messages=[dict(role=r, content=c) for r, c in chat], add_generation_prompt=True,
+                                       enable_thinking=think, **names)
+                    self.assertEqual(filled(texts, system, chat, think).removesuffix('<think>\n' * think), want)
+        self.assertEqual(around(CHATS['deep'][0], names)[0][:7], deepseek('<bos>', '<eos>')[:5] + ('<｜Assistant｜>', '<eos>'))
+        for strange in ('{{ messages | length }}', "{% for m in messages %}{{ m.content | upper }}{% endfor %}",
+                        "{{ raise_exception('no') }}", CHATS['plain'][0].replace('+ m.content +', "+ m.content + loop.index ~")):
+            with self.assertRaises(ValueError):
+                around(strange, names)
+
     def test_against_reference(self):
         name = {b: c for c, b in characters().items()}
         for seed in range(3):

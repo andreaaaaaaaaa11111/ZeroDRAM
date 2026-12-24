@@ -8,7 +8,9 @@ program, 6.9 with 2 GB and 2.8 with 1 GB. The limit changes the speed and never 
 small models: SmolLM2-135M chats with a peak of **6.6 MB**.
 
 It is a program of 1 MB without dependencies, in C++, for Apple chips, other arm64 processors, x86-64 processors with AVX2, and
-NVIDIA GPUs.
+NVIDIA GPUs. It has a chat page of its own.
+
+![The chat page: the 30B model answers within 1.8 GB, and a map shows which of its experts are in memory](docs/page.png)
 
 ## 30 billion parameters
 
@@ -153,7 +155,8 @@ close as Q4_K_M of llama.cpp, which takes 105 MB for this model.
 ```
 zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          OpenAI-style server and a chat page, for this computer only
+zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can open the other models of the folder. MODEL: may be a folder
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -174,20 +177,29 @@ zerodram version
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
+--think           models that leave the choice: the answer begins with thoughts
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
+--open            serve: opens the page in the browser
 --json            run, bench, info: for programs
 ```
 
-`zerodram serve` answers `/v1/chat/completions`, `/v1/completions` and `/v1/models` like the OpenAI API, with streaming, and has a small
-chat page at `/`. It listens on this computer only, unless you give `--host` and set a key in `ZERODRAM_KEY`.
+**The chat page.** `zerodram serve` opens it at `http://localhost:8080`, or at once with `--open`. With a folder it offers all models in it:
 
 ```bash
-python/zerodram/zerodram serve models/exact-135m.zdram --memory 60 --sessions 4
+python/zerodram/zerodram serve models --open
 ```
+
+It shows the engine at work: the memory of the whole program, which experts are in memory at this moment, tokens per second, and what
+comes from the disk. The memory limit and the model can be changed while it runs. A question can have up to four answers at once that share the
+work, answers and questions can branch, and thoughts, code, tables and formulas look as they should. It works without a network, and
+conversations stay in your browser. [docs/server.md](docs/server.md) has the details.
+
+**For programs** it answers `/v1/chat/completions`, `/v1/completions` and `/v1/models` like the OpenAI API, with streaming. It listens on
+this computer only, unless you give `--host` and set a key in `ZERODRAM_KEY`.
 
 ```bash
 curl http://localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'

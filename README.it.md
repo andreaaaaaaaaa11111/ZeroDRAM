@@ -8,7 +8,9 @@ l'intero programma, 6,9 con 2 GB e 2,8 con 1 GB. Il limite cambia la velocità e
 per i modelli piccoli: SmolLM2-135M chatta con un picco di **6,6 MB**.
 
 È un programma di 1 MB senza dipendenze, in C++, per i chip Apple, altri processori arm64, i processori x86-64 con AVX2 e le
-GPU NVIDIA.
+GPU NVIDIA. Ha una sua pagina di chat.
+
+![La pagina di chat: il modello da 30 miliardi risponde in 1,8 GB, e una mappa mostra quali esperti sono in memoria](docs/page.png)
 
 ## 30 miliardi di parametri
 
@@ -18,8 +20,8 @@ GPU NVIDIA.
 | 4 GB | 3,8 GB | 15,3 | 1,7 s | 124 MB |
 | 2 GB | 1,8 GB | 6,9 | 1,7 s | 338 MB |
 | 1 GB | 812 MB | 2,8 | 1,7 s | 776 MB |
-| 400 MB | 285 MB | 1,5 | 2,0 s | 1,369 MB |
-| 200 MB | 142 MB | 1,3 | 2,1 s | 1,535 MB |
+| 400 MB | 285 MB | 1,5 | 2,0 s | 1.369 MB |
+| 200 MB | 142 MB | 1,3 | 2,1 s | 1.535 MB |
 
 MacBook Air con M4 e 16 GB. Risposte intere a otto domande, ognuna in un processo nuovo. Il picco è la memoria massima del
 processo con tutto dentro: pesi, conversazione, tokenizer, programma. Per i pesi il programma non passa dalla cache del
@@ -155,7 +157,8 @@ all'originale più o meno quanto il Q4_K_M di llama.cpp, che per questo modello 
 ```
 zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          OpenAI-style server and a chat page, for this computer only
+zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can open the other models of the folder. MODEL: may be a folder
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -176,20 +179,30 @@ zerodram version
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
+--think           models that leave the choice: the answer begins with thoughts
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
+--open            serve: opens the page in the browser
 --json            run, bench, info: for programs
 ```
 
-`zerodram serve` risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming, e
-ha una piccola pagina di chat in `/`. Ascolta solo su questo computer, a meno di indicare `--host` e una chiave in `ZERODRAM_KEY`.
+**La pagina di chat.** `zerodram serve` la apre su `http://localhost:8080`, o subito con `--open`. Con una cartella propone tutti i
+modelli che contiene:
 
 ```bash
-python/zerodram/zerodram serve models/exact-135m.zdram --memory 60 --sessions 4
+python/zerodram/zerodram serve models --open
 ```
+
+Mostra il motore al lavoro: la memoria dell'intero programma, quali esperti sono in memoria in questo momento, i token al secondo e quello
+che arriva dal disco. Il limite di memoria e il modello si cambiano mentre funziona. Una domanda può avere fino a quattro risposte
+insieme, che si dividono il lavoro, risposte e domande possono avere più rami, e ragionamenti, codice, tabelle e formule si leggono bene. Funziona
+senza rete e le conversazioni restano nel browser. I dettagli sono in [docs/server.md](docs/server.md) (in inglese).
+
+**Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta
+solo su questo computer, a meno di indicare `--host` e una chiave in `ZERODRAM_KEY`.
 
 ```bash
 curl http://localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Why is the sky blue?"}]}'

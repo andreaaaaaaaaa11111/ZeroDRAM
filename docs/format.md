@@ -1,6 +1,6 @@
 # Weight file
 
-Files of small models have format 5, files of large ones format 6. The first part is about both, and the section
+Files of small models have format 5, files of large ones format 7, or 6 if they come from version 2.0. The first part is about both, and the section
 [large models](#large-models) says what is different there.
 
 One file holds everything: weights, tokenizer, chat format, origin and licence, and optionally a table of likely next tokens. It
@@ -9,7 +9,7 @@ file.
 
 | position | content |
 |---|---|
-| 0 | header, `Header` in `src/model.hpp`, 248 bytes (format 6: 320), then zeros up to 4,096 |
+| 0 | header, `Header` in `src/model.hpp`, 248 bytes (large models: 320), then zeros up to 4,096 |
 | 4,096 | the token table, then the layers. A layer has its vectors first, then its four matrices in the order of their use |
 | `small` | everything else: directories, last norm, rotary tables, prefix codes, tokenizer, JSON note |
 | `guess` | the table of likely next tokens, if there is one. Always the last item |
@@ -68,11 +68,12 @@ share what is left of the chance. `python/zerodram/guesses.py` writes the table 
 
 `src/text.hpp` describes the section: special tokens, single bytes, then the merges by rank as pairs of token numbers, and the
 default system message. The byte-level BPE type with the text rules of GPT-2 (SmolLM2) or of Qwen is known, and the chat format
-that both share.
+that both share. A section for other chats names the texts around the messages of the system, the user and the assistant, and two
+beginnings of an answer if the model leaves the choice whether it writes thoughts. DeepSeek needs that.
 
 ## Large models
 
-Format 6 is for models of the Qwen3 type, with and without experts. The numbers are for Qwen3-30B-A3B: 48 layers with 128 experts
+Format 7 is for models of the Qwen3 type, with and without experts. The numbers are for Qwen3-30B-A3B: 48 layers with 128 experts
 each, of which a token uses 8.
 
 | position | content |
@@ -90,6 +91,10 @@ the header, with the 32 bytes set to zero, and of the CRC-32C (4 bytes each) of 
 after the header. Many CPUs have instructions for CRC-32C but none for SHA-256. Every expert, and every panel of the first token table,
 has a CRC-32C of its own, which is checked whenever it is read. All numbers of an expert that
 say where something lies are checked too. A damaged expert ends the pass with an error, and the conversation stays as it was.
+
+**How often an expert is used.** Because experts start at multiples of 16,384, the lowest 14 bits of their places are free. Format 7 has
+there how many tokens of the samples used the expert, on a logarithmic scale: `16383 + 1024·log2(share of the tokens)`, 0 if it is not
+known. The engine reads the popular ones ahead when it has nothing else to do. In format 6 these bits are zero.
 
 **Blocks.** At one or two bits per weight every bit has to work. A block of 4 inputs × 32 columns therefore has a width *and* a step:
 

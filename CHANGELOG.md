@@ -3,6 +3,23 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 2.1.0
+
+* **A chat page** inside of the program: `zerodram serve … --open`. It shows the engine at work, with a map of the experts in memory, and
+  changes the memory limit and the model while it runs. Up to four answers at once share the work, answers and questions can branch, and
+  thoughts, code, tables and formulas are shown as such. It needs no network, and conversations stay in the browser.
+  [docs/server.md](docs/server.md) describes the page and the server.
+* **Models and limits can be changed without a new start**, with the page or with `POST /engine`. `zerodram serve` also takes a folder.
+* **DeepSeek-R1-0528-Qwen3-8B** runs. The chat format of DeepSeek and longer positions (YaRN) are parts of the file.
+* **Thoughts.** The terminal shows them in grey, the server sends them as `reasoning_content`. For models that leave the choice there are
+  `--think` and `reasoning_effort`.
+* **A head start.** While nobody asks anything, the engine reads the experts ahead that most texts need. The weight files of large models
+  say how often each one is used (format 7). Files of 2.0 still work, without this.
+* The server reports how far it is with a long prompt, and what an answer took.
+* **The compressor for large models** also takes models without experts that have a few tokens with very large states, like the first
+  one of a text: the error of a token counts in proportion to its state. A matrix whose numbers leave the range is rounded again with
+  larger steps.
+
 ## 2.0.0
 
 * **Large models.** The engine runs Qwen3-30B-A3B-Instruct, a model with 30 billion parameters, from a file of 10.7 GB, and with

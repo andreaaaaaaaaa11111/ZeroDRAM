@@ -36,6 +36,9 @@ What is left is a buffer for experts.
   next three layers are asked early, with the state of now. For the next layer they name nine of ten experts correctly, three layers ahead
   eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
   count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides.
+* **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
+  the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
+  uses, so the first answer of a new process is not slower than the later ones.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models.

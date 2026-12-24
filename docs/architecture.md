@@ -143,7 +143,8 @@ the disk decides, and every thread needs its own workspace.
 | `src/head.cpp` | token selection |
 | `src/cipher.cpp`, `sha.hpp`, `map.hpp`, `pool.hpp` | encryption, checksum, pages, threads |
 | `src/text.cpp`, `unicode.inc` | tokenizer |
-| `src/scheduler.cpp`, `server.cpp`, `json.hpp`, `main.cpp` | shared passes and guesses, HTTP, the program |
+| `src/scheduler.cpp`, `host.cpp`, `main.cpp` | shared passes and guesses, opening models with their limits, the program |
+| `src/server.cpp`, `json.hpp`, `page.inc` | HTTP, the chat page ([server.md](server.md)) |
 | `src/round.cpp`, `pack.cpp` | used by the converter and the compressor only |
 | `python/zerodram/` | bindings, converter, compressor, table of likely tokens, writer of large files |
 | `large/` | the compressor for large models, for a GPU |

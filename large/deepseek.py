@@ -636,8 +636,8 @@ def run(files, S, train, test, names, o):
         fo = product('o', m, L.OA, fisher(s['go'].view(net.groups, -1)))
         lap('o')
         # its last product: towards the states of the teacher
-        m, ys = Sums(*L.OB.shape), room(L.OB.shape[0])
-        zs, zt = room(), room()
+        del xt
+        m, ys, zt = Sums(*L.OB.shape), room(L.OB.shape[0]), room()
         after2, c2, size = room(4), torch.empty(N, 4, 4, device=dev), torch.empty(N, device=dev)
         for t in CH:
             y = student(t)
@@ -654,13 +654,15 @@ def run(files, S, train, test, names, o):
                 left = torch.einsum('nb,nbd->nd', w, left) / (p + 1e-3 * p.mean())[:, None]
                 m.add(y, left, p / p.mean() * (size[t].mean() / size[t]))
         fx = product('x', m, L.OB[None], fisher(s['gx'])[None], o.pull)
+        del xs, yt
+        zs = room()
         for t in CH:
             h = net.join(fx(ys[t].float()), up_(Y[t]), after[t, :4].float(), c[t, 0])
             Y[t] = h.to(half)
             x, w, c2[t] = net.mix(h, L.HF)
             zs[t], after2[t] = (net.norm(x) * L.n2).to(half), w.to(half)
         lap('x')
-        del xs, xt, ys, yt, after, c, m
+        del ys, after, c, m
         # routes
         m = Sums(D, L.R.shape[1])
         for t in CH:
