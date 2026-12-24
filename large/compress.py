@@ -577,6 +577,22 @@ def rounded(W, U, a, c, lam=.5, block=8.):
     return q, kind
 
 
+def valid(q, kind):
+    """Which ones of the matrices are packed as the file needs it, without numbers at the end of the range [E]."""
+    out = []
+    order = torch.arange(32, device=dev)
+    order = 4 * (order & 7) + (order >> 3)
+    for v, b in zip(q, kind):
+        k, n = v.shape
+        b = b.repeat_interleave(4, 0)[:, :, None]
+        z = v.view(k, n // 32, 32)[:, :, order]
+        y = (torch.where(b >> 4 > 0, z // 3, z // 2) - 1) >> 1
+        low = y & 1
+        path = low.roll(1, 2) ^ low.roll(-2, 2) ^ low.roll(-3, 2)
+        out.append((((y >> 1 & 1) == path) | (b == 0)).all() & (v.abs().max() < 16000))
+    return torch.stack(out)
+
+
 def size(kind, n):
     """Bits of the packed matrices: blocks, group numbers, counters and column scales."""
     b = (kind & 15).float()
@@ -670,9 +686,22 @@ class Matrix:
         else:
             a = torch.maximum(a, (large / c[:, None]).amax(2) / 3800)
         del large
-        self.a = a  # [1 or E, k]
-        self.c = c  # [E, n]
+        a, c, first = a.expand(len(W), -1).clone(), c.expand(len(W), -1).clone(), W.clone()
         self.q, self.kind = rounded(W, U, a, c, lam)
+        for _ in range(12):  # the feedback of an extreme weight can lead others out of the range
+            bad = (~valid(self.q, self.kind)).nonzero().flatten()
+            if not len(bad):
+                break
+            log(f'{len(bad)} of {len(W)} matrices need larger steps: weights up to '
+                f'{(first[bad].abs() / a[bad][:, :, None] / c[bad][:, None]).amax():.0f} steps, '
+                f'finite {bool(first[bad].isfinite().all())}, scales {a[bad].amin():.3g} {c[bad].amin():.3g}')
+            (c if fixed else a)[bad] *= 2
+            self.q[bad], self.kind[bad] = rounded(first[bad], U[bad].contiguous(), a[bad], c[bad], lam)
+        else:
+            raise ArithmeticError('a matrix cannot be rounded')
+        del first
+        self.a = a[:1] if fixed else a  # [1 or E, k]
+        self.c = c  # [E, n]
         self.bits = size(self.kind, W.shape[2])
 
     def scale(self, e):
