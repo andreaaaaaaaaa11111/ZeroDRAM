@@ -207,7 +207,11 @@ main.empty #hint { position: absolute; inset: auto 0 0; }
 .bar { height: 8px; background: var(--cell); border-radius: 3px; position: relative; }
 .bar i { position: absolute; inset: 0 auto 0 0; background: var(--lit); border-radius: 3px; transition: width .4s; }
 .bar u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
-input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0; }
+input[type=range] { width: 100%; height: 22px; margin: 0; background: none; appearance: none; -webkit-appearance: none; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--cell); }
+input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--cell); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--accent); }
+input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
 .ends { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--dim); }
 #map { width: 100%; display: block; image-rendering: pixelated; border-radius: 3px; }
 #rate { width: 100%; height: 44px; display: block; }
@@ -665,7 +669,7 @@ async function copy(text, button) {
 const ITEM = /^( *)([-*+•]|\d{1,9}[.)])( +|$)(.*)$/, FENCE = /^( *)(`{3,}|~{3,}) *([^\s`]*).*$/, LINE = /^ *([-*_])( *\1){2,} *$/;
 const lead = s => s.match(/^ */)[0].length;
 const begins = s => ITEM.test(s) || FENCE.test(s) || LINE.test(s) || /^ {0,3}(#{1,6} |>)|^\s*(\\\[|\$\$)/.test(s);
-const cells = s => s.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(x => x.trim().replace(/\\\|/g, '|'));
+const cells = s => s.trim().replace(/\\\|/g, '\0').replace(/^\||\|$/g, '').split('|').map(x => x.trim().replace(/\0/g, '|'));
 
 // The blocks of a text: [source, function that makes the element].
 function blocks(lines) {
@@ -901,7 +905,7 @@ function send() {
   if (!ready()) return;
   const own = files.filter(f => f.text).map(({name, text, pages, picture, thumb}) => ({name, text, pages, picture, thumb}));
   const up = put(talk, talk.at, 'user', {text, ...(own.length && {files: own})});
-  talk.title ||= (text || own[0].name).replace(/\s+/g, ' ').slice(0, 60);
+  talk.title ||= headline(text || own[0].name);
   talks.set(talk.id, talk);
   files = [];
   $('text').value = '';
@@ -1056,7 +1060,8 @@ async function restock() {
   try {
     const [a, b] = await Promise.all(['/library', '/engine/models'].map(async p => (await call(p)).json())), before = stock;
     const sign = s => s && JSON.stringify([s.models.map(m => [m.state, m.error]), s.files]);
-    stock = {...a, files: b.models};
+    const place = f => a.models.findIndex(m => m.file === f.file) >>> 0; // those of the list first
+    stock = {...a, files: b.models.sort((x, y) => place(x) - place(y))};
     if (sign(before) !== sign(stock)) shopping() ? draw() : panel(false);
     progress();
     if (!before && engine && !engine.model && !engine.opening && !engine.fixed && b.models.some(f => f.file === settings.model)) use(settings.model); // as last time
@@ -1099,14 +1104,16 @@ function erase(file, name, size, mine) {
     order({remove: file}).then(poll);
   }, true))));
 }
+const about = n => bytes(n).replace(/[.,]0+(?= )/, '');
 function card(m) { // of the list, or a file that nobody knows
-  const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed;
+  const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]);
+  load.disabled = short > 0;
   return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker)), m.id && h('p', {}, m[LANG] || m.en),
-    h('p', {class: 'small num'}, m.id ? [m.weights && amount(m.weights) + ' · ', t('needs', bytes(m.bytes), bytes(m.least), bytes(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
+    h('p', {class: 'small num'}, m.id ? [m.weights && amount(m.weights) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
     moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, `${t('stopped')} · ${bytes(m.done)} / ${bytes(m.bytes)}`),
-    m.error ? h('p', {class: 'problem'}, m.error) : !here && !moving(m) && stock.free >= 0 && short > 0 && h('p', {class: 'problem'}, t('noroom', bytes(short)))),
+    m.error ? h('p', {class: 'problem'}, m.error) : !here && !moving(m) && short > 0 && h('p', {class: 'small'}, t('noroom', bytes(short)))),
   !fixed && h('div', {class: 'acts'}, here ? [now ? h('span', {class: 'using'}, icon('done'), t('using')) : plain(t('use'), () => use(m.file), true), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.bytes, !m.id))]
-    : moving(m) ? tool('pause', t('pause'), () => order({stop: m.id})) : [plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]), m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
+    : moving(m) ? tool('pause', t('pause'), () => order({stop: m.id})) : [load, m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
 }
 function shelves() {
   const box = h('div', {class: 'shop'}), first = stock && !stock.files.length;
@@ -1523,6 +1530,10 @@ function take(from) {
   buttons();
   $('text').focus();
 }
+const headline = s => {
+  s = s.replace(/\s+/g, ' ').trim();
+  return s.length > 60 ? s.slice(0, 60).replace(/\s\S*$/, '') + '…' : s;
+};
 const ready = () => engine?.model && files.every(f => f.ready) && ($('text').value.trim() || files.some(f => f.text));
 function buttons() {
   const busy = talk && writing(talk).length, go = $('go'), long = files.reduce((n, f) => n + tokens(f.text), 0), most = engine?.settings?.context;

@@ -3,8 +3,8 @@
 //
 //   ZeroDRAM                      the app
 //   ZeroDRAM --icon FOLDER        draws the icon in all sizes
-//   ZeroDRAM --picture FILE.png [SCRIPT]   for tests: starts everything, runs a script in the page (or takes its text), writes
-//                                 the result, saves a picture and ends
+//   ZeroDRAM --picture FILE.png [SCRIPT [WIDTH HEIGHT]]   for tests: starts everything, runs a script in the page (or takes its
+//                                 text), writes the result, saves a picture and ends
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
@@ -85,6 +85,7 @@ int icon(NSString* folder) {
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler>
 @property NSString *picture, *script; // --picture
+@property NSSize size;
 @end
 
 @implementation App {
@@ -199,7 +200,7 @@ int icon(NSString* folder) {
     [c.userContentController addScriptMessageHandler:self name:@"app"];
     c.preferences.tabFocusesLinks = YES;
     if (self.picture) c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    const NSRect size = NSMakeRect(0, 0, 1160, 780);
+    const NSRect size = NSMakeRect(0, 0, self.size.width, self.size.height);
     view = [[WKWebView alloc] initWithFrame:size configuration:c];
     view.navigationDelegate = self;
     view.UIDelegate = self;
@@ -382,8 +383,10 @@ int main(int n, char** v) {
         if (n == 3 && !strcmp(v[1], "--icon")) return icon(@(v[2]));
         NSApplication* const a = NSApplication.sharedApplication;
         App* const app = [App new];
+        app.size = NSMakeSize(1160, 780);
         if (n >= 3 && !strcmp(v[1], "--picture")) app.picture = @(v[2]);
-        if (n == 4 && app.picture) app.script = @(v[3]);
+        if (n >= 4 && app.picture) app.script = @(v[3]);
+        if (n == 6 && app.picture) app.size = NSMakeSize(MAX(200, atoi(v[4])), MAX(200, atoi(v[5])));
         a.delegate = app;
         a.activationPolicy = app.picture ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyRegular;
         menus(app);
