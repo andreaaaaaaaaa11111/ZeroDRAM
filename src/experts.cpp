@@ -48,9 +48,13 @@ Store::~Store() {
 
 void Store::plan(const int* expert, const int* rows, int count) {
     if (!buffer.n) {
-        for (int i = 0; i < count; i++)
-            if (const ExpertFile& f = files[expert[i]]; !entry[size_t(expert[i])].good)
+        std::lock_guard<std::mutex> g(lock);
+        for (int i = 0; i < count; i++) {
+            Entry& e = entry[size_t(expert[i])];
+            e.count++;
+            if (const ExpertFile& f = files[expert[i]]; !e.good)
                 madvise(const_cast<uint8_t*>(base) + f.at(), f.bytes, MADV_WILLNEED);
+        }
         return;
     }
     if (!count) return;
