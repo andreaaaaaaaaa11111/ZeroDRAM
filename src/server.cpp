@@ -1,23 +1,32 @@
-// HTTP server with the part of the OpenAI interface that a chat needs. One thread per connection; the scheduler does
-// the work.
+// HTTP server with the chat page, the part of the OpenAI interface that a chat needs, and the settings of the engine:
+//   GET  /engine          the open model, its settings, memory and work so far
+//   POST /engine          other settings: model (a file of the folder), memory (bytes, 0: as the program likes), skip,
+//                         threads, context. Those that are missing stay. Only for servers that other computers cannot reach
+//   GET  /engine/models   the weight files of the folder
+//   GET  /engine/experts  a byte for every expert, see Store::map
+// One thread per connection; the scheduler does the work.
 #include "server.hpp"
+#include "experts.hpp"
 #include "json.hpp"
+#include "sha.hpp"
 #include <arpa/inet.h>
 #include <csignal>
-#include <fstream>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <random>
+#include <spawn.h>
 #include <sys/socket.h>
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#endif
+
+extern char** environ;
+
 namespace zd {
 namespace {
 constexpr size_t HEAD_LIMIT = 16384, BODY_LIMIT = 8 << 20; // bytes
 constexpr double REQUEST = 30, IDLE = 60;                  // seconds for a whole request, and between two
+constexpr std::string_view PAGE_HTML =
 #include "page.inc"
+    ;
 
 struct Refusal {
     int code;
@@ -56,6 +65,7 @@ const char* phrase(int c) {
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 408: return "Request Timeout";
+    case 409: return "Conflict";
     case 411: return "Length Required";
     case 413: return "Content Too Large";
     case 415: return "Unsupported Media Type";
@@ -148,10 +158,10 @@ public:
         return true;
     }
 
-    bool reply(int code, std::string_view type, std::string_view body, bool keep) {
+    bool reply(int code, std::string_view type, std::string_view body, bool keep, const std::string& more = {}) {
         return send("HTTP/1.1 " + std::to_string(code) + ' ' + phrase(code) + "\r\nContent-Type: " + std::string(type) +
                     "\r\nContent-Length: " + std::to_string(body.size()) +
-                    "\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n" +
+                    "\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n" + more +
                     (code == 401 ? "WWW-Authenticate: Bearer\r\n" : "") + (keep ? "" : "Connection: close\r\n") +
                     "\r\n" + std::string(body));
     }
@@ -238,10 +248,117 @@ std::string identity() {
     return b;
 }
 
+std::string base64(const uint8_t* p, size_t n) {
+    constexpr char digit[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    for (size_t i = 0; i < n; i += 3) {
+        const uint32_t x = uint32_t(p[i] << 16 | (i + 1 < n ? p[i + 1] : 0) << 8 | (i + 2 < n ? p[i + 2] : 0));
+        for (size_t k = 0; k < 4; k++) o += i + k <= n ? digit[x >> (18 - 6 * k) & 63] : '=';
+    }
+    return o;
+}
+
+// The page may run its own script and nothing else, and it cannot reach other computers. So nothing that a model writes
+// can do harm.
+const std::string& policy() {
+    static const std::string text = [] {
+        const auto digest = [](std::string_view tag) {
+            const std::string open = "<" + std::string(tag) + ">", shut = "</" + std::string(tag) + ">";
+            const size_t a = PAGE_HTML.find(open) + open.size(), b = PAGE_HTML.find(shut, a);
+            Sha sha;
+            uint8_t d[32];
+            sha.add(reinterpret_cast<const uint8_t*>(PAGE_HTML.data()) + a, b - a);
+            sha.end(d);
+            return "'sha256-" + base64(d, 32) + "'";
+        };
+        return "Content-Security-Policy: default-src 'none'; connect-src 'self'; img-src data: blob:; style-src " +
+               digest("style") + "; script-src " + digest("script") +
+               "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+               "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
+    }();
+    return text;
+}
+
+// The model of the server. It can be exchanged while the server runs.
+class House {
+public:
+    House(std::unique_ptr<Host> h, const Settings& s, const Site& w, bool f)
+        : site(w), fixed(f), host(std::move(h)), settings(host ? host->settings : s) {
+        if (host) settings.memory = host->chosen ? 0 : s.memory;
+    }
+
+    // Waits while the model is exchanged. Empty: none is open.
+    std::shared_ptr<Host> get() {
+        std::unique_lock<std::mutex> g(lock);
+        ready.wait(g, [&] { return !busy; });
+        return host;
+    }
+
+    bool opening() {
+        std::lock_guard<std::mutex> g(lock);
+        return busy;
+    }
+
+    Settings wanted() {
+        std::lock_guard<std::mutex> g(lock);
+        return settings;
+    }
+
+    // Ends the answers that are being written and opens the model with other settings. If that is not possible, the old
+    // one comes back.
+    void change(const Settings& next) {
+        std::shared_ptr<Host> old;
+        {
+            std::lock_guard<std::mutex> g(lock);
+            if (busy) throw Refusal{409, "another change is on its way"};
+            busy = true;
+            old = std::move(host);
+            host = nullptr;
+        }
+        std::string error;
+        const auto open = [&](const Settings& s) {
+            try {
+                auto h = std::make_shared<Host>(s, s.limits.sessions);
+                h->work();
+                return h;
+            } catch (const std::exception& e) {
+                if (error.empty()) error = e.what();
+                return std::shared_ptr<Host>();
+            }
+        };
+        if (old) {
+            old->scheduler->end();
+            while (old.use_count() > 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            old->close();
+        }
+        std::shared_ptr<Host> h = open(next);
+        const bool good = h != nullptr;
+        if (!good && old) h = open(settings);
+        {
+            std::lock_guard<std::mutex> g(lock);
+            host = std::move(h);
+            if (good) settings = next;
+            busy = false;
+        }
+        ready.notify_all();
+        if (!good) throw Refusal{400, error};
+    }
+
+    const Site& site;
+    const bool fixed; // other computers can reach the server, so its settings stay as they are
+
+private:
+    std::mutex lock;
+    std::condition_variable ready;
+    bool busy = false;
+    std::shared_ptr<Host> host;
+    Settings settings; // as asked for
+};
+
 // Answers the requests of one connection.
 class Desk {
 public:
-    Desk(zd_model* model, Scheduler& s, const Site& w, Line& l) : m(model), scheduler(s), site(w), line(l) {}
+    Desk(House& h, Line& l) : house(h), site(h.site), line(l) {}
 
     void run() {
         for (Request r;;) {
@@ -284,27 +401,96 @@ private:
             throw Refusal{401, "wrong or missing key"};
     }
 
-    bool handle(const Request& r, bool keep) {
-        guard(r);
-        const bool get = r.method == "GET";
-        if (r.path == "/" && get) return line.reply(200, "text/html; charset=utf-8", PAGE_HTML, keep);
-        login(r);
-        if (r.path == "/health" && get) return line.reply(200, "application/json", report(m, scheduler), keep);
-        const std::string card = "{\"id\":" + quote(site.name) + ",\"object\":\"model\",\"owned_by\":\"local\"}";
-        if (r.path == "/v1/models" && get)
-            return line.reply(200, "application/json", "{\"object\":\"list\",\"data\":[" + card + "]}", keep);
-        const bool chat = r.path == "/v1/chat/completions";
-        if (!chat && r.path != "/v1/completions")
-            throw Refusal{r.path == "/" || r.path == "/health" || r.path == "/v1/models" ? 405 : 404,
-                          "unknown address"};
-        if (r.method != "POST") throw Refusal{405, "use POST"};
+    static Json body(const Request& r) {
         if (lower(std::string(r.get("content-type"))).compare(0, 16, "application/json"))
             throw Refusal{415, "the body must be application/json"};
-        return answer(Json::parse(r.body), chat, keep);
+        Json j = Json::parse(r.body);
+        if (j.type != Json::MAP) throw Refusal{400, "expected a JSON object"};
+        return j;
     }
 
-    bool answer(const Json& j, bool chat, bool keep) {
-        if (j.type != Json::MAP) throw Refusal{400, "expected a JSON object"};
+    bool handle(const Request& r, bool keep) {
+        guard(r);
+        const bool get = r.method == "GET", post = r.method == "POST";
+        const std::string& at = r.path;
+        const auto json = [&](const std::string& s) { return line.reply(200, "application/json", s, keep); };
+        if (at == "/" && get) return line.reply(200, "text/html; charset=utf-8", PAGE_HTML, keep, policy());
+        login(r);
+        const bool chat = at == "/v1/chat/completions", text = at == "/v1/completions";
+        if (at == "/engine" && post) change(body(r));
+        if (at == "/engine" && (get || post)) return json(engine());
+        if (at == "/engine/models" && get) return json(models());
+        if (at == "/" || at == "/engine" || at == "/engine/models" ||
+            (at == "/health" || at == "/v1/models" || at == "/engine/experts" ? !get : (chat || text) && !post))
+            throw Refusal{405, get ? "use POST" : "use GET"};
+        if (!chat && !text && at != "/health" && at != "/v1/models" && at != "/engine/experts")
+            throw Refusal{404, "unknown address"};
+        const Json j = post ? body(r) : Json();
+        const std::shared_ptr<Host> h = house.get();
+        if (at == "/v1/models")
+            return json("{\"object\":\"list\",\"data\":[" +
+                        (h ? "{\"id\":" + quote(h->name) + ",\"object\":\"model\",\"owned_by\":\"local\"}" : "") + "]}");
+        if (!h) throw Refusal{503, "no model is open"};
+        if (at == "/health") return json("{\"status\":\"ok\"," + memory_and_work(*h) + "}");
+        if (at == "/engine/experts") {
+            const Header& x = h->model->h;
+            std::string o(size_t(x.layers * x.experts), '\0');
+            if (h->model->store) h->model->store->map(reinterpret_cast<uint8_t*>(o.data()));
+            return line.reply(200, "application/octet-stream", o, keep);
+        }
+        return answer(*h, j, chat, keep);
+    }
+
+    std::string engine() {
+        const auto n = [](const char* k, int64_t x) { return std::string("\"") + k + "\":" + std::to_string(x); };
+        const auto yes = [](bool x) { return x ? "true" : "false"; };
+        const bool opening = house.opening();
+        const std::shared_ptr<Host> h = opening ? nullptr : house.get();
+        const Settings s = h ? h->settings : house.wanted();
+        char skip[32];
+        std::snprintf(skip, sizeof skip, "%.4g", h ? double(h->model->skip) : s.skip);
+        const std::string& file = s.model;
+        return "{\"version\":\"" ZD_VERSION "\",\"opening\":" + std::string(yes(opening)) + ",\"fixed\":" +
+               yes(house.fixed) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
+               n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
+               yes(h ? h->chosen : !s.memory) + ",\"skip\":" + skip + "," + n("threads", h ? h->model->threads : s.threads) +
+               "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
+               ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
+               quote(h ? h->model->isa->name : "") + "},\"model\":" +
+               (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";
+    }
+
+    std::string models() {
+        std::string o;
+        for (auto& f : weight_files(site.folder))
+            o += (o.empty() ? "" : ",") + ("{\"file\":" + quote(f.file)) + ",\"bytes\":" + std::to_string(f.bytes) + "}";
+        return "{\"models\":[" + o + "]}";
+    }
+
+    void change(const Json& j) {
+        if (house.fixed) throw Refusal{403, "other computers can reach this server, so its settings are fixed"};
+        Settings s = house.wanted();
+        if (const Json* f = j.get("model")) {
+            const auto all = weight_files(site.folder);
+            if (f->type != Json::TEXT ||
+                std::none_of(all.begin(), all.end(), [&](const Found& x) { return x.file == f->text; }))
+                throw Refusal{404, "there is no such weight file"};
+            const std::string path = site.folder + "/" + f->text;
+            if (path != s.model) s.skip = 0; // it belongs to the model
+            s.model = path;
+        }
+        s.memory = int64_t(number(j, "memory", double(s.memory), 0, 1e13));
+        if (s.memory && s.memory < 1000000) throw Refusal{400, "memory must be a number of bytes"};
+        s.skip = number(j, "skip", s.skip, 0, .12);
+        s.threads = int(number(j, "threads", s.threads, 0, 64));
+        s.limits.context = int(number(j, "context", s.limits.context, 0, 1 << 20));
+        if (s.model.empty()) throw Refusal{400, "which model?"};
+        house.change(s);
+    }
+
+    bool answer(Host& host, const Json& j, bool chat, bool keep) {
+        zd_model* const m = host.model.get();
+        Scheduler& scheduler = *host.scheduler;
         Options o = site.defaults;
         o.temperature = number(j, "temperature", o.temperature, 0, 2);
         o.top_p = number(j, "top_p", o.top_p, 0, 1);
@@ -332,28 +518,30 @@ private:
             if (const Json* v = j.get(k);
                 v && !(v->type == Json::BOOL && !v->yes) && !(v->type == Json::LIST && v->list.empty()))
                 throw Refusal{400, std::string(k) + " is not supported"};
-        const Json *st = j.get("stream"), *so = j.get("stream_options"),
-                   *usage = so ? so->get("include_usage") : nullptr, *user = j.get("user");
-        const bool stream = st && st->yes;
+        const Json *so = j.get("stream_options"), *user = j.get("user"), *effort = j.get("reasoning_effort");
+        const auto yes = [](const Json* v) { return v && v->yes; };
+        const bool stream = yes(j.get("stream")), usage = so && yes(so->get("include_usage")),
+                   progress = so && yes(so->get("include_progress")),
+                   think = effort && effort->type == Json::TEXT && effort->text != "none";
         std::vector<int64_t> prompt;
         if (chat) {
             const Json* v = j.get("messages");
             if (!v || v->type != Json::LIST || v->list.empty()) throw Refusal{400, "messages must be a list"};
-            for (size_t i = 0; i < v->list.size(); i++) {
-                const Json* r = v->list[i].get("role");
-                std::string role = r ? r->text : "";
-                if (role == "developer") role = "system";
-                if (role != "system" && role != "user" && role != "assistant")
-                    throw Refusal{400, "the role must be system, user or assistant"};
-                if (!i && role != "system") m->text.begin(prompt);
-                m->text.message(role, content(v->list[i].get("content")), prompt);
+            std::vector<Message> talk;
+            for (auto& x : v->list) {
+                const Json* r = x.get("role");
+                talk.push_back({r ? r->text == "developer" ? "system" : r->text : "", content(x.get("content"))});
             }
-            m->text.answer(prompt);
+            prompt = m->text.prompt(talk, think);
         } else {
             const Json* p = j.get("prompt");
             if (!p || p->type != Json::TEXT || p->text.empty()) throw Refusal{400, "prompt must be text"};
             m->text.encode(p->text, false, prompt);
         }
+        const int total = int(prompt.size());
+        int64_t before[12], after[12];
+        zd_stats(m, before);
+        const int64_t moved = bytes_read(*m);
         const auto a = scheduler.ask(std::move(prompt), o, user && user->type == Json::TEXT ? user->text : "");
 
         struct Cancel {
@@ -365,19 +553,27 @@ private:
         const std::string id = (chat ? "chatcmpl-" : "cmpl-") + identity(),
                           kind = chat ? "chat.completion" : "text_completion",
                           top = "{\"id\":\"" + id + "\",\"object\":\"" + kind + (stream && chat ? ".chunk" : "") +
-                                "\",\"created\":" + std::to_string(time(nullptr)) + ",\"model\":" + quote(site.name);
+                                "\",\"created\":" + std::to_string(time(nullptr)) + ",\"model\":" + quote(host.name);
         const auto choice = [&](const std::string& body, const char* why) {
             return top + ",\"choices\":[{\"index\":0," + body +
                    ",\"logprobs\":null,\"finish_reason\":" + (why ? "\"" + std::string(why) + "\"" : "null") + "}]";
         };
         const auto count = [&] {
             const auto& n = a->numbers;
+            zd_stats(m, after);
+            char own[256];
+            std::snprintf(own, sizeof own,
+                          ",\"zerodram\":{\"first_ms\":%.1f,\"total_ms\":%.1f,\"passes\":%d,\"experts\":%lld,"
+                          "\"experts_read\":%lld,\"bytes_read\":%lld}",
+                          n.first * 1e3, n.total * 1e3, n.passes, (long long)(after[8] - before[8]),
+                          (long long)(after[9] - before[9]), (long long)(bytes_read(*m) - moved));
             return "\"usage\":{\"prompt_tokens\":" + std::to_string(n.prompt) +
                    ",\"completion_tokens\":" + std::to_string(n.written) +
                    ",\"total_tokens\":" + std::to_string(n.prompt + n.written) +
-                   ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(n.reused) + "}}";
+                   ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(n.reused) + "}}" + own;
         };
-        std::string text;
+        Thoughts divide(chat && m->text.thinks(), m->text.inside(think));
+        std::string text, fresh, thoughts;
         Answer::State state;
         bool open = false;
         const auto begin = [&] {
@@ -389,25 +585,36 @@ private:
                     line.send("data: " + choice("\"delta\":{\"role\":\"assistant\",\"content\":\"\"}", nullptr) +
                               "}\n\n"));
         };
-        const auto piece = [&](const std::string& s, const char* why) {
+        const auto piece = [&](const char* key, const std::string& s, const char* why) {
             return line.send("data: " +
-                             choice(chat ? "\"delta\":{" + (s.empty() ? "" : "\"content\":" + quote(s)) + "}"
+                             choice(chat ? "\"delta\":{" + (s.empty() ? "" : std::string("\"") + key + "\":" + quote(s)) + "}"
                                          : "\"text\":" + quote(s),
                                     why) +
                              "}\n\n");
         };
+        int shown = -1;
         do {
-            state = a->read(text, 200);
+            state = a->read(fresh, 200);
             if (line.gone()) return false;
+            divide.add(fresh, state != Answer::OPEN, thoughts, text);
+            fresh.clear();
             if (!stream || state == Answer::FAILED || (state == Answer::CANCELLED && !open)) continue;
-            if (!open && (state != Answer::OPEN || !text.empty()) && !begin()) return false;
-            if (!text.empty()) {
-                if (!piece(text, nullptr)) return false;
-                text.clear();
+            const int done = a->done();
+            const bool news = progress && state == Answer::OPEN && done != shown && done < total;
+            if (!open && (state != Answer::OPEN || news || !text.empty() || !thoughts.empty()) && !begin()) return false;
+            if (news) {
+                shown = done;
+                if (!line.send("data: " + top + ",\"choices\":[],\"progress\":{\"done\":" + std::to_string(done) +
+                               ",\"total\":" + std::to_string(total) + "}}\n\n"))
+                    return false;
             }
+            if (!thoughts.empty() && !piece("reasoning_content", thoughts, nullptr)) return false;
+            if (!text.empty() && !piece("content", text, nullptr)) return false;
+            thoughts.clear();
+            text.clear();
         } while (state == Answer::OPEN);
         if (state == Answer::FAILED || state == Answer::CANCELLED) {
-            const std::string e = problem(state == Answer::FAILED ? a->error : "the server is stopping", 503);
+            const std::string e = problem(state == Answer::FAILED ? a->error : "the model was closed", 503);
             if (open)
                 line.send("data: " + e + "\n\n");
             else
@@ -416,82 +623,34 @@ private:
         }
         const char* why = state == Answer::LENGTH ? "length" : "stop";
         if (stream) {
-            piece("", why);
-            if (usage && usage->yes) line.send("data: " + top + ",\"choices\":[]," + count() + "}\n\n");
+            piece("content", "", why);
+            if (usage) line.send("data: " + top + ",\"choices\":[]," + count() + "}\n\n");
             line.send("data: [DONE]\n\n");
             return false;
         }
         return line.reply(200, "application/json",
-                          choice(chat ? "\"message\":{\"role\":\"assistant\",\"content\":" + quote(text) + "}"
+                          choice(chat ? "\"message\":{\"role\":\"assistant\",\"content\":" + quote(text) +
+                                            (thoughts.empty() ? "" : ",\"reasoning_content\":" + quote(thoughts)) + "}"
                                       : "\"text\":" + quote(text),
                                  why) +
                               "," + count() + "}",
                           keep);
     }
 
-    zd_model* m;
-    Scheduler& scheduler;
+    House& house;
     const Site& site;
     Line& line;
 };
 } // namespace
 
-#if defined(__APPLE__)
-static task_vm_info_data_t memory() {
-    task_vm_info_data_t v;
-    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&v), &n) != KERN_SUCCESS) {
-        v.phys_footprint = uint64_t(-1);
-        v.ledger_phys_footprint_peak = -1;
-    }
-    return v;
-}
-
-int64_t footprint() { return int64_t(memory().phys_footprint); }
-
-int64_t footprint_peak(const zd_model*) { return memory().ledger_phys_footprint_peak; }
-#else
-static int64_t memory(std::string_view key) {
-    std::ifstream f("/proc/self/status");
-    std::string k;
-    int64_t v;
-    while (f >> k) {
-        if (k == key && f >> v) return v * 1024;
-        f.ignore(1000, '\n');
-    }
-    return -1;
-}
-
-int64_t footprint() { return memory("RssAnon:"); }
-
-int64_t footprint_peak(const zd_model* m) { return m->feed ? memory("VmHWM:") : -1; }
-#endif
-
-std::string report(zd_model* m, Scheduler& s) {
-    int64_t v[12], d[12] = {};
-    zd_stats(m, v);
-    if (s.helper()) zd_stats(s.helper(), d);
-    const auto t = s.totals();
-    const auto n = [](const char* k, int64_t x) { return std::string("\"") + k + "\":" + std::to_string(x); };
-    return "{\"status\":\"ok\",\"memory\":{" + n("process", footprint()) + "," + n("process_peak", footprint_peak(m)) +
-           "," + n("weights_file", v[0] + d[0]) + "," + n("weights_held", v[5] + d[5]) + "," +
-           n("conversations", t.cache) + "," + n("conversations_on_disk", t.filed) + "," +
-           n("scratch_reserved", v[1] + d[1]) + "},\"sessions\":{" + n("open", t.sessions) + "," +
-           n("active", t.active) + "," + n("waiting", t.waiting) + "},\"work\":{" + n("answers", t.answers) + "," +
-           n("tokens", t.written) + "," + n("passes", t.passes) + "," + n("guessed", t.guessed) + "," +
-           n("right", t.right) + "," + n("drafted", t.drafted) + "," + n("drafted_right", t.drafted_right) + "," +
-           n("reused", t.reused) + "}}";
-}
-
-void serve(zd_model* m, Scheduler& scheduler, const Site& site, const std::atomic<bool>& stop) {
-    need(m->text.ready(), "the weight file has no tokenizer");
+void serve(std::unique_ptr<Host> host, const Settings& settings, const Site& site, const std::atomic<bool>& stop) {
     signal(SIGPIPE, SIG_IGN);
     addrinfo hint{}, *list = nullptr;
     hint.ai_socktype = SOCK_STREAM;
     hint.ai_flags = AI_PASSIVE | AI_NUMERICSERV;
-    std::string host = site.host;
-    if (host.size() > 2 && host[0] == '[') host = host.substr(1, host.size() - 2);
-    need(!getaddrinfo(host.c_str(), std::to_string(site.port).c_str(), &hint, &list) && list, "unknown address");
+    std::string at = site.host;
+    if (at.size() > 2 && at[0] == '[') at = at.substr(1, at.size() - 2);
+    need(!getaddrinfo(at.c_str(), std::to_string(site.port).c_str(), &hint, &list) && list, "unknown address");
 
     struct Free {
         addrinfo* p;
@@ -519,6 +678,18 @@ void serve(zd_model* m, Scheduler& scheduler, const Site& site, const std::atomi
     need(door.n >= 0, "no socket");
     setsockopt(door.n, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     need(!bind(door.n, list->ai_addr, list->ai_addrlen) && !listen(door.n, 64), "the address is in use or not allowed");
+    if (!site.page.empty()) {
+#if defined(__APPLE__)
+        const char* const opener = "open";
+#else
+        const char* const opener = "xdg-open";
+#endif
+        char* const words[] = {const_cast<char*>(opener), const_cast<char*>(site.page.c_str()), nullptr};
+        pid_t child;
+        signal(SIGCHLD, SIG_IGN); // nobody waits for it
+        posix_spawnp(&child, opener, nullptr, nullptr, words, environ);
+    }
+    House house(std::move(host), settings, site, !loop);
     std::mutex lock;
     std::condition_variable empty;
     int open = 0;
@@ -545,7 +716,7 @@ void serve(zd_model* m, Scheduler& scheduler, const Site& site, const std::atomi
                 {
                     Line l(c, stop);
                     try {
-                        Desk(m, scheduler, site, l).run();
+                        Desk(house, l).run();
                     } catch (...) {}
                 }
                 std::lock_guard<std::mutex> g(lock);

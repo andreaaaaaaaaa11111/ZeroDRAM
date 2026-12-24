@@ -116,13 +116,13 @@ Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), lim
     thread = std::thread([this] { work(); });
 }
 
-Scheduler::~Scheduler() {
+void Scheduler::end() {
     {
         std::lock_guard<std::mutex> g(lock);
         stop = true;
     }
     wake.notify_all();
-    thread.join();
+    if (thread.joinable()) thread.join();
 }
 
 std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt, Options o, std::string owner) {
@@ -261,6 +261,7 @@ void Scheduler::admit() {
         for (int64_t t : a->tokens) s->push(t);
         a->tokens.clear();
         a->numbers.reused = int(same);
+        a->fed.store(int(same), std::memory_order_relaxed);
         s->answer = a;
         if (!ok) finish(*s, Answer::FAILED, zd_error());
         // Idle conversations are forgotten, the oldest first, when all together are too large.
@@ -537,6 +538,7 @@ void Scheduler::pass() {
             return;
         }
         s.fed += size_t(n);
+        s.answer->fed.store(int(s.fed), std::memory_order_relaxed);
     } else {
         size_t others = 0;
         for (Seat* s : readers) others += s->tokens.size() - s->fed;
@@ -605,7 +607,10 @@ void Scheduler::pass() {
             return;
         }
         spent = now() - start;
-        for (auto& p : piece) p.s->fed += size_t(p.given);
+        for (auto& p : piece) {
+            p.s->fed += size_t(p.given);
+            if (p.s->answer) p.s->answer->fed.store(int(p.s->fed), std::memory_order_relaxed);
+        }
     }
     // The next tokens. If the table of all tokens comes from the disk, one look at it serves all rows. In memory every row
     // takes time, so a look is for the rows that are needed, and for those that probably will be.

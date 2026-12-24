@@ -1,6 +1,8 @@
 // See experts.hpp.
 #include "experts.hpp"
+#include <algorithm>
 #include <cstring>
+#include <numeric>
 
 namespace zd {
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
@@ -25,6 +27,12 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     frame.resize(std::min(size_t(count), 2 * all * size_t(count) / sum + 1));
     buffer = Map(frame.size() * width * size_t(PAGE));
     for (size_t i = frame.size(); i--;) idle.push_back(int(i));
+    std::vector<float> worth(entry.size());
+    for (int i = 0; i < count; i++)
+        worth[size_t(i)] = std::exp2(float(files[i].often()) / 1024) / float(entry[size_t(i)].size);
+    usual.resize(size_t(count));
+    std::iota(usual.begin(), usual.end(), 0);
+    std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
     for (int i = 0; i < READERS; i++) reader.emplace_back([this] { read(); });
 }
 
@@ -42,7 +50,7 @@ void Store::plan(const int* expert, const int* rows, int count) {
     if (!buffer.n) {
         for (int i = 0; i < count; i++)
             if (const ExpertFile& f = files[expert[i]]; !entry[size_t(expert[i])].good)
-                madvise(const_cast<uint8_t*>(base) + f.at, f.bytes, MADV_WILLNEED);
+                madvise(const_cast<uint8_t*>(base) + f.at(), f.bytes, MADV_WILLNEED);
         return;
     }
     if (!count) return;
@@ -56,6 +64,7 @@ void Store::plan(const int* expert, const int* rows, int count) {
             Entry& e = entry[size_t(expert[i])];
             use.add(expert[i], rows ? float(rows[i]) : 1.f);
             e.wishes++;
+            e.count++;
             e.turn = turns++;
             if (e.state != OUT) continue;
             e.state = QUEUED;
@@ -85,7 +94,7 @@ const uint8_t* Store::take(int id) {
     Entry& e = entry[size_t(id)];
     uses.fetch_add(1, std::memory_order_relaxed);
     if (!buffer.n) {
-        const uint8_t* p = base + files[id].at;
+        const uint8_t* p = base + files[id].at();
         if (!e.good) { // more than one thread may find this out
             need(check(id, p), "the weight file is damaged: an expert is wrong");
             std::lock_guard<std::mutex> g(lock);
@@ -202,13 +211,22 @@ bool Store::lend(size_t bytes, bool deep) {
 }
 
 void Store::give(size_t bytes) {
-    std::lock_guard<std::mutex> g(lock);
-    all += (bytes + size_t(PAGE) - 1) / size_t(PAGE);
-    most = int(all / width) - READERS;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        all += (bytes + size_t(PAGE) - 1) / size_t(PAGE);
+        most = int(all / width) - READERS;
+        filled = 0;
+    }
+    work.notify_one();
 }
 
-// Finds a frame for an expert. Called with the lock. force: also takes the place of experts that the pass will need.
-bool Store::reserve(int id, bool force) {
+void Store::map(uint8_t* out) const {
+    std::lock_guard<std::mutex> g(lock);
+    for (const Entry& e : entry) *out++ = uint8_t((!buffer.n || e.state == IN ? 128 : 0) | (e.count & 127));
+}
+
+// Finds a frame for an expert. Called with the lock.
+bool Store::reserve(int id, Claim claim) {
     Entry& e = entry[size_t(id)];
     for (;;) {
         // The free frame whose pages are of most use, then those of the others if they are too many.
@@ -231,18 +249,19 @@ bool Store::reserve(int id, bool force) {
                 return true;
             }
         }
-        const int other = worst();
-        if (other < 0 || (rank(entry[size_t(other)]) >= (e.wishes || e.pins ? 2 : 1) && !force)) return false;
+        const int other = claim == NOBODY ? -1 : worst();
+        if (other < 0 || (rank(entry[size_t(other)]) >= (e.wishes || e.pins ? 2 : 1) && claim != ANYBODY)) return false;
         evict(other);
     }
 }
 
-// The next expert that can be read now. Called with the lock.
-bool Store::next(int& id) {
+// The next expert that can be read now. extra: nobody has asked for it. Called with the lock.
+bool Store::next(int& id, bool& extra) {
+    extra = false;
     if (failed) return false;
     if (!first.empty()) {
         id = first.front();
-        if (!reserve(id, entry[size_t(id)].pins)) return false;
+        if (!reserve(id, entry[size_t(id)].pins ? ANYBODY : IDLE)) return false;
         first.pop_front();
         return true;
     }
@@ -250,8 +269,14 @@ bool Store::next(int& id) {
         id = later.front();
         later.pop_front();
         if (entry[size_t(id)].state != OUT) continue;
-        if (reserve(id, false)) return true;
+        if (reserve(id, IDLE)) return true;
         later.clear();
+    }
+    while (!filling && filled < usual.size()) {
+        id = usual[filled++];
+        if (entry[size_t(id)].state != OUT) continue;
+        if (reserve(id, NOBODY)) return extra = filling = true;
+        filled = usual.size();
     }
     return false;
 }
@@ -260,8 +285,9 @@ void Store::read() {
     std::unique_lock<std::mutex> g(lock);
     for (;;) {
         int id = -1;
+        bool extra = false;
         try {
-            work.wait(g, [&] { return stop || next(id); });
+            work.wait(g, [&] { return stop || next(id, extra); });
         } catch (...) { // no memory
             failed = true;
             done.notify_all();
@@ -276,14 +302,16 @@ void Store::read() {
         g.unlock();
         bool ok = true;
         try {
-            transfer(file, false, p, (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), f.at,
+            transfer(file, false, p, (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), f.at(),
                      "cannot read the weight file");
             ok = known || check(id, p);
         } catch (...) {
             ok = false;
         }
         reads.fetch_add(1, std::memory_order_relaxed);
+        moved.fetch_add(f.bytes, std::memory_order_relaxed);
         g.lock();
+        if (extra) filling = false;
         if (ok) {
             e.good = true;
             e.state = IN;

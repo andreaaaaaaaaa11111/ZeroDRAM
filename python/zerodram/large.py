@@ -1,4 +1,4 @@
-"""Files of large models (kind 2, format 6). Their weights are in blocks of whole numbers with a step of their own
+"""Files of large models (kind 2, format 7). Their weights are in blocks of whole numbers with a step of their own
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
 experts, which stay in the file until a token needs them. See docs/format.md."""
 import json
@@ -12,7 +12,7 @@ import numpy as np
 from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, need, norms, seal, side
 from .core import Error, last_error, library
 
-VERSION = 6
+VERSION = 7
 MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
 PAGE = 16384  # experts start at multiples of this
 VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
@@ -78,6 +78,11 @@ def rotary(positions, speed):
     return np.stack([np.cos(angle), np.sin(angle)]).astype('<f4')
 
 
+def frequency(share):
+    """Shares of all tokens as the file holds them: 16383 for all, 1024 less for half of them, and so on."""
+    return np.clip(np.rint(16383 + 1024 * np.log2(np.maximum(share, 1e-9))), 1, 16383).astype('<i8')
+
+
 def names(tokens, scale, norm=None):
     """What lies before the panels of a token table, and the unit of the scales."""
     c, unit = halves(scale)
@@ -89,7 +94,8 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     """Writes the file of a large model.
 
     m: kv, heads, head (dimensions of a head), hidden, eps, top (experts per token, 0 for ordinary layers) and share:
-    an expert with a smaller share in the result for a token is left out (0: none).
+    an expert with a smaller share in the result for a token is left out (0: none). often [layers, experts], if it is
+    known: the share of the tokens that use an expert, in many kinds of texts.
     speed: see `speeds`.
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
@@ -173,6 +179,8 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
                 b = np.frombuffer(next(experts), 'u1')
                 entries[i] = f.put(b, PAGE), len(b), checksum(b)
             need(next(experts, None) is None, 'too many experts')
+            if m.get('often') is not None:
+                entries['at'] += frequency(m['often']).ravel()
             f.f.seek(directory)
             f.f.write(entries.tobytes())
         size = max(far, (f.at + 1024 + PAGE - 1) // PAGE * PAGE if m['top'] else f.at)

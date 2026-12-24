@@ -143,4 +143,18 @@ private:
 };
 
 constexpr std::string_view THINK = "<think>", THOUGHT = "</think>"; // around thoughts
+
+// Divides an answer into thoughts and the rest while it is written.
+class Thoughts {
+public:
+    // possible: the model writes thoughts. inside: the answer begins in the middle of them.
+    Thoughts(bool possible, bool inside) : state(!possible ? REST : inside ? INSIDE : START) {}
+
+    // Takes the next piece and appends what belongs to each part. end: this was the last piece.
+    void add(std::string_view text, bool end, std::string& thoughts, std::string& rest);
+
+private:
+    enum { START, INSIDE, GAP, REST } state;
+    std::string held; // may be the beginning of a tag
+};
 } // namespace zd

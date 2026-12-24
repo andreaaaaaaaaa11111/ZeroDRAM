@@ -1,4 +1,4 @@
-constexpr char PAGE_HTML[]=R"page(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroDRAM</title><style>
+R"page(<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZeroDRAM</title><style>
 :root{color-scheme:light dark;--line:#8884;--mine:#0a84ff;--soft:#8882}*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column;max-width:820px;margin:auto}
 header{display:flex;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}header b{flex:1}#state{font-size:13px;opacity:.7}main{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
 .m{padding:10px 14px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:85%}.user{align-self:flex-end;background:var(--mine);color:#fff}.assistant{align-self:flex-start;background:var(--soft)}.note{font-size:12px;opacity:.65;margin-top:-6px}
@@ -14,4 +14,4 @@ try{const r=await fetch('/v1/chat/completions',{method:'POST',headers:head(),sig
 const d=r.body.pipeThrough(new TextDecoderStream).getReader();let rest='';for(;;){const {done,value}=await d.read();if(done)break;rest+=value;let i;while((i=rest.indexOf('\n\n'))>=0){const l=rest.slice(6,i);rest=rest.slice(i+2);if(l=='[DONE]')continue;const j=JSON.parse(l);if(j.error)throw new Error(j.error.message);if(j.usage)use=j.usage;const c=j.choices[0]?.delta?.content;if(c){t=t||performance.now();all+=c;box.textContent=all;$('log').scrollTop=1e9}}}
 if(use)show('note',use.completion_tokens+' tokens, '+Math.round((use.completion_tokens-1)/Math.max(1e-3,(performance.now()-t)/1000))+' per second')}catch(x){if(x.name!='AbortError')show('note',x.message)}
 mine.push({role:'assistant',content:all});stop=null;$('go').textContent='Send';state()};state();
-</script></body></html>)page";
+</script></body></html>)page"

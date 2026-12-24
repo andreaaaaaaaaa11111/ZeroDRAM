@@ -797,7 +797,8 @@ def run(files, S, train, test, names, o):
                           zb=g(fb.zero[0] * fb.a[0]), ao=g(fo.a), zo=g(fo.zero * fo.a), n2=g(L.n2 * common[0]),
                           z2=g(mean * common[0]), kn=g(L.kn), sink=g(L.sink), ha=[g(x) for x in L.HA],
                           hf=[g(x) for x in L.HF], bias=None if L.bias is None else g(L.bias),
-                          hash=None if L.hash is None else L.hash.to(torch.uint8).cpu().numpy())
+                          hash=None if L.hash is None else L.hash.to(torch.uint8).cpu().numpy(),
+                          often=g(s['uses'] / S['N']))
             if L.kind:
                 record.update(cn=g(L.cn), place=g(L.place))
             if L.kind == 4:

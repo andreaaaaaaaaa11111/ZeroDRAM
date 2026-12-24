@@ -1,6 +1,7 @@
 // The experts of a large model. A token needs only a few of them in every layer, so they stay in the file, and a buffer
 // of limited size holds those that are used most. The buffer consists of frames with room for any expert, but only the
 // pages that an expert needs take memory: nothing has to move, and a frame that gets the next expert keeps its pages.
+// While there is room and no pass waits for the disk, the experts come that are used most in all kinds of texts.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
@@ -45,14 +46,19 @@ public:
         return all * size_t(PAGE);
     }
 
+    // For every expert whether it is in memory (128) and how many passes have used it, modulo 128. With this order of
+    // the experts in the file, [layers][experts].
+    void map(uint8_t* out) const;
+
     // Memory for something that every pass needs, in place of the experts that are used least: how many bytes there can
     // be, and taking some of them, which must not happen during a pass. False: there are not so many. Then the way back.
     size_t spare(bool deep = false) const;
     bool lend(size_t bytes, bool deep = false);
     void give(size_t bytes);
 
-    // Experts that were taken, those that were read from the file, and those that somebody had to wait for.
-    std::atomic<int64_t> uses{0}, reads{0}, waits{0};
+    // Experts that were taken, those that were read from the file, the bytes of these, and those that somebody had to
+    // wait for.
+    std::atomic<int64_t> uses{0}, reads{0}, moved{0}, waits{0};
 
     // One read at a time nearly reaches the full speed of a disk, as experts are large. More would only delay the one that
     // is needed first.
@@ -67,6 +73,7 @@ private:
         std::atomic<State> state{OUT};
         bool good = false;  // its checksum was right
         bool hope = false;  // foreseen, and its layer has not come yet
+        uint8_t count = 0;  // of the passes that used it
         uint16_t pins = 0, wishes = 0;
         uint32_t turn = 0;  // its place in the plan
         uint32_t size = 0;  // pages
@@ -82,11 +89,14 @@ private:
 
     uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
 
+    // Whom a new expert may replace: nobody, those that the pass does not need, or everybody who is not in use.
+    enum Claim { NOBODY, IDLE, ANYBODY };
+
     void shrink(int f, size_t size);
     int worst() const;
     void evict(int id);
-    bool reserve(int id, bool force);
-    bool next(int& id);
+    bool reserve(int id, Claim);
+    bool next(int& id, bool& extra);
     void read();
 
     int file;
@@ -105,6 +115,9 @@ private:
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful
     std::vector<int> hopes;
+    std::vector<int> usual; // all experts, those with the most uses for their size first
+    size_t filled = 0;      // so many of them have been looked at. All: there is no more room
+    bool filling = false;   // one reader takes care of them, so another one is free for the pass
     mutable std::mutex lock;
     std::condition_variable work, done;
     bool stop = false, failed = false;

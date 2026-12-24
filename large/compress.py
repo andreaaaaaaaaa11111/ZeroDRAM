@@ -805,6 +805,8 @@ class Output:
         start, m = time.time(), pickle.load(open(f'{self.folder}/whole.pickle', 'rb'))
         count = len([x for x in os.listdir(self.folder) if x.endswith('.pickle')]) - 1
         layers = m['layers'] = [pickle.load(open(f'{self.folder}/{i}.pickle', 'rb')) for i in range(count)]
+        if 'often' in layers[0]:
+            m['often'] = np.stack([l['often'] for l in layers])
         new = {k: v.numpy() for k, v in torch.load(o.tuned).items()} if o.tuned else None
         note = dict(kind='large', source=o.name or os.path.basename(o.model), license=o.license, origin=o.origin,
                     changes='weights rounded and fitted anew', options=m['note'] | dict(tuned=bool(new)))
@@ -1076,6 +1078,7 @@ def compress(files, S, train, test, names, o):
                 record['zd'] = zd
             else:
                 record['m'].append(fr.parts())
+                record['often'] = f(s['uses'] / S.S['N'])
             out.layer(i, record, blobs if L.R is not None else ())
         if o.tune:
             saving.result()

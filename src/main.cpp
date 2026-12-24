@@ -1,19 +1,20 @@
 // The zerodram program.
 #include "json.hpp"
-#include "cipher.hpp"
 #include "server.hpp"
 #include <csignal>
 #include <cstdio>
-#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
+#include <sys/stat.h>
+#include <unistd.h>
 using namespace zd;
 
 namespace {
 constexpr char HELP[] = R"(zerodram chat  MODEL [options]          talk in the terminal
 zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from standard input
-zerodram serve MODEL [options]          OpenAI-style server and a chat page, for this computer only
+zerodram serve MODEL [options]          chat in the browser, and an OpenAI-style server, for this computer only.
+                                        The page can open the other models of the folder. MODEL: may be a folder
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -34,11 +35,13 @@ zerodram version
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
+--think           models that leave the choice: the answer begins with thoughts
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering
 --port N (8080)   --host ADDRESS (127.0.0.1)          --sessions N (8)  --cache MB (1024)
                   serve: conversations at once, memory for all of them. ZERODRAM_KEY: key that clients must send
+--open            serve: opens the page in the browser
 --json            run, bench, info: for programs
 )";
 std::atomic<bool> stopped{false};
@@ -50,14 +53,11 @@ struct Usage {
 };
 
 struct Arguments {
-    std::string command, model, draft, system, text;
+    std::string command, system, text;
+    Settings settings;
     Options o;
-    Scheduler::Limits limits;
     Site site;
-    int threads = 0, gpu = -1;
-    int64_t memory = 0, gpu_memory = 0;
-    double skip = 0;
-    bool raw = false, json = false, seeded = false, ram = false;
+    bool raw = false, json = false, seeded = false, think = false, open = false;
 
     Arguments(int n, char** v) {
         std::vector<std::string> free;
@@ -94,12 +94,20 @@ struct Arguments {
                 json = true;
                 continue;
             }
+            if (k == "--think") {
+                think = true;
+                continue;
+            }
+            if (k == "--open") {
+                open = true;
+                continue;
+            }
             if (k == "--ram-only") {
-                ram = true;
+                settings.ram = true;
                 continue;
             }
             if (k == "--gpu") {
-                gpu = 0;
+                settings.gpu = 0;
                 continue;
             }
             std::string x;
@@ -111,21 +119,21 @@ struct Arguments {
             else
                 throw Usage{k + " needs a value"};
             if (k == "--memory")
-                memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+                settings.memory = int64_t(number(k, x, 1, 1e6) * 1e6);
             else if (k == "--gpu") // with a number
-                gpu = int(number(k, x, 0, 63));
+                settings.gpu = int(number(k, x, 0, 63));
             else if (k == "--gpu-memory")
-                gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+                settings.gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
             else if (k == "--skip")
-                skip = number(k, x, 0, .12);
+                settings.skip = number(k, x, 0, .12);
             else if (k == "--threads")
-                threads = int(number(k, x, 1, 64));
+                settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
-                limits.context = int(number(k, x, 16, 1 << 20));
+                settings.limits.context = int(number(k, x, 16, 1 << 20));
             else if (k == "--system")
                 system = x;
             else if (k == "--draft")
-                draft = x;
+                settings.draft = x;
             else if (k == "--temperature")
                 o.temperature = number(k, x, 0, 2);
             else if (k == "--top-p")
@@ -144,9 +152,9 @@ struct Arguments {
             else if (k == "--host")
                 site.host = x;
             else if (k == "--sessions")
-                limits.sessions = int(number(k, x, 1, 128));
+                settings.limits.sessions = int(number(k, x, 1, 128));
             else if (k == "--cache")
-                limits.cache = int64_t(number(k, x, 1, 1e6) * 1e6);
+                settings.limits.cache = int64_t(number(k, x, 1, 1e6) * 1e6);
             else
                 throw Usage{"unknown option " + k};
         }
@@ -156,10 +164,10 @@ struct Arguments {
         }
         command = free[0];
         if (free.size() < 2) throw Usage{"which weight file?"};
-        model = free[1];
+        settings.model = free[1];
         for (size_t i = 2; i < free.size(); i++) text += (i > 2 ? " " : "") + free[i];
         if (!text.empty() && command != "run") throw Usage{"unexpected " + free[2]};
-        if (!draft.empty() && (command == "info" || command == "bench"))
+        if (!settings.draft.empty() && (command == "info" || command == "bench"))
             throw Usage{"--draft is for chat, run and serve"};
     }
 };
@@ -170,41 +178,34 @@ std::string size(int64_t b) {
     return s;
 }
 
-int64_t file_size(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    return f ? int64_t(f.tellg()) : 0;
+std::vector<int64_t> prompt(const zd_model* m, const Arguments& a, std::vector<Message> talk) {
+    if (!a.system.empty()) talk.insert(talk.begin(), {"system", a.system});
+    return m->text.prompt(talk, a.think);
 }
 
-// Memory of this computer, 0 if it is not known.
-int64_t installed() {
-    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
-    return pages > 0 && page > 0 ? int64_t(pages) * page : 0;
-}
-
-struct Message {
-    std::string role, text;
-};
-
-std::vector<int64_t> prompt(const zd_model* m, const std::string& system, const std::vector<Message>& v) {
-    std::vector<int64_t> t;
-    if (system.empty())
-        m->text.begin(t);
-    else
-        m->text.message("system", system, t);
-    for (auto& x : v) m->text.message(x.role, x.text, t);
-    m->text.answer(t);
-    return t;
-}
-
-// Writes an answer to standard output, until it ends or the user interrupts it.
-Answer::State write(Answer& a, std::string* all) {
+// Writes an answer to standard output, until it ends or the user interrupts it. A person sees thoughts in grey.
+Answer::State write(const zd_model* m, const Arguments& options, Answer& a, std::string* all) {
+    const bool colours = isatty(1);
+    Thoughts divide(m->text.thinks() && !options.raw, m->text.inside(options.think));
+    bool grey = false;
     for (std::string s;; s.clear()) {
         const auto state = a.read(s, 100);
         if (stopped.exchange(false)) a.cancel();
-        const std::string t = valid(s);
+        if (all) *all += s;
+        std::string t = valid(s);
+        if (colours) {
+            std::string thoughts, rest;
+            divide.add(t, state != Answer::OPEN, thoughts, rest);
+            t = (thoughts.empty() || grey ? "" : "\033[2m") + thoughts;
+            grey |= !thoughts.empty();
+            if (grey && (!rest.empty() || state != Answer::OPEN)) {
+                t += rest.empty() ? "\033[0m" : "\033[0m\n\n";
+                grey = false;
+            }
+            t += rest;
+        }
         std::fwrite(t.data(), 1, t.size(), stdout);
         std::fflush(stdout);
-        if (all) *all += s;
         if (state != Answer::OPEN) return state;
     }
 }
@@ -221,16 +222,15 @@ void memory(zd_model* m, Scheduler& s, FILE* f) {
                  size(t.cache).c_str(), m->spill ? " in an encrypted temporary file" : "");
 }
 
-int chat(zd_model* m, zd_model* d, Arguments& a) {
-    Scheduler::Limits l = a.limits;
-    l.sessions = 1;
-    Scheduler s(m, l, d);
+int chat(Host& h, Arguments& a) {
+    zd_model* m = h.model.get();
+    Scheduler& s = *h.scheduler;
     std::vector<Message> talk;
     const bool person = isatty(0);
     if (person)
         std::fprintf(stderr,
                      "%s\nCtrl-C stops an answer. /reset starts again, /memory shows the memory, /exit leaves.\n",
-                     a.site.name.c_str());
+                     h.name.c_str());
     for (std::string line;;) {
         if (person) {
             std::fputs("\n> ", stderr);
@@ -253,7 +253,7 @@ int chat(zd_model* m, zd_model* d, Arguments& a) {
         talk.push_back({"user", line});
         std::vector<int64_t> p;
         // Forget the oldest question and answer.
-        while ((p = prompt(m, a.system, talk)).size() + std::min(a.o.limit, s.context() / 4) >= size_t(s.context()) &&
+        while ((p = prompt(m, a, talk)).size() + size_t(std::min(a.o.limit, s.context() / 4)) >= size_t(s.context()) &&
                talk.size() > 1)
             talk.erase(talk.begin(), talk.begin() + std::min<int64_t>(2, int64_t(talk.size()) - 1));
         Options o = a.o;
@@ -261,7 +261,7 @@ int chat(zd_model* m, zd_model* d, Arguments& a) {
         std::string text;
         try {
             const auto x = s.ask(std::move(p), o);
-            const auto state = write(*x, &text);
+            const auto state = write(m, a, *x, &text);
             const auto& n = x->numbers;
             std::fputs("\n", stdout);
             if (state == Answer::FAILED)
@@ -282,21 +282,20 @@ int chat(zd_model* m, zd_model* d, Arguments& a) {
     }
 }
 
-int run(zd_model* m, zd_model* d, Arguments& a) {
+int run(Host& h, Arguments& a) {
+    zd_model* m = h.model.get();
+    Scheduler& s = *h.scheduler;
     if (a.text.empty()) {
-        std::stringstream s;
-        s << std::cin.rdbuf();
-        a.text = s.str();
+        std::stringstream all;
+        all << std::cin.rdbuf();
+        a.text = all.str();
     }
     need(!a.text.empty(), "nothing to answer");
-    Scheduler::Limits l = a.limits;
-    l.sessions = 1;
-    Scheduler s(m, l, d);
     std::vector<int64_t> p;
     if (a.raw)
         m->text.encode(valid(a.text), false, p);
     else
-        p = prompt(m, a.system, {{"user", valid(a.text)}});
+        p = prompt(m, a, {{"user", valid(a.text)}});
     Options o = a.o;
     if (!a.seeded) o.seed = std::random_device{}();
     const auto x = s.ask(std::move(p), o);
@@ -325,7 +324,7 @@ int run(zd_model* m, zd_model* d, Arguments& a) {
             (long long)footprint_peak(m), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
         return state == Answer::FAILED;
     }
-    const auto state = write(*x, nullptr);
+    const auto state = write(m, a, *x, nullptr);
     std::fputs("\n", stdout);
     if (state == Answer::FAILED) {
         std::fprintf(stderr, "zerodram: %s\n", x->error.c_str());
@@ -334,41 +333,22 @@ int run(zd_model* m, zd_model* d, Arguments& a) {
     return state == Answer::CANCELLED ? 130 : 0;
 }
 
-int server(zd_model* m, zd_model* d, Arguments& a) {
-    if (const char* k = std::getenv("ZERODRAM_KEY")) a.site.key = k;
-    a.site.defaults = a.o;
-    Scheduler s(m, a.limits, d);
-    std::fprintf(stderr, "%s\nhttp://%s:%d  (chat page and /v1/chat/completions). Ctrl-C ends.\n", a.site.name.c_str(),
-                 a.site.host == "0.0.0.0" ? "localhost" : a.site.host.c_str(), a.site.port);
-    serve(m, s, a.site, stopped);
-    return 0;
-}
-
-constexpr const char* KIND_NAME[] = {"exact", "compact", "large"};
-
-int info(zd_model* m, const Arguments& a) {
+int info(Host& host, const Arguments& a) {
+    zd_model* m = host.model.get();
     const auto& h = m->h;
     if (a.json) {
-        std::printf(
-            "{\"file\":%s,\"kind\":\"%s\",\"storage\":\"%s\",\"bytes\":%lld,\"layers\":%lld,\"dim\":%lld,\"vocab\":%"
-            "lld,\"positions\":%lld,\"tokenizer\":%s,\"guesses\":%u,\"note\":%s}\n",
-            quote(a.model).c_str(), KIND_NAME[h.kind], h.storage ? "coded" : "plain", (long long)h.bytes,
-            (long long)h.layers, (long long)h.dim, (long long)h.vocab, (long long)h.positions,
-            m->text.ready() ? "true" : "false", m->guesses.entries, m->note.empty() ? "null" : m->note.c_str());
+        std::puts(describe(*m, a.settings.model).c_str());
         return 0;
     }
-    const double heads = double((h.heads + h.kv) * m->hd), E = double(h.experts),
-                 weights = double(h.dim) * double(h.vocab) * (h.first.tree ? 2 : 1) +
-                           double(h.layers) * double(h.dim) *
-                               (2 * heads + 3 * double(h.hidden) * (E > 0 ? E : 1) + E);
     int64_t v[13];
     zd_info(m, v);
     std::printf(
         "%s\n%s weights, %s storage: %s, %.2f bits per weight (%.1f million weights)\n%lld layers of %lld dimensions, "
         "%lld tokens, up to %lld positions\none conversation: %s%.0f bytes per token\nkernels: %s. checksum verified\n",
-        a.model.c_str(), h.kind ? KIND_NAME[h.kind] : "exact INT8", h.storage ? "coded" : "plain", size(h.bytes).c_str(),
-        double(h.bytes) * 8 / weights, weights / 1e6, (long long)h.layers, (long long)h.dim, (long long)h.vocab,
-        (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32, m->isa->name);
+        a.settings.model.c_str(), h.kind ? KIND_NAME[h.kind] : "exact INT8", h.storage ? "coded" : "plain",
+        size(h.bytes).c_str(), double(h.bytes) * 8 / weights(h), weights(h) / 1e6, (long long)h.layers,
+        (long long)h.dim, (long long)h.vocab, (long long)h.positions, h.kind ? "" : "about ", double(v[9]) / 32,
+        m->isa->name);
     if (h.experts)
         std::printf("%lld experts in every layer, a token uses %s%lld of them\n", (long long)h.experts,
                     m->skip > 0 ? "up to " : "", (long long)h.top);
@@ -379,8 +359,9 @@ int info(zd_model* m, const Arguments& a) {
     return 0;
 }
 
-int bench(zd_model* m, const Arguments& a, double opening) {
-    const int context = int(std::min<int64_t>(m->h.positions, a.limits.context ? a.limits.context : 2048)),
+int bench(Host& host, const Arguments& a) {
+    zd_model* m = host.model.get();
+    const int limit = a.settings.limits.context, context = int(std::min<int64_t>(m->h.positions, limit ? limit : 2048)),
               D = int(m->h.dim);
     std::vector<int64_t> t(static_cast<size_t>(context));
     std::vector<float> h(static_cast<size_t>(D));
@@ -442,7 +423,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "\"token_ms_at_32\":%.3f,\"token_ms_at_%d\":%.3f,\"process_bytes\":%lld,\"process_peak\":%lld,\"weights_"
             "file\":%lld,\"weights_held\":%lld,\"cache_bytes\":%lld,\"cache_on_disk\":%lld,\"experts\":%lld,\"experts_read\":"
             "%lld,\"gpu_bytes\":%lld,\"experts_copied\":%lld}\n",
-            quote(a.model).c_str(), zd_tier(m), m->threads, opening * 1e3, n, prompt, early, n, late,
+            quote(a.settings.model).c_str(), zd_tier(m), m->threads, host.opening * 1e3, n, prompt, early, n, late,
             (long long)footprint(), (long long)footprint_peak(m), (long long)v[0], (long long)v[5], (long long)cache,
             (long long)zd_filed(s), (long long)v[8], (long long)v[9], (long long)v[10], (long long)v[11]);
     else
@@ -450,7 +431,7 @@ int bench(zd_model* m, const Arguments& a, double opening) {
             "%s, %d threads, %s kernels\nopen and verify     %8.1f ms\nprompt, %4d tokens %8.1f ms  %7.0f tokens per "
             "second\nnext token at %5d %8.2f ms  %7.0f\nnext token at %5d %8.2f ms  %7.0f\nmemory of the process %s, "
             "at most %s\nweights in memory %s, conversation %s%s\n",
-            a.site.name.c_str(), m->threads, zd_tier(m), opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
+            host.name.c_str(), m->threads, zd_tier(m), host.opening * 1e3, n, prompt, n / prompt * 1e3, 32, early,
             1e3 / early, n, late, 1e3 / late, size(footprint()).c_str(),
             footprint_peak(m) < 0 ? "unknown" : size(footprint_peak(m)).c_str(),
             v[5] ? (size(v[5]) + " of " + size(v[0])).c_str()
@@ -462,6 +443,47 @@ int bench(zd_model* m, const Arguments& a, double opening) {
     if (!a.json && v[10]) std::printf("memory of the GPU %s\n", size(v[10]).c_str());
     return 0;
 }
+// Says which limit is used, if it is not the one that was asked for.
+void tell(const Host& h, int64_t asked) {
+    if (h.chosen)
+        std::fprintf(stderr,
+                     "zerodram: the weights (%s) are large for this computer, so %s of its memory are used. "
+                     "--memory changes this\n",
+                     size(h.model->h.bytes).c_str(), size(h.settings.memory).c_str());
+    else if (h.settings.memory > asked)
+        std::fprintf(stderr,
+                     "zerodram: %s is the smallest possible limit here and is used. Fewer --threads%s need less\n",
+                     size(h.settings.memory).c_str(), h.settings.limits.sessions > 1 ? " and --sessions" : "");
+}
+
+int server(Arguments& a) {
+    if (const char* k = std::getenv("ZERODRAM_KEY")) a.site.key = k;
+    a.site.defaults = a.o;
+    std::string& path = a.settings.model;
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    std::unique_ptr<Host> h;
+    if (struct stat s; !stat(path.c_str(), &s) && S_ISDIR(s.st_mode)) {
+        a.site.folder = path;
+        const auto all = weight_files(path);
+        need(!all.empty(), "there is no weight file in this folder");
+        path = all.size() == 1 ? path + "/" + all[0].file : "";
+    } else {
+        const size_t slash = path.rfind('/');
+        a.site.folder = slash == path.npos ? "." : slash ? path.substr(0, slash) : "/";
+    }
+    if (!path.empty()) {
+        const int64_t asked = a.settings.memory;
+        h = std::make_unique<Host>(a.settings, a.settings.limits.sessions);
+        tell(*h, asked);
+        h->work();
+    }
+    const std::string page = "http://" + (a.site.host == "0.0.0.0" ? "localhost" : a.site.host) + ":" + std::to_string(a.site.port);
+    std::fprintf(stderr, "%s\n%s  (chat page and /v1/chat/completions). Ctrl-C ends.\n",
+                 h ? h->name.c_str() : a.site.folder.c_str(), page.c_str());
+    if (a.open) a.site.page = page;
+    serve(std::move(h), a.settings, a.site, stopped);
+    return 0;
+}
 } // namespace
 
 int main(int n, char** v) {
@@ -471,65 +493,24 @@ int main(int n, char** v) {
             std::fputs(a.command == "help" ? HELP : "zerodram " ZD_VERSION "\n", stdout);
             return 0;
         }
-        int (*f)(zd_model*, zd_model*, Arguments&) = nullptr;
-        if (a.command == "chat")
-            f = chat;
-        else if (a.command == "run")
-            f = run;
-        else if (a.command == "serve")
-            f = server;
-        else if (a.command != "info" && a.command != "bench")
+        const bool serves = a.command == "serve", talks = a.command == "chat" || a.command == "run";
+        if (!serves && !talks && a.command != "info" && a.command != "bench")
             throw Usage{"unknown command " + a.command};
         struct sigaction act{};
         act.sa_handler = on_signal;
         sigaction(SIGINT, &act, nullptr);
         sigaction(SIGTERM, &act, nullptr);
-        constexpr int64_t OWN = 3000000; // code, stacks, heap
-        const int talks = a.command == "serve" ? a.limits.sessions : 1;
-        if (const int64_t half = installed() / 2, all = file_size(a.model);
-            !a.memory && a.gpu < 0 && a.command != "info" && half && all > half) {
-            a.memory = half;
-            a.ram |= !Cipher::usable();
-            std::fprintf(stderr,
-                         "zerodram: the weights (%s) are large for this computer, so %s of its memory are used. "
-                         "--memory changes this\n",
-                         size(all).c_str(), size(half).c_str());
-        }
-        const int flags = a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0;
-        int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
-        // What is left goes to the draft model first, which reads its weights for every token of a guess.
-        if (large && !a.draft.empty()) {
-            const int64_t x = least_memory(a.model.c_str(), a.threads, flags, talks);
-            need(x >= 0, zd_error());
-            const int64_t y = least_memory(a.draft.c_str(), a.threads, flags, talks);
-            need(y >= 0, zd_error());
-            small = y + std::max<int64_t>(0, std::min<int64_t>(large - x - y, file_size(a.draft)));
-            large = std::max<int64_t>(1, large - small);
-        }
-        using Handle = std::unique_ptr<zd_model, void (*)(zd_model*)>;
-        const auto load = [&](const std::string& path, int64_t limit) {
-            // A small draft model computes on the CPU.
-            const int gpu = path == a.model ? a.gpu : -1;
-            Handle h(open_model(path.c_str(), a.threads, flags, limit, talks, gpu, a.gpu_memory), zd_close);
-            need(h != nullptr, zd_error());
-            return h;
-        };
-        const double start = now();
-        const Handle m = load(a.model, large);
-        const double opening = now() - start;
-        if (a.skip > 0) need(!zd_skip(m.get(), float(a.skip)), zd_error());
-        const Handle d = a.draft.empty() ? Handle(nullptr, zd_close) : load(a.draft, small);
-        if (const int64_t least = OWN + m->least + (d ? d->least : 0); a.memory && m->feed && least > a.memory)
-            std::fprintf(stderr,
-                         "zerodram: %s is the smallest possible limit here and is used. Fewer --threads%s need less\n",
-                         size(least).c_str(), talks > 1 ? " and --sessions" : "");
-        const size_t slash = a.model.rfind('/');
-        a.site.name = slash == std::string::npos ? a.model : a.model.substr(slash + 1);
-        if (const size_t e = a.site.name.rfind(".zdram"); e != std::string::npos && e) a.site.name.resize(e);
-        if (a.command == "info") return info(m.get(), a);
-        if (a.command == "bench") return bench(m.get(), a, opening);
-        need(m->text.ready(), "the weight file has no tokenizer");
-        return f(m.get(), d.get(), a);
+        if (serves) return server(a);
+        if (a.command == "info") a.settings.gpu = -1;
+        a.settings.limits.sessions = 1;
+        const int64_t asked = a.settings.memory;
+        Host h(a.settings, 1);
+        tell(h, asked);
+        if (a.command == "info") return info(h, a);
+        if (a.command == "bench") return bench(h, a);
+        need(!a.think || h.model->text.choice(), "--think is for models that leave the choice");
+        h.work();
+        return a.command == "chat" ? chat(h, a) : run(h, a);
     } catch (const Usage& e) {
         std::fprintf(stderr, "zerodram: %s\n\n%s", e.text.c_str(), HELP);
         return 2;

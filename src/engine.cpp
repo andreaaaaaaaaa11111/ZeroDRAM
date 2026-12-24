@@ -1926,7 +1926,8 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
          "cannot read the weight file");
     std::memcpy(&h, top, sizeof h);
     const bool large = h.kind == 2;
-    need(!std::memcmp(h.magic, "ZDARBOR", 8) && h.version == (large ? 6 : 5) && h.kind >= 0 && h.kind <= 2 &&
+    need(!std::memcmp(h.magic, "ZDARBOR", 8) && (large ? h.version == 6 || h.version == 7 : h.version == 5) &&
+             h.kind >= 0 && h.kind <= 2 &&
              h.storage >= 0 && h.storage <= (large ? 0 : 1),
          "not a ZeroDRAM weight file of this version");
     compact = h.kind != 0;
@@ -2058,7 +2059,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         expert = at<ExpertFile>(h.expert);
         for (int64_t i = 0; i < h.layers * E; i++) {
             const ExpertFile& y = expert[i];
-            need(y.at >= h.far && y.at % PAGE == 0 && y.bytes <= h.bytes - y.at, DAMAGED);
+            need(y.at() >= h.far && (h.version > 6 || !y.often()) && y.bytes <= h.bytes - y.at(), DAMAGED);
             largest = std::max<int64_t>(largest, y.bytes);
             area += (y.bytes + SPARE + PAGE - 1) / PAGE * PAGE;
         }
@@ -2070,13 +2071,12 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         seat = {base + h.seat, wide};
         for (int64_t i = 0; i < h.vocab; i++) need(seat[i] < uint32_t(h.vocab), DAMAGED);
         for (int i = 1; i < first.t.panels; i++) need(first.start(i) > first.start(i - 1), DAMAGED);
-        first.end = E ? expert->at : h.bytes;
+        first.end = E ? expert->at() : h.bytes;
         need(first.unit > 0 && first.end > first.start(first.t.panels - 1) && first.end <= h.bytes, DAMAGED);
     }
     if (h.text) {
         inside(h.text, sizeof(NamedFile), 8);
-        const int64_t n = at<NamedFile>(h.text)->mark == -1 ? at<NamedFile>(h.text)->bytes
-                                                             : at<TextFile>(h.text)->bytes;
+        const int64_t n = at<NamedFile>(h.text)->mark < 0 ? at<NamedFile>(h.text)->bytes : at<TextFile>(h.text)->bytes;
         inside(h.text, n, 8);
         text.open(at<uint8_t>(h.text), n, h.vocab);
     }

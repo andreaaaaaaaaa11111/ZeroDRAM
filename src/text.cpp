@@ -471,4 +471,36 @@ std::vector<int64_t> Text::prompt(const std::vector<Message>& talk, bool think) 
     add(before[think && choice()]);
     return out;
 }
+
+void Thoughts::add(std::string_view text, bool end, std::string& thoughts, std::string& rest) {
+    held += text;
+    if (state == START) {
+        const size_t i = std::min(held.size(), held.find_first_not_of(" \n")), n = std::min(held.size() - i, THINK.size());
+        const bool same = !held.compare(i, n, THINK, 0, n);
+        if (same && n < THINK.size() && !end) return;
+        state = same && n == THINK.size() ? INSIDE : REST;
+        if (state == INSIDE) held.erase(0, i + n);
+    }
+    if (state == INSIDE) {
+        size_t n = held.find(THOUGHT);
+        if (n != held.npos) {
+            thoughts.append(held, 0, n);
+            held.erase(0, n + THOUGHT.size());
+            state = GAP;
+        } else {
+            n = end ? 0 : std::min(held.size(), THOUGHT.size() - 1);
+            while (n && held.compare(held.size() - n, n, THOUGHT, 0, n)) n--;
+            thoughts.append(held, 0, held.size() - n);
+            held.erase(0, held.size() - n);
+            return;
+        }
+    }
+    if (state == GAP) { // without the empty lines after the thoughts
+        held.erase(0, held.find_first_not_of('\n'));
+        if (held.empty()) return;
+        state = REST;
+    }
+    rest += held;
+    held.clear();
+}
 } // namespace zd
