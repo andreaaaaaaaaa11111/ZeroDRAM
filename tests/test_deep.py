@@ -11,6 +11,7 @@ import synthetic
 import zerodram as zd
 from test_engine import WAYS, largest_error, opened, same, tokens
 from test_server import Server
+from zerodram.large import expert, write_large
 from zerodram.text import deepseek, named
 
 
@@ -59,6 +60,29 @@ class Deep(unittest.TestCase):
             o = np.empty((n // 32, k // 4, 32, 4), 'i2')
             self.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
             self.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
+
+    def test_small_scales(self):
+        """See the test of the same name in test_files.py."""
+        path = Path(self.folder.name) / 'small.zdram'
+        m, rng = synthetic.deep(path, 5), np.random.default_rng(0)
+        want, smaller = path.read_bytes(), lambda: 2.**-rng.integers(15, 30)
+
+        def shrink(matrix, f):
+            w, kind, scale, bias = matrix
+            return w, kind, scale.astype('d') / f, bias
+
+        experts, each = iter(m['experts']), []
+        for l in m['layers']:
+            for i, matrices in (2, [0]), (6, [1]), (8, range(2, 10)), (4, [11]):
+                f = smaller()
+                l['half'][i:i + 2] = (x.astype('d') * f for x in l['half'][i:i + 2])
+                for j in matrices:
+                    l['m'][j] = shrink(l['m'][j], f)
+            for _ in range(m['count'] + 1):
+                (gate, down, mean), u = next(experts), smaller()
+                each.append(expert(shrink(gate, f), shrink(down, u), mean * u))
+        write_large(path, m, each, 1024)
+        self.assertEqual(path.read_bytes(), want)
 
     def test_same_bits(self):
         """A token gets the same state in every way to come to it: alone, in a prompt, next to other texts, after a cut,
