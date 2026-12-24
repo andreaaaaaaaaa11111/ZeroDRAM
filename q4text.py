@@ -50,7 +50,7 @@ with zd.Model('/content/words.zdram', 1) as m:
         if not think:
             return m.chat(chat).tolist()
         return m.encode(filled(nine, system, [(c['role'], c['content']) for c in chat], True), special=True).tolist()
-    tok = AutoTokenizer.from_pretrained(model, trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(model + '/tokenizer-compat')
     U, A, Y = (lambda r: lambda c: dict(role=r, content=c))('user'), (lambda c: dict(role='assistant', content=c)), \
         (lambda c: dict(role='system', content=c))
     for chat in ([U('Ciao')], [Y('Be brief.'), U('Hi')], [U('a'), A('b'), U('c')], [Y('x'), U('a <think> b'), A('b'), U('c\n')]):
