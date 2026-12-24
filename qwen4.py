@@ -457,14 +457,15 @@ def texts(o):
     np.savez(o.out, train=train, test=np.concatenate(test), names=np.array(kinds))
 
 
-def check(files, ids, names, layers=0):
+def check(files, ids, names, layers=0, half=torch.bfloat16):
     net, start, T = Net(files.config, ids.shape[1]), time.time(), ids.shape[1]
-    e = Grams(files).fetch(Grams(files).rows(ids)).flatten(2).flatten(0, 1)
+    e = Grams(files)
+    e = e.fetch(e.rows(ids)).flatten(2).flatten(0, 1)
     ids = torch.as_tensor(ids, device=dev).long().flatten()
-    H = files(P + 'embed_tokens.weight')[ids][:, None].repeat(1, B, 1).bfloat16()
+    H = files(P + 'embed_tokens.weight')[ids][:, None].repeat(1, B, 1).to(half)
     for i, L in Loader(files, net, range(layers or net.count)):
         for s in chunks(len(ids), 8 * T):
-            H[s] = net.layer(L, H[s].float(), e[s].to(dev).float() if L.K is not None else None).bfloat16()
+            H[s] = net.layer(L, H[s].float(), e[s].to(dev).float() if L.K is not None else None).to(half)
         if i % 8 == 0 or i + 1 == net.count:
             log(f'layer {i}: {H.float().square().mean().sqrt():.3f}, {time.time() - start:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB')
     end, head = Gate(files, P + 'hyper_connection_mixer.', False).cuda(), files('lm_head.weight').float()
@@ -954,10 +955,11 @@ def main():
     p.add_argument('--every', type=int, default=1, help='layers between tests')
     p.add_argument('--keep', help='the last states of the test texts, written by run')
     p.add_argument('--out', help='the file')
+    p.add_argument('--full', type=int, default=0, help='check: 1: states in FP32, 2: all products in FP32, too')
     o = p.parse_args()
     if o.what == 'texts':
         return texts(o)
-    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = o.full < 2
     files = Files(o.model)
     if o.what == 'grams':
         return grams(files, o)
@@ -967,7 +969,7 @@ def main():
     pick = [i for i, x in enumerate(names) if 0 <= place[i] < (o.exam if x == 'mmlu' else o.tests)]
     test, names = data['test'][pick, :o.length], names[pick]
     if o.what == 'check':
-        return check(files, test, names, o.layers)
+        return check(files, test, names, o.layers, torch.float32 if o.full else torch.bfloat16)
     train = data['train'][:, :o.length]
     if o.what == 'statistics':
         return statistics(files, train[-o.rows:], o.statistics, o.layers)
