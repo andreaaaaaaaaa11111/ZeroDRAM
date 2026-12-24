@@ -586,6 +586,111 @@ struct Hybrid : Branched {
         z.pool.run(n * H, [&](int i, int) { head(f, p, i / H, i % H); });
     }
 
+    // ------------------------------------------------------------------------------------------------ experts
+    std::vector<int> guess;          // of all rows, for some layers
+    std::vector<float> sure, chance; // their shares, and the largest one of every expert
+
+    float* through(int l) const { return reinterpret_cast<float*>(m.ways.p) + size_t(l) * size_t(BRANCHES * D); }
+
+    // Asks for the experts that this layer and the next ones will probably take. The gate before them would take too long:
+    // here every number of a branch counts as much as in the last tokens. This decides only what is read first.
+    void foresee(int l) {
+        if (!m.store || !m.ways.n) return;
+        const int E = int(m.h.experts), N = E + 1, T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
+                  many = (n + FEW - 1) / FEW;
+        guess.resize(size_t(layers * n * T));
+        sure.resize(guess.size());
+        z.pool.run(layers * many, [&](int task, int id) {
+            Arena& s = z.arena[size_t(id)];
+            const int i = task / many, from = task % many * FEW, c = std::min(FEW, n - from);
+            const HybridLayer& f = m.hybrid[size_t(l + i)];
+            const float* w = through(l + i);
+            float score[FEW][1024 + R], unit[FEW];
+            Row in[FEW];
+            const int32_t no[FEW] = {};
+            for (int r = 0; r < c; r++) {
+                const float* u = state(from + r);
+                float *v = s.row + size_t(r) * size_t(D), by[BRANCHES];
+                for (int k = 0; k < BRANCHES; k++) by[k] = inverse(u + k * D, D, 1.f / float(D));
+                for (int d = 0; d < D; d += 4) {
+                    F t = vnegq_f32(load(f.gate[1].s + d));
+                    for (int k = 0; k < BRANCHES; k++)
+                        t = vfmaq_f32(t, vmulq_n_f32(vld1q_f32(u + k * D + d), by[k]), vld1q_f32(w + k * D + d));
+                    vst1q_f32(v + d, t);
+                }
+                const Quant q = quant(span(v, D));
+                uint8_t* code = s.codes + r * D;
+                zd::encode<false>(v, code, size_t(D), q);
+                in[r] = halve(code, D, q.zero, code, s.rest + r * D, s.xs + r * (D / 4));
+                unit[r] = q.scale;
+            }
+            Matrix router = f.m[7];
+            for (const zd::Part& o : router.part) {
+                router.t.base = m.feed->kept(o.piece);
+                for (int p = o.first; p < o.last; p++) {
+                    tree_dot(router.t, p, c, in, s.acc);
+                    neon_floats(s.acc, c, router.columns(p, nullptr), no, unit, 1, 1, score[0] + p * R, 1024 + R, false);
+                }
+            }
+            for (int r = 0; r < c; r++) {
+                const size_t to = size_t((i * n + from + r) * T);
+                choose(score[r], 1, &guess[to], &sure[to]);
+                guess[to + size_t(T) - 1] = -1;
+            }
+        });
+        order.clear();
+        for (int i = 0; i < layers; i++) {
+            // A share that is just large enough may be too small in the end, more so in a later layer.
+            const float least = m.skip * (1.25f + .25f * float(i));
+            chance.assign(size_t(E), 0);
+            for (int j = i * n * T; j < (i + 1) * n * T; j++)
+                if (const int e = guess[size_t(j)]; e >= 0 && sure[size_t(j)] >= least)
+                    chance[size_t(e)] = std::max(chance[size_t(e)], sure[size_t(j)] + 1e-9f);
+            order.push_back((l + i) * N + E);
+            const size_t start = order.size();
+            for (int e = 0; e < E; e++)
+                if (chance[size_t(e)] > 0) order.push_back((l + i) * N + e);
+            std::sort(order.begin() + ptrdiff_t(start), order.end(), [&](int u, int v) {
+                const float s = chance[size_t(u % N)], t = chance[size_t(v % N)];
+                return s != t ? s > t : u < v;
+            });
+        }
+        m.store->foresee(order.data(), int(order.size()));
+    }
+
+    // What the gate before the experts has let through for the last row, for foresee().
+    void notice(int l) {
+        if (!m.ways.n) return;
+        const float* u = first(n - 1);
+        const float16_t* w = m.hybrid[size_t(l)].gate[1].w;
+        float* o = through(l);
+        for (int d = 0; d < BRANCHES * D; d += 4) {
+            const F v = vld1q_f32(o + d);
+            vst1q_f32(o + d, vfmaq_n_f32(v, vsubq_f32(vmulq_f32(sigmoid(vld1q_f32(u + d)), load(w + d)), v), 1.f / 16));
+        }
+    }
+
+    void experts(int l) {
+        HybridLayer& f = m.hybrid[size_t(l)];
+        const int E = int(m.h.experts), T = slots;
+        gate(f.gate[1], f.m[5], f.m[6], true);
+        notice(l);
+        int* pick = reinterpret_cast<int*>(extra);
+        float* share = reinterpret_cast<float*>(pick + n * T);
+        multiply(f.m[7], b, wb);
+        single([&](int r, Arena&) {
+            const float* score = second(r);
+            choose(score, 1, pick + r * T, share + r * T);
+            pick[r * T + T - 1] = E; // the one that all tokens use
+            share[r * T + T - 1] = vgetq_lane_f32(sigmoid(vdupq_n_f32(score[E])), 0);
+            std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
+        });
+        x = y;
+        mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
+        need(!broken, "an expert in the weight file is damaged or cannot be read");
+        join();
+    }
+
     // ------------------------------------------------------------------------------------------------ a pass
     // Nothing follows the last layer: only rows with a result go on.
     void results() {
@@ -609,6 +714,7 @@ struct Hybrid : Branched {
     void memory(int l, bool last) {
         HybridLayer& f = m.hybrid[size_t(l)];
         if (f.m[0].t.panels) lexical(f);
+        foresee(l);
         gate(f.gate[0], f.m[1], f.m[2], false);
         multiply(f.m[3], a, wa);
         if (f.looks)
@@ -624,26 +730,6 @@ struct Hybrid : Branched {
             return second(r);
         });
         multiply(f.m[4], y, size_t(D));
-        join();
-    }
-
-    void experts(int l) {
-        HybridLayer& f = m.hybrid[size_t(l)];
-        const int E = int(m.h.experts), T = slots;
-        gate(f.gate[1], f.m[5], f.m[6], true);
-        int* pick = reinterpret_cast<int*>(extra);
-        float* share = reinterpret_cast<float*>(pick + n * T);
-        multiply(f.m[7], b, wb);
-        single([&](int r, Arena&) {
-            const float* score = second(r);
-            choose(score, 1, pick + r * T, share + r * T);
-            pick[r * T + T - 1] = E; // the one that all tokens use
-            share[r * T + T - 1] = vgetq_lane_f32(sigmoid(vdupq_n_f32(score[E])), 0);
-            std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
-        });
-        x = y;
-        mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
-        need(!broken, "an expert in the weight file is damaged or cannot be read");
         join();
     }
 

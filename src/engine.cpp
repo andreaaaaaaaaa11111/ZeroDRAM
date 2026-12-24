@@ -812,7 +812,10 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                     keep[size_t(c.piece)] = true;
                     kept += room(piece[size_t(c.piece)]);
                 }
-        if (E && !shape) ways = Map(size_t(h.layers * h.dim * 4));
+        if (E && (!shape || mixed)) ways = Map(size_t(h.layers * h.dim * (mixed ? 16 : 4)));
+        for (size_t i = 0; i < hybrid.size() && ways.n; i++) // gates that are half open
+            for (size_t c = size_t(4 * h.dim), k = 0; k < c; k++)
+                reinterpret_cast<float*>(ways.p)[i * c + k] = .5f * float(hybrid[i].gate[1].w[k]);
         least += int64_t(kept + ways.n);
         const size_t routers = kept;
         double sum = 0, seen = 0;

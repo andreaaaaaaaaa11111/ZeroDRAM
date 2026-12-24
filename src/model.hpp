@@ -370,7 +370,9 @@ struct zd_model {
     // many bytes stay there.
     zd::Map front;
     int turned = 0;
-    zd::Map ways; // for experts that must be read: n2 and z2 of all layers, see Decoder::foresee
+    // For experts that must be read: n2 and z2 of all layers, or what the gates of a hybrid model usually let through. See
+    // foresee().
+    zd::Map ways;
     size_t resident = 0;
     // The cache of 32 positions. Compact files: bytes of all layers, places of the layers. Both kinds: most bytes and
     // usual bytes of a layer.
