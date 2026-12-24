@@ -51,6 +51,7 @@ ARM __m128 vld1q_f32(const float* p) { return _mm_loadu_ps(p); }
 ARM __m128i vld1_u8(const uint8_t* p) { return HALF(p); }
 ARM __m128i vld1_s16(const int16_t* p) { return HALF(p); }
 ARM __m128i vld1_f16(const float16_t* p) { return HALF(p); }
+ARM void vst1_f16(float16_t* p, __m128i v) { _mm_storel_epi64(reinterpret_cast<__m128i*>(p), v); }
 ARM __m128i vld1q_dup_s32(const int32_t* p) {
     int32_t v;
     std::memcpy(&v, p, 4);

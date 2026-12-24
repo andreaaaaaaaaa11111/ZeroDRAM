@@ -26,8 +26,8 @@ inline void need(bool v, const char* s) {
 // they are read, used and forgotten together. All numbers are little endian, offsets count from the start of the file.
 // Kind 0 keeps the INT8 integers of the source, kind 1 holds a model compressed for this engine. Kind 2 is for large
 // models: the same, but with weight blocks as in grid.hpp, normalised queries and keys, and layers of experts. Storage 0
-// is plain, 1 is coded. Kind 3 is the same as kind 2 with the layers of DeepSeek V4, see DeepFile. docs/format.md
-// describes the format.
+// is plain, 1 is coded. Kind 3 is the same as kind 2 with the layers of DeepSeek V4, see DeepFile, and kind 4 with those of
+// hybrid models, see HybridFile. docs/format.md describes the format.
 struct MatrixFile {
     int64_t tree;     // directory of the panels
     float unit, base; // of the scales and the biases of the columns, or the lengths in a token table
@@ -89,6 +89,33 @@ struct DeepLayerFile {
     int32_t ratio, rest; // tokens of an older vector: 0, 4 or 128
 };
 
+// Files of kind 4: what follows the header. Its `norm` are the shares of the numbers of all branches in the result, in
+// place of a last normalisation.
+struct HybridFile {
+    int64_t layer;       // [layers] HybridLayerFile
+    uint64_t looks[2];   // one bit for every layer: it has an attention
+    int32_t rank;        // inner numbers of a gate
+    int32_t keys, twins; // key heads of a recurrence, and value heads for each of them
+    int32_t asks, reach; // query heads of the index, and how many groups of 4 tokens a token of a long text reads
+    // The table of n-grams. A token has so many rows of `size` numbers, half of them for the last two tokens, the others for the
+    // last three. 0: there is none. A row is a ring of bits. Every `count` numbers are those of the book for `window`
+    // bits, which start `step` bits later than those before.
+    int32_t grams, place; // place: the layer that gets them
+    int32_t size, step, count, window, rest;
+    int64_t gram;        // pages of 4096 bytes: as many rows as fit, zeros, CRC-32C of the first 4092 bytes
+    int64_t book, prime; // [2^window][count] floats, [grams][number of its rows, the first one] int64
+    int64_t stop;        // tokens before this one do not count
+    int64_t factor[3];   // of the last token, the one before it, and the one before that
+    MatrixFile last[2];  // the gate after the last layer
+    int64_t front;       // its vectors
+};
+
+struct HybridLayerFile {
+    static constexpr int COUNT = 8;
+    MatrixFile m[COUNT]; // see HybridLayer
+    int64_t front;       // vectors in half precision
+};
+
 // Lies before a panel of a layer, kind 1.
 struct Side {
     float16_t scale[R], bias[R];
@@ -134,10 +161,10 @@ struct ExpertHead {
 constexpr int64_t HEAD = 4096; // the weights start here
 static_assert(sizeof(Header) == 320 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
               sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16 && sizeof(DeepFile) == 88 &&
-              sizeof(DeepLayerFile) == 224);
+              sizeof(DeepLayerFile) == 224 && sizeof(HybridFile) == 168 && sizeof(HybridLayerFile) == 136);
 class Spill;
 class Store;
-struct PastShape;
+struct HistoryShape;
 class Card;
 
 // Panels of a matrix that lie in one piece of the file.
@@ -205,6 +232,28 @@ struct DeepLayer {
     const float16_t *cn, *place, *icn, *iplace;
     const float *base[2], *sink, *bias; // of the mixing, the score of an empty vector [heads], of the choice of experts
     const uint8_t* hash;
+};
+
+// What a block of a hybrid model gets from the branches of the state, and what every branch gets of its result. The
+// normalised state times n minus z goes through a small network. down: to its inner numbers, then one for every branch.
+// up: to one for every number of the state. These say how much of it, times w, counts in the sum of the branches, from
+// which s is subtracted.
+struct Gate {
+    const float16_t *n, *z, *w, *s;
+};
+
+// A layer of a hybrid model. Matrices in the order of a pass: 0: from the rows of the n-grams to keys for all branches and
+// values. 1, 2: the first gate. 3: of a recurrence to queries, keys, values, gates of the results, steps and decays, of an
+// attention to queries, keys, values, gates, and the queries and the key of the index. 4: back to the state. 5, 6: the
+// second gate. 7: the router, with the score of the expert that all tokens use after the others.
+struct HybridLayer {
+    Matrix m[HybridLayerFile::COUNT];
+    bool looks;             // an attention
+    Gate gate[2];
+    const float16_t *ao, *zo;                               // scales of the inputs of matrix 4, and what is subtracted
+    const float16_t *conv = nullptr, *rate = nullptr;       // recurrence: [4][inputs], [value heads]
+    const float16_t *nq = nullptr, *nk = nullptr, *iq = nullptr, *ik = nullptr; // attention, [kv heads][head] and [128]
+    const float16_t *pg = nullptr, *pc = nullptr;           // n-grams: [4 dim], [4][4 dim]
 };
 
 // The place of every token in the table.
@@ -298,8 +347,14 @@ struct zd_model {
     std::vector<zd::Layer> l;
     zd::DeepFile d{};               // files of kind 3, with their layers
     std::vector<zd::DeepLayer> deep;
-    int shared = 0;                 // experts that every token uses, after the others of a layer
-    std::unique_ptr<zd::PastShape> shape; // of their conversations
+    zd::HybridFile hy{};            // files of kind 4
+    std::vector<zd::HybridLayer> hybrid;
+    struct {
+        zd::Matrix m[2];
+        zd::Gate g;
+    } tail{};                       // the gate after their last layer
+    int shared = 0;                 // kinds 3 and 4: experts that every token uses, after the others of a layer
+    std::unique_ptr<zd::HistoryShape> shape; // of their conversations
     zd::Matrix table{};
     zd::Index where;
     zd::Matrix first{}; // large models: the token table of the input, if it is another one. It stays in the file
@@ -347,6 +402,13 @@ struct zd_model {
     int sets = 0;
 
     template <class T> const T* at(int64_t o) const { return o ? reinterpret_cast<const T*>(base + o) : nullptr; }
+
+    // A page of 4096 bytes far behind in the file, there or read to `room`.
+    const uint8_t* sheet(int64_t at, uint8_t* room) const {
+        if (!feed) return base + at;
+        zd::transfer(feed->fd(), false, room, 4096, at, "cannot read the weight file");
+        return room;
+    }
 
     // Copies a part of the file.
     void read(int64_t from, size_t bytes, void* to) const {

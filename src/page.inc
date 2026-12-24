@@ -80,7 +80,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 1px; min-height: 30px; margin-top: 4px; }
 .tools .icon { width: 28px; height: 28px; }
 .tools svg.i { width: 15px; height: 15px; }
-.tools .small { margin-left: 8px; }
+.tools .small { margin-left: 8px; } .tools .busy { margin-left: 0; }
 .m .tools { opacity: 0; transition: opacity .15s; }
 .m:hover .tools, .m:focus-within .tools, .m:last-child .tools, .m .tools.many { opacity: 1; }
 .which { display: inline-flex; align-items: center; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -103,12 +103,25 @@ button.file:hover { border-color: var(--dim); }
 .track { height: 4px; border-radius: 2px; background: var(--cell); overflow: hidden; }
 .track i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .track.busy i { width: 34%; animation: slide 1.3s ease-in-out infinite alternate; }
-.dots { display: inline-grid; grid-template-columns: repeat(3, 6px); gap: 3px; padding: 9px 0; }
-.dots i { width: 6px; height: 6px; border-radius: 1.5px; background: var(--lit); animation: blink 1.2s infinite; }
-.dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
-@keyframes blink { 0%, 70%, 100% { opacity: .25; } 35% { opacity: 1; } }
+/* the logo at work: its cells shrink to dots, make a quarter turn and open again */
+.spin { --s: 20px; display: inline-grid; grid-template-columns: repeat(3, 1fr); gap: calc(var(--s) * .05); padding: calc(var(--s) * .025);
+  width: var(--s); height: var(--s); flex: none; animation: turn 5.6s infinite; }
+.spin i { border-radius: 24%; background: var(--cell); animation: draw 1.4s ease-in-out infinite; }
+.spin i:nth-child(odd):not(:last-child) { background: var(--lit); }
+.spin i:nth-child(even) { animation-delay: .05s; } .spin i:nth-child(5) { animation-delay: .1s; }
+@keyframes draw { 0%, 10%, 90%, 100% { transform: none; } 50% { transform: scale(.42); } }
+@keyframes turn {
+  0%, 3% { transform: rotate(0deg); animation-timing-function: cubic-bezier(.6, 0, .9, .5); } 12.5% { transform: rotate(45deg) scale(.82); animation-timing-function: cubic-bezier(.1, .5, .4, 1); }
+  22%, 28% { transform: rotate(90deg); animation-timing-function: cubic-bezier(.6, 0, .9, .5); } 37.5% { transform: rotate(135deg) scale(.82); animation-timing-function: cubic-bezier(.1, .5, .4, 1); }
+  47%, 53% { transform: rotate(180deg); animation-timing-function: cubic-bezier(.6, 0, .9, .5); } 62.5% { transform: rotate(225deg) scale(.82); animation-timing-function: cubic-bezier(.1, .5, .4, 1); }
+  72%, 78% { transform: rotate(270deg); animation-timing-function: cubic-bezier(.6, 0, .9, .5); } 87.5% { transform: rotate(315deg) scale(.82); animation-timing-function: cubic-bezier(.1, .5, .4, 1); }
+  97%, 100% { transform: rotate(360deg); }
+}
+.busy { display: inline-flex; align-items: center; gap: 11px; padding: 5px 0; }
+.busy > span:last-child { animation: come .5s 1.2s both; }
+@keyframes come { from { opacity: 0; } }
 @keyframes slide { from { transform: translateX(-20%); } to { transform: translateX(215%); } }
-@media (prefers-reduced-motion: reduce) { *, .dots i, .track.busy i { animation: none; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, .spin i, .track.busy i, .busy > span:last-child { animation: none; transition: none !important; } }
 
 details.thoughts { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin: 4px 0 12px; color: var(--dim); }
 details.thoughts .text { font: 14.5px/1.6 var(--sans); }
@@ -149,6 +162,13 @@ main.empty #hint { position: absolute; inset: auto 0 0; }
   justify-content: center; gap: 14px; text-wrap: balance; }
 #start .logo { width: 28px; height: 28px; }
 #start p { margin: 10px 0 0; }
+#start .spin { --s: 54px; display: grid; margin: 0 auto 24px; }
+.say { display: grid; justify-content: center; }
+.say span { grid-area: 1 / 1; animation: say 10.5s infinite both; }
+.say span:nth-child(2) { animation-delay: 3.5s; } .say span:nth-child(3) { animation-delay: 7s; }
+.say span:only-child { animation: none; }
+@keyframes say { 0% { opacity: 0; } 4%, 30% { opacity: 1; } 34%, 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .say span { animation: none; } .say span:not(:first-child) { display: none; } }
 #ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 16px 20px 9vh; }
 #ideas button { border: 1px solid var(--line); padding: 6px 13px; font-size: 14px; color: var(--dim); }
 #ideas button:hover { background: var(--chip); color: var(--ink); }
@@ -289,7 +309,7 @@ const WORDS = {
     copy: 'Copy', copied: 'Copied', again: 'Another answer', edit: 'Edit', before: 'Previous version', next: 'Next version',
     thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.',
     full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
-    model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', memory: 'Memory of the program',
+    model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', begin: 'Reading the question', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
     rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
@@ -340,7 +360,7 @@ const WORDS = {
     copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
     thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.',
     full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
-    model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', memory: 'Memoria del programma',
+    model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', begin: 'Leggo la domanda', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
     rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
@@ -953,9 +973,10 @@ function message(x, n) {
     return {box, update() {}};
   }
   const body = h('div', {class: 'text'}), before = h('div'), foot = h('div', {class: 'tools'}), box = h('article', {class: 'm assistant'}, before, body, foot);
+  const work = h('span', {class: 'busy small', role: 'status'}, spin(), h('span'));
   let state = '', details = null, touched = false, warning = null;
   const update = () => {
-    const me = live.get(n), now = me ? n.text ? 'text' : n.thoughts ? 'thoughts' : me.progress ? 'reading' : 'wait' : 'done';
+    const me = live.get(n), now = me ? n.text ? 'text' : n.thoughts ? 'thoughts' : me.progress?.total > 500 ? 'reading' : 'wait' : 'done';
     if (n.thoughts) {
       if (!details) {
         details = h('details', {class: 'thoughts', open: !!me && !n.text}, h('summary', {onclick: () => touched = true}), h('div', {class: 'text'}));
@@ -969,7 +990,7 @@ function message(x, n) {
       if (state !== now) before.replaceChildren(h('div', {class: 'wait small'}, h('span'), h('div', {class: 'track'}, h('i'))));
       before.querySelector('span').textContent = t('reading', number(done), number(total));
       before.querySelector('i').style.width = done / total * 100 + '%';
-    } else if (state !== now) before.replaceChildren(...(now === 'wait' ? [h('span', {class: 'dots'}, h('i'), h('i'), h('i'))] : []));
+    } else if (state !== now) before.replaceChildren();
     render(body, n.text);
     if (now === 'done') {
       const u = n.use, facts = [];
@@ -986,7 +1007,10 @@ function message(x, n) {
       const note = n.problem || (n.cut && (u && engine && u.total_tokens >= engine.settings.context - 1 ? t('full') : t('cut')));
       warning?.remove();
       if (note) body.after(warning = h('p', {class: 'problem'}, note));
-    } else if (state !== now) foot.replaceChildren(...[which].filter(Boolean));
+    } else if (state !== now) {
+      work.lastChild.textContent = now === 'wait' ? t(engine?.model?.experts ? 'seek' : 'begin') + '…' : '';
+      if (!work.parentNode) foot.replaceChildren(...[work, which].filter(Boolean));
+    }
     state = now;
   };
   update();
@@ -1011,7 +1035,9 @@ function edit(x, n, box) {
 }
 
 let view = 'talk'; // or 'models'
-const shopping = () => view === 'models' || (engine && !engine.model && !engine.opening && !path(talk).length);
+let coming = null; // the file of the model that is being opened
+const opening = () => !engine?.model && (!engine || engine.opening || (!stock && !!settings.model)); // or will be in a moment
+const shopping = () => view === 'models' || (!engine?.model && !opening() && !path(talk).length);
 function draw() {
   const way = path(talk), top = log.scrollTop, shop = shopping();
   shown.clear();
@@ -1038,8 +1064,13 @@ function go(where) {
 }
 
 function welcome() {
-  const m = engine?.model, hour = new Date().getHours();
-  const box = h('div', {id: 'start'}, h('h1', {}, logo(), m ? WORDS[LANG].greet[hour < 5 || hour > 17 ? 2 : hour > 12 ? 1 : 0] : engine?.opening ? t('opening') + '…' : 'ZeroDRAM'), h('p', {class: 'small num', id: 'state'}));
+  const hour = new Date().getHours();
+  if (!engine?.model) { // the logo turns until it is there
+    const file = coming || settings.model, m = file && known(file), say = m ? [t('inside', amount(m.weights), bytes(m.bytes))] : [];
+    if (m?.weights > 2e10) say.push(t('lazy'), t('slow'));
+    return h('div', {id: 'start', role: 'status'}, spin(), h('h1', {}, file ? t('opens', title(file)) + '…' : 'ZeroDRAM'), h('p', {class: 'say small num'}, say.map(x => h('span', {}, x))));
+  }
+  const box = h('div', {id: 'start'}, h('h1', {}, logo(), WORDS[LANG].greet[hour < 5 || hour > 17 ? 2 : hour > 12 ? 1 : 0]), h('p', {class: 'small num', id: 'state'}));
   compare(box);
   return box;
 }
@@ -1062,7 +1093,7 @@ async function restock() {
     const sign = s => s && JSON.stringify([s.models.map(m => [m.state, m.error]), s.files]);
     const place = f => a.models.findIndex(m => m.file === f.file) >>> 0; // those of the list first
     stock = {...a, files: b.models.sort((x, y) => place(x) - place(y))};
-    if (sign(before) !== sign(stock)) shopping() ? draw() : panel(false);
+    if (sign(before) !== sign(stock)) shopping() || !engine?.model && !path(talk).length ? draw() : panel(false);
     progress();
     if (!before && engine && !engine.model && !engine.opening && !engine.fixed && b.models.some(f => f.file === settings.model)) use(settings.model); // as last time
     const fresh = before && a.models.find(m => m.state === 'here' && before.models.some(o => o.id === m.id && moving(o)));
@@ -1095,7 +1126,10 @@ function use(file) {
   if ($('box').open) $('box').close();
   view = 'talk';
   if (file === engine?.model?.file) draw();
-  else change({model: file});
+  else {
+    coming = file;
+    change({model: file});
+  }
 }
 const plain = (label, onclick, main) => h('button', {type: 'button', class: main ? 'main' : 'plain', onclick}, label);
 function erase(file, name, size, mine) {
@@ -1579,6 +1613,7 @@ function options() {
 }
 
 // --------------------------------------------------------------------------------------------------------------- start
+const spin = () => h('span', {class: 'spin', 'aria-hidden': 'true'}, Array.from({length: 9}, () => h('i')));
 const logo = () => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 12 12');

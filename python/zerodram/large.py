@@ -1,7 +1,7 @@
 """Files of large models (kind 2, format 7). Their weights are in blocks of whole numbers with a step of their own
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
-experts, which stay in the file until a token needs them. DeepSeek V4 has other layers (kind 3, format 8). See
-docs/format.md."""
+experts, which stay in the file until a token needs them. DeepSeek V4 (kind 3, format 8) and hybrid models such as
+Qwen4-35B-A3B (kind 4, format 9) have other layers. See docs/format.md."""
 import json
 import os
 import struct
@@ -13,12 +13,14 @@ import numpy as np
 from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norms, seal, side
 from .core import Error, last_error, library
 
-VERSION = 7
-DEEP = 8
+VERSION = {2: 7, 3: 8, 4: 9}
 MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
 DEEP_MORE = '<2q4f2q4i2f4i'  # and what it has in files of kind 3
 DEEP_LAYER = '<' + 'q2f' * 12 + '3q2i'
+HYBRID_MORE = '<q2Q12i', '<6q' + 'q2f' * 2 + 'q'  # the same for files of kind 4, with the place of the n-grams between them
+HYBRID_LAYER = '<' + 'q2f' * 8 + 'q'
 PAGE = 16384  # experts start at multiples of this
+SHEET = 4096  # bytes of a page with rows of n-grams
 VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
 
 
@@ -59,10 +61,12 @@ def gated(up, matrix):
 def wide(l):
     """A layer whose vectors use the whole range of half precision. more: how much larger the input of its experts is."""
     l, m = dict(l), list(l['m'])
-    if 'half' in l:  # kind 3
+    if 'half' in l:  # kinds 3 and 4: pairs of vectors, and the matrices whose inputs are made with them
         half = l['half'] = list(l['half'])
-        for i, to in (2, [0]), (4, [11]), (6, [1]), (8, range(2, 10)):
-            l['more'] = lift(*half[i:i + 2]) if i == 4 else l.get('more')
+        for i, to in (((0, [1]), (2, [3]), (4, [5]), (6, [7]), (8, [4])) if 'looks' in l else
+                      ((2, [0]), (4, [11]), (6, [1]), (8, range(2, 10)))):
+            if to[0] in (7, 11):  # the router. The experts have the same input
+                l['more'] = lift(*half[i:i + 2])
             half[i:i + 2], new = larger(lift(*half[i:i + 2]), half[i:i + 2], *(m[j] for j in to))
             for j, x in zip(to, new):
                 m[j] = x
@@ -135,6 +139,21 @@ def names(tokens, scale, norm=None):
     return side(norm, c, tokens.astype('<u2'), (tokens >> 16).astype('<u2')), unit
 
 
+def sheets(rows, total, size):
+    """Pages with the rows of n-grams, `size` bytes each. rows(a, b): those from a to b-1."""
+    fit = (SHEET - 4) // size
+    for a in range(0, total, step := 1024 * fit):
+        r = np.ascontiguousarray(rows(a, min(total, a + step)))
+        need(r.dtype == np.uint8 and r.shape == (min(total, a + step) - a, size), 'wrong rows of n-grams')
+        out = np.zeros((-(-len(r) // fit), SHEET), 'u1')
+        out[:len(r) // fit, :fit * size] = r[:len(r) // fit * fit].reshape(-1, fit * size)
+        left = r[len(r) // fit * fit:].ravel()
+        out[-1, :len(left)] = left if len(left) else out[-1, :0]
+        for p in out:
+            p[-4:] = np.frombuffer(struct.pack('<I', checksum(p[:-4])), 'u1')
+        yield out
+
+
 def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs=4):
     """Writes the file of a large model.
 
@@ -151,12 +170,22 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     limit, scale: see DeepFile in src/model.hpp. mixer: the last mixing [4 dim, 4] and its base. speed: of layers with older
     vectors. Then the layers have 12 matrices, half and full (the vectors that the file holds with 16 and 32 bits, in the
     order of zd_model::open), ratio, and hash [tokens, top] or None.
+    hybrid: files of kind 4 (norm is what the numbers of the branches are multiplied with in the last sum, and the last
+    expert of every layer is the shared one). rank, keys, twins, asks, reach: see HybridFile. last: the two matrices of the
+    last gate and its vectors n and z. grams: None or place, count, step, window, stop, factor, prime [grams], begin [grams],
+    book [2^window, count] and rows(a, b), the bytes of these rows. The layers have looks, 8 matrices (None: there is none)
+    and half, all vectors in the order of zd_model::open.
     experts: results of `expert` for all experts of the first layer, then those of the next one."""
     path = Path(path)
     temporary = path.with_suffix('.tmp')
     w, kind, scale, tokens = m['table']
     dim, vocab = w.shape
-    layers, large, deep = [wide(l) for l in m['layers']], vocab > 65536, m.get('deep')
+    layers, large, deep, hybrid = [wide(l) for l in m['layers']], vocab > 65536, m.get('deep'), m.get('hybrid')
+    kind4, own = 4 if hybrid else 3 if deep else 2, bool(deep or hybrid)  # own: layers with one more expert
+    if hybrid:
+        up = lift(*hybrid['last'][2:])
+        close, (down,) = larger(up, hybrid['last'][2:], hybrid['last'][0])
+        layers.append(dict(m=[down, hybrid['last'][1]]))
     need(vocab % 32 == 0 and dim % 32 == 0, 'unsupported geometry')
 
     def places(tokens):
@@ -175,9 +204,9 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         data, at = blocks(w, kind, numbers if large else numbers[:, :192])
         table = at + f.put(data, 16) // 16, unit, long
         records, directories = [], []
-        for l, parts in zip(layers, pool.map(lambda l: [packed(x) for x in l['m']], layers)):
-            front = 0 if deep else f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
-            directories.append([(at + f.put(data, 16) // 16, u, v) for data, at, u, v in parts])
+        for l, parts in zip(layers, pool.map(lambda l: [x and packed(x) for x in l['m']], layers)):
+            front = 0 if own else f.put(np.concatenate([np.asarray(l[k], '<f2').ravel() for k in VECTORS if k in l]))
+            directories.append([(x[1] + f.put(x[0], 16) // 16, *x[2:]) if x else None for x in parts])
             records.append(front)
         f.at = f.small = (f.at + 63) // 64 * 64
         head = dict(table=(f.put(table[0].view('u1')), *table[1:]), place=f.put(places(tokens)),
@@ -192,7 +221,14 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
             last = f.put(np.asarray(mixer, '<f2')), *map(float, base), f.put(t[0]), f.put(t[1])
         b = b''
         for l, front, parts in zip(layers, records, directories):
-            matrices = [(f.put(at.view('u1')), u, v) for at, u, v in parts] + [(0, 1., 1.)] * (4 - len(parts))
+            matrices = [(f.put(x[0].view('u1')), *x[1:]) if x else (0, 1., 1.) for x in parts]
+            matrices += [(0, 1., 1.)] * (4 - len(parts))
+            if hybrid:
+                if 'looks' in l:
+                    b += struct.pack(HYBRID_LAYER, *(x for y in matrices for x in y), f.put(flat(l['half'], '<f2')))
+                else:
+                    close = *matrices[0], *matrices[1], f.put(flat(close, '<f2'))
+                continue
             if deep:
                 b += struct.pack(DEEP_LAYER, *(x for y in matrices for x in y), f.put(flat(l['half'], '<f2')),
                                  f.put(flat(l['full'], '<f4')),
@@ -204,6 +240,18 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         if deep:
             tail = struct.pack(DEEP_MORE, head.pop('layer'), *last, deep['query'], 8, deep['rank'], deep['choice'],
                                deep['limit'], deep['scale'], *[0] * 4)
+        if hybrid:
+            g, mask = hybrid['grams'], sum(int(l.get('looks', 0)) << i for i, l in enumerate(layers))
+            shape = [0] * 7
+            where = [0] * 6
+            if g:
+                size = m['layers'][g['place']]['m'][0][0].shape[0] // len(g['prime'])  # numbers of a row
+                shape = len(g['prime']), g['place'], size, g['step'], g['count'], g['window'], 0
+                where = (f.put(np.asarray(g['book'], '<f4')), f.put(np.stack([g['prime'], g['begin']], 1).astype('<i8')),
+                         g['stop'], *g['factor'])
+            tail = (struct.pack(HYBRID_MORE[0], head.pop('layer'), mask & (1 << 64) - 1, mask >> 64,
+                                *(hybrid[k] for k in ('rank', 'keys', 'twins', 'asks', 'reach')), *shape),
+                    struct.pack(HYBRID_MORE[1], *where, *close))
         if text:
             head['text'] = f.put(text)
         if note:
@@ -218,7 +266,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         if m['top']:
             experts = iter(experts)
             count = m['count']
-            number = len(layers) * (count + bool(deep))
+            number = len(m['layers']) * (count + own)
             directory = f.put(np.zeros((number, 2), '<i8'))
         far = (f.at + 1024 + FIRST - 1) // FIRST * FIRST  # reads can go beyond the last item
         f.f.truncate(far)
@@ -240,22 +288,27 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
             entries = np.zeros(number, [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
             for i in range(len(entries)):
                 b = np.frombuffer(next(experts), 'u1').copy()
-                b[:4].view('<f4')[:] /= layers[i // (count + bool(deep))]['more']  # the unit of its first matrix
+                b[:4].view('<f4')[:] /= layers[i // (count + own)]['more']  # the unit of its first matrix
                 entries[i] = f.put(b, PAGE), len(b), checksum(b)
             need(next(experts, None) is None, 'too many experts')
             if m.get('often') is not None:
                 entries['at'] += frequency(m['often']).ravel()
             f.f.seek(directory)
             f.f.write(entries.tobytes())
+        if hybrid:
+            start = f.at = (f.at + PAGE - 1) // PAGE * PAGE
+            for x in sheets(g['rows'], int(max(np.add(g['prime'], g['begin']))), size // g['count'] * g['step'] // 8) if g else ():
+                f.put(x, SHEET)
+            tail = tail[0] + struct.pack('<q', start if g else 0) + tail[1]
         size = max(far, (f.at + 1024 + PAGE - 1) // PAGE * PAGE if m['top'] else f.at)
         f.f.truncate(size)
         items = 'codes', 'place', 'norm', 'input', 'cos', 'sin', 'turn', 'layer', 'text', 'note'
         f.f.seek(0)
-        f.f.write(struct.pack(HEADER, MAGIC, DEEP if deep else VERSION, 3 if deep else 2, 0, len(layers), dim, m['hidden'], m['kv'], m['heads'], vocab,
+        f.f.write(struct.pack(HEADER, MAGIC, VERSION[kind4], kind4, 0, len(m['layers']), dim, m['hidden'], m['kv'], m['heads'], vocab,
                               positions, size, f.small, *head['table'], *(head.get(k, 0) for k in items), 1., m['eps'], 0,
                               0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
                                                           directory, m.get('share', 0), 0)
-                  + (tail if deep else b''))
+                  + (tail if own else b''))
         f.f.flush()
         seal(temporary, far, checksum)
     verify(temporary, m)
@@ -272,7 +325,8 @@ def verify(path, m):
         raise Error('verification: ' + last_error())
     try:
         jobs = [(-1, 0, m['table'][0])] + ([(-1, 1, m['first'][0])] if m.get('first') else [])
-        for layer, i, w in jobs + [(l, i, x[0]) for l, y in enumerate(m['layers']) for i, x in enumerate(y['m'])]:
+        jobs += [(-1, 2 + i, x[0]) for i, x in enumerate(m['hybrid']['last'][:2])] if m.get('hybrid') else []
+        for layer, i, w in jobs + [(l, i, x[0]) for l, y in enumerate(m['layers']) for i, x in enumerate(y['m']) if x]:
             k, n = w.shape
             o = np.empty((n // 32, k // 4, 32, 4), 'i2')
             need(not dll.zd_unfold(h, layer, i, o.ctypes.data), 'verification')

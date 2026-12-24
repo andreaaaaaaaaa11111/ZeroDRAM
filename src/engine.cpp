@@ -1,5 +1,6 @@
 // The forward pass, opening of weight files, sessions, and the C interface.
 #include "deep.hpp"
+#include "hybrid.hpp"
 #include "sha.hpp"
 #include <sys/stat.h>
 #if defined(__APPLE__)
@@ -43,8 +44,8 @@ void zd::report(const char* s) noexcept {
 }
 
 Arena::Arena(const Header& h) {
-    // The attention of kind 3 needs nothing from here.
-    const bool deep = h.kind == 3;
+    // The attention of kinds 3 and 4 needs nothing from here.
+    const bool deep = h.kind >= 3;
     const size_t wide = deep ? 0 : size_t(h.head ? h.head : HD), D = size_t(h.dim),
                  K = deep ? size_t(GROUPS * 4) : std::max({D, size_t(h.hidden), size_t(h.heads) * wide}),
                  P = deep ? size_t(R) : size_t(h.positions + 63) / 32 * 32, Q = h.kind ? 1 : size_t(h.heads / h.kv);
@@ -107,7 +108,7 @@ zd_session::zd_session(zd_model* model, int c) : m(model), limit(c), cap((c + R 
         return;
     }
     if (m->shape) {
-        past.reset(new Past(m->shape.get()));
+        past = m->shape->make();
         m->refs.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -352,9 +353,12 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     need(!fstat(f.n, &s) && S_ISREG(s.st_mode) && s.st_size >= HEAD && pread(f.n, top, HEAD, 0) == HEAD,
          "cannot read the weight file");
     std::memcpy(&h, top, sizeof h);
-    const bool deep4 = h.kind == 3, large = h.kind >= 2;
-    need(!std::memcmp(h.magic, "ZDARBOR", 8) && h.kind >= 0 && h.kind <= 3 &&
-             (deep4 ? h.version == 8 : large ? h.version == 6 || h.version == 7 : h.version == 5) &&
+    const bool deep4 = h.kind == 3, mixed = h.kind == 4, large = h.kind >= 2;
+    need(!std::memcmp(h.magic, "ZDARBOR", 8) && h.kind >= 0 && h.kind <= 4 &&
+             (mixed    ? h.version == 9
+              : deep4 ? h.version == 8
+              : large ? h.version == 6 || h.version == 7
+                      : h.version == 5) &&
              h.storage >= 0 && h.storage <= (large ? 0 : 1),
          "not a ZeroDRAM weight file of this version");
     compact = h.kind != 0;
@@ -367,8 +371,9 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     need(h.layers > 0 && h.layers <= 128 && h.dim > 0 && h.dim <= 8192 && h.dim % R == 0 && h.hidden > 0 &&
              h.hidden <= GROUPS * 4 && h.hidden % R == 0 && h.kv > 0 && h.kv <= h.heads && h.heads % h.kv == 0 &&
              h.heads <= 128 &&
-             (deep4 ? hd == Past::WIDE && h.kv == 1
-                    : h.heads <= 8 * h.kv && (hd == HD || hd == WIDE) && h.heads * hd <= GROUPS * 4) &&
+             (deep4   ? hd == Past::WIDE && h.kv == 1
+              : mixed ? hd >= HD && hd <= 512 && hd % HD == 0 && h.heads * hd <= GROUPS * 4
+                      : h.heads <= 8 * h.kv && (hd == HD || hd == WIDE) && h.heads * hd <= GROUPS * 4) &&
              (large || h.heads * HD == h.dim) && h.vocab > 0 && h.vocab <= 1 << 20 && h.vocab % R == 0 &&
              h.positions > 0 && h.positions <= (large ? 1 << 17 : 1 << 20) && h.eps > 0 && h.scale >= 1e-8f &&
              h.scale <= 1e4f && h.zero >= 0 && h.zero <= 255,
@@ -385,24 +390,47 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                  d.rank > 0 && d.rank % R == 0 && d.parts * d.rank <= GROUPS * 4 && d.choice > 0 &&
                  d.choice <= h.positions && d.limit > 0 && d.limit < 1e4f && d.scale > 0 && d.scale < 1e4f,
              "unsupported geometry");
+    }
+    const auto padded = [](int64_t n) { return (n + R - 1) / R * R; };
+    // Hybrid models: numbers of the four branches, those of a recurrence and of an attention.
+    constexpr int64_t UNIT = FlowShape::UNIT;
+    int64_t four = 4 * h.dim, flows = 0, looks = 0;
+    if (mixed) {
+        std::memcpy(&hy, top + sizeof h, sizeof hy);
+        need(h.experts && four <= GROUPS * 4 && hy.rank > 0 && hy.rank <= GROUPS * 4 && hy.rank % R == 0 && hy.keys > 0 &&
+                 hy.keys <= 128 && hy.twins > 0 && hy.twins <= 128 && hy.keys * hy.twins * UNIT <= GROUPS * 4 && hy.asks > 0 &&
+                 hy.asks <= 64 && hy.reach > 0 && hy.grams >= 0 && hy.grams <= 64 && hy.grams % 2 == 0,
+             "unsupported geometry");
+        need(!hy.grams || (hy.place >= 0 && hy.place < h.layers && hy.size > 0 && hy.size % R == 0 &&
+                          hy.grams * int64_t(hy.size) <= GROUPS * 4 && hy.count > 0 && hy.count <= 16 && hy.size % hy.count == 0 &&
+                          hy.window > 0 && hy.window <= 16 && hy.step > 0 && hy.step <= hy.window &&
+                          hy.size / hy.count * hy.step % 8 == 0 && hy.size / hy.count * hy.step <= 8192),
+             "unsupported geometry");
+        const int64_t V = hy.keys * hy.twins;
+        flows = 2 * (hy.keys + V) * UNIT + 2 * padded(V);
+        looks = 2 * (h.heads + h.kv) * hd + (hy.asks + 1) * UNIT;
+    }
+    if (deep4 || mixed) {
         shared = 1;
         flags &= ~ZD_DISK; // conversations always stay in memory
     }
     const int64_t turns = (h.positions + 15) / 16 * 4096, G = h.kv, W = (h.heads + 2 * G) * hd, A = h.heads * hd,
-                  K = deep4 ? GROUPS * 4 : std::max({h.dim, h.hidden, A}), E = h.experts,
+                  K = shared ? GROUPS * 4 : std::max({h.dim, h.hidden, A}), E = h.experts,
                   each1 = E + shared; // experts of a layer
     const int64_t last = h.guess ? int64_t(h.guess) * GuessFile::PAGE : stop;
     need(h.guess >= 0 && last >= h.small + SPARE && last <= stop - (h.guess ? 2 * GuessFile::PAGE : 0), DAMAGED);
     need(compact || (h.turn >= h.small && h.turn % 64 == 0 && h.turn <= last && turns <= last - h.turn), DAMAGED);
     const Piece rest{h.small, compact ? last : h.turn};
-    vectors = size_t(deep4 ? 0 : compact ? (4 * h.dim + 2 * A + (E ? 0 : h.hidden) + (large ? 2 * G * hd : 0)) * 2 : h.dim * 8);
+    vectors = size_t(shared ? 0 : compact ? (4 * h.dim + 2 * A + (E ? 0 : h.hidden) + (large ? 2 * G * hd : 0)) * 2 : h.dim * 8);
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads and rows of a
     // prompt.
     const int64_t longest = std::min<int64_t>((h.positions + R - 1) / R * R, 2048),
-                  row = deep4 ? 4 * (6 * h.dim + d.query + 9 * Past::WIDE + 2 * h.heads + A + h.heads * Past::INDEX +
-                                     d.parts * d.rank) + K
-                              : 4 * (h.dim + std::max(W, h.hidden)) + K,
-                  own = deep4 ? 0
+                  row = deep4   ? 4 * (6 * h.dim + d.query + 9 * Past::WIDE + 2 * h.heads + A + h.heads * Past::INDEX +
+                                       d.parts * d.rank) + K
+                        : mixed ? 4 * (2 * four + 2 * h.dim + 8 + std::max(flows, looks) +
+                                       std::max({hy.keys * hy.twins * UNIT, A, int64_t(hy.grams * hy.size)})) + K
+                                : 4 * (h.dim + std::max(W, h.hidden)) + K,
+                  own = shared ? 0
                         : compact ? longest * (4 * hd + 16)
                                 : longest * (128 * h.heads / G + 64) + CHUNK * HD * 4 + h.heads / G * R * HD * 8;
     batch = SEGMENT / 8;
@@ -486,13 +514,15 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         return w;
     };
     table = matrix(h.table, h.dim, h.vocab, compact ? 0 : h.zero - 128, Names::bytes(compact, h.vocab));
-    floats(h.norm, h.dim);
+    floats(h.norm, mixed ? four : h.dim);
     if (deep4)
         inside(d.layer, h.layers * int64_t(sizeof(DeepLayerFile)), 64);
+    else if (mixed)
+        inside(hy.layer, h.layers * int64_t(sizeof(HybridLayerFile)), 64);
     else
         inside(h.layer, h.layers * int64_t(sizeof(LayerFile)), 64);
     if (compact) {
-        const int64_t angles = (128 + (h.positions + 127) / 128) * (deep4 ? Deep::PAIRS : hd / 2);
+        const int64_t angles = (128 + (h.positions + 127) / 128) * (shared ? Branched::PAIRS : hd / 2);
         floats(h.cos, angles);
         floats(h.sin, angles);
         if (deep4) {
@@ -547,10 +577,9 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         need(!y.ratio || y.ratio == 4 || y.ratio == 128, DAMAGED);
         const bool two = y.ratio == 4;
         const int64_t D = h.dim, Q = d.query, V = Past::WIDE, I = Past::INDEX, both = two ? 2 : 1;
-        const auto columns = [](int64_t n) { return (n + R - 1) / R * R; };
         DeepLayer o{};
         o.ratio = y.ratio;
-        o.m[0] = matrix(y.m[0], D, columns(Q + V + (y.ratio ? 2 * both * V : 0) + (two ? h.heads + 4 * I : 0)), 0, lead);
+        o.m[0] = matrix(y.m[0], D, padded(Q + V + (y.ratio ? 2 * both * V : 0) + (two ? h.heads + 4 * I : 0)), 0, lead);
         o.m[1] = matrix(y.m[1], Q, A + (two ? h.heads * I : 0), 0, lead);
         for (int g = 0; g < d.parts; g++) o.m[2 + g] = matrix(y.m[2 + g], A / d.parts, d.rank, 0, lead);
         o.m[2 + d.parts] = matrix(y.m[2 + d.parts], d.parts * d.rank, D, 0, lead);
@@ -592,7 +621,66 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             o.bias = full(E);
         deep.push_back(o);
     }
-    for (int64_t i = 0; !deep4 && i < h.layers; i++) {
+    if (mixed) {
+        int64_t spot;
+        const auto half = [&](int64_t n) {
+            const int64_t p = std::exchange(spot, spot + 2 * n);
+            inside(p, 2 * n, 2);
+            numbers(at<float16_t>(p), n);
+            return at<float16_t>(p);
+        };
+        const int64_t D = h.dim, V = hy.keys * hy.twins * UNIT;
+        for (int64_t i = 0; i < h.layers; i++) {
+            const HybridLayerFile& part = at<HybridLayerFile>(hy.layer)[i];
+            HybridLayer o{};
+            o.looks = hy.looks[i / 64] >> i % 64 & 1;
+            const bool grams = hy.grams && i == hy.place;
+            const int64_t size[HybridLayerFile::COUNT][2] = {
+                {hy.grams * hy.size, grams ? four + D : 0}, {four, padded(hy.rank + 4)}, {hy.rank, four},
+                {D, o.looks ? looks : flows},             {o.looks ? A : V, D},       {four, padded(hy.rank + 4)},
+                {hy.rank, four},                           {D, padded(E + 1)}};
+            for (int j = 0; j < HybridLayerFile::COUNT; j++)
+                if (size[j][1]) o.m[j] = matrix(part.m[j], size[j][0], size[j][1], 0, lead);
+            spot = part.front;
+            for (int j = 0; j < 2; j++) {
+                Gate& g = o.gate[j];
+                for (auto* v : {&g.n, &g.z, &g.w}) *v = half(four);
+                g.s = half(D);
+            }
+            for (auto* v : {&o.ao, &o.zo}) *v = half(size[4][0]);
+            if (o.looks) {
+                for (auto* v : {&o.nq, &o.nk}) *v = half(G * hd);
+                for (auto* v : {&o.iq, &o.ik}) *v = half(UNIT);
+            } else {
+                o.conv = half(4 * (2 * hy.keys * UNIT + V));
+                o.rate = half(V / UNIT);
+                for (int64_t j = 0; j < V / UNIT; j++) need(float(o.rate[j]) <= 0, DAMAGED);
+            }
+            if (grams) {
+                o.pg = half(four);
+                o.pc = half(4 * four);
+            }
+            hybrid.push_back(o);
+        }
+        tail.m[0] = matrix(hy.last[0], four, hy.rank, 0, lead);
+        tail.m[1] = matrix(hy.last[1], hy.rank, four, 0, lead);
+        spot = hy.front;
+        for (auto* v : {&tail.g.n, &tail.g.z}) *v = half(four);
+        if (hy.grams) {
+            floats(hy.book, int64_t(hy.count) << hy.window);
+            inside(hy.prime, hy.grams * 16, 8);
+            int64_t rows = 0;
+            for (int j = 0; j < hy.grams; j++) {
+                const int64_t *p = at<int64_t>(hy.prime) + 2 * j;
+                need(p[0] > 0 && p[0] < int64_t(1) << 40 && p[1] >= 0 && p[1] < int64_t(1) << 40, DAMAGED);
+                rows = std::max(rows, p[0] + p[1]);
+            }
+            const int64_t fit = (Hybrid::SHEET - 4) / (hy.size / hy.count * hy.step / 8),
+                          bytes = (rows + fit - 1) / fit * Hybrid::SHEET;
+            need(hy.gram >= h.far && hy.gram % Hybrid::SHEET == 0 && bytes <= h.bytes && hy.gram <= h.bytes - bytes, DAMAGED);
+        }
+    }
+    for (int64_t i = 0; !shared && i < h.layers; i++) {
         const LayerFile& y = at<LayerFile>(h.layer)[i];
         need(y.front >= HEAD && y.front % 64 == 0 && y.front <= h.small - int64_t(vectors), DAMAGED);
         const uint8_t* p = whole ? base + y.front : front.p;
@@ -658,10 +746,9 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         for (size_t i = 0; i + 1 < place.size(); i++) most = std::max(most, width(int(i)));
         usual = most;
     }
-    if (deep4) {
-        shape.reset(new PastShape(*this));
-        segment = shape->bytes;
-    }
+    if (deep4) shape.reset(new PastShape(*this));
+    if (mixed) shape.reset(new FlowShape(*this));
+    if (shape) segment = shape->bytes;
     // Pieces in the order of a pass: the layers, then the token table, which comes first in the file. The matrices
     // follow each other.
     std::vector<Matrix*> all{&table};
@@ -670,11 +757,23 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             if (w.t.panels) all.push_back(&w);
     for (auto& y : deep)
         for (auto& w : y.m) all.push_back(&w);
-    const size_t each = deep4 ? size_t(DeepLayerFile::COUNT) : E ? 3 : 4; // matrices of a layer
+    for (auto& y : hybrid)
+        for (auto& w : y.m)
+            if (w.t.panels) all.push_back(&w);
+    for (auto& w : tail.m)
+        if (w.t.panels) all.push_back(&w);
+    const size_t each = E ? 3 : 4; // matrices of a layer, not of kinds 3 and 4
+    const auto router = [&](size_t i) {
+        for (auto& y : deep)
+            if (all[i] == y.m + DeepLayerFile::COUNT - 1) return true;
+        for (auto& y : hybrid)
+            if (all[i] == y.m + HybridLayerFile::COUNT - 1) return true;
+        return !shape && E && i && i % each == 0;
+    };
     const auto begin = [&](size_t i) {
         return !i                      ? HEAD
                : i == all.size()       ? h.small
-               : i % each == 1 && !deep4 ? l[i / each].front
+               : i % each == 1 && !shape ? l[i / each].front
                                        : all[i]->start(0);
     };
     for (size_t i = 0; i < all.size(); i++) all[i]->end = begin(i + 1);
@@ -683,7 +782,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     for (size_t i = 1; i <= all.size(); i++) {
         Matrix& w = *all[i % all.size()];
         const int64_t from = begin(i % all.size());
-        need(i % each != 1 || i == all.size() || w.start(0) >= from + int64_t(vectors), DAMAGED);
+        need(shape || i % each != 1 || i == all.size() || w.start(0) >= from + int64_t(vectors), DAMAGED);
         for (int p = 0, n = w.t.panels; p < n;) {
             Piece c{p ? w.start(p) : from, w.end};
             int e = p + 1;
@@ -701,21 +800,19 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     int slots = 3;
     if (!whole && E) {
         buffer = Store::least(size_t(largest), threads);
-        // The buffer lends memory to conversations. Those of kind 3 have no other place.
-        if (shape)
-            buffer += size_t(talks) * (size_t(longest / R + 1) * shape->bytes +
-                                       size_t(longest / Past::EVERY + 3) * shape->mark);
+        // The buffer lends memory to conversations. Those of kinds 3 and 4 have no other place.
+        if (shape) buffer += size_t(talks) * shape->room(int(longest));
         least += int64_t(buffer);
     }
     if (!whole) {
         // The routers stay in memory: they know early which experts must be read.
         for (size_t i = 0; E && i < all.size(); i++)
-            for (const Part& c : all[i]->part)
-                if (i && i % each == 0) {
+            if (router(i))
+                for (const Part& c : all[i]->part) {
                     keep[size_t(c.piece)] = true;
                     kept += room(piece[size_t(c.piece)]);
                 }
-        if (E && !deep4) ways = Map(size_t(h.layers * h.dim * 4));
+        if (E && !shape) ways = Map(size_t(h.layers * h.dim * 4));
         least += int64_t(kept + ways.n);
         const size_t routers = kept;
         double sum = 0, seen = 0;
@@ -736,7 +833,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         }
         // More rows per pass and more reading ahead, if at least as much is left for weights. For experts this matters
         // more, because the rows of a prompt need nearly all of them.
-        while (batch < (deep4 ? SEGMENT : E ? 4 * SEGMENT : SEGMENT / 4)) {
+        while (batch < (shape ? SEGMENT : E ? 4 * SEGMENT : SEGMENT / 4)) {
             const int64_t more = batch * row + int64_t(widest) + crowd(threads, 2 * batch) - crowd(threads, batch);
             if (memory - least <= (E ? 4 : 2) * more) break;
             memory -= more;
@@ -812,7 +909,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                 }
             }
             seal.add(w.t.base + p.from, size_t(p.to - p.from));
-            if (i % each == 1 && !c.first) {
+            if (!shape && i % each == 1 && !c.first) {
                 const uint8_t* v = w.t.base + p.from;
                 if (compact)
                     numbers(reinterpret_cast<const float16_t*>(v), int64_t(vectors / 2));
@@ -878,9 +975,10 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
 bool zd_model::sound(int e, const uint8_t* p) const {
     const ExpertFile& f = at<ExpertFile>(h.expert)[e];
     const int D = int(h.dim), M = int(h.hidden), P = (2 * M + D) / R;
-    const int64_t top = int64_t(sizeof(ExpertHead)) + (shared ? 4 : 2) * M + 4 * P;
+    const bool sized = h.kind == 3;
+    const int64_t top = int64_t(sizeof(ExpertHead)) + (sized ? 4 : 2) * M + 4 * P;
     if (f.bytes < top || checksum(p, f.bytes) != f.check) return false;
-    const Expert x(p, D, M, shared > 0);
+    const Expert x(p, D, M, sized);
     const uint32_t* start = x.t[0].grid;
     for (int i = 0; i < P; i++) {
         const int64_t from = i ? int64_t(start[i]) * 16 : top + 128,
@@ -917,7 +1015,7 @@ zd_model* open_model(const char* path, int threads, int flags, int64_t memory, i
         m->isa = flags & ZD_SCALAR ? scalar_isa() : flags & ZD_NEON || !sme_isa() ? neon_isa() : sme_isa();
         m->open(path, memory, gpu >= 0);
         if (gpu >= 0) {
-            need(m->h.kind != 3, "this model does not run on a GPU yet");
+            need(m->h.kind < 3, "this model does not run on a GPU yet");
             need(m->h.kind == 2, "only files of large models can use a GPU");
             m->card.reset(new Card(*m, gpu, gpu_memory));
             m->batch = (*m->card)->rows();
@@ -1034,6 +1132,12 @@ int zd_truncate(zd_session* s, int n) {
     });
 }
 
+// The pass of a file of kind 3 or 4.
+static std::unique_ptr<Branched> branched(zd_model& m, Scratch& z) {
+    if (m.h.kind == 4) return std::make_unique<Hybrid>(m, z);
+    return std::make_unique<Deep>(m, z);
+}
+
 int zd_append(zd_session* s, const int64_t* ids, int n, int domain, float* hidden, const int32_t* cancel) {
     return guard([&] {
         need(s && ids && hidden && n > 0 && (domain == ZD_ROW || domain == ZD_PROMPT), "invalid arguments");
@@ -1047,7 +1151,7 @@ int zd_append(zd_session* s, const int64_t* ids, int n, int domain, float* hidde
         try {
             Lease z(s->m);
             if (s->past)
-                Deep(*s->m, *z).append(*s, ids, n, hidden, cancel);
+                branched(*s->m, *z)->append(*s, ids, n, hidden, cancel);
             else {
                 Decoder d(*s->m, *z);
                 if (domain == ZD_PROMPT && n > 1)
@@ -1096,7 +1200,7 @@ int zd_run_tree(const zd_lane* v, const int32_t* parent, int n) {
         try {
             Lease z(m);
             if (m->shape)
-                Deep(*m, *z).lanes(v, n);
+                branched(*m, *z)->lanes(v, n);
             else
                 Decoder(*m, *z).lanes(v, parent, n);
             for (int i = 0; i < n; i++)
@@ -1140,7 +1244,7 @@ zd_session* zd_fork(const zd_session* s) {
         std::unique_ptr<zd_session> o(new zd_session(s->m, s->limit));
         o->start = s->start;
         if (s->past) { // the records are shared
-            *o->past = *s->past;
+            o->past->follow(*s->past);
             o->n = s->n;
             c = o.release();
             return;
@@ -1280,15 +1384,17 @@ int zd_names(const zd_model* m, uint32_t* token, float* scale) {
 
 int zd_unfold(const zd_model* m, int l, int i, int16_t* o) {
     return guard([&] {
-        const bool deep = m->shape != nullptr;
-        const int first = deep ? DeepLayerFile::COUNT : 4, E = int(m->h.experts) + m->shared; // then the experts
+        const int kind = int(m->h.kind), E = int(m->h.experts) + m->shared,
+                  first = kind == 4 ? HybridLayerFile::COUNT : kind == 3 ? DeepLayerFile::COUNT : 4; // then the experts
         need(l >= -1 && l < m->h.layers && i >= 0 && !m->feed &&
-                 (l < 0 ? i < 1 + (m->first.t.panels > 0) : i < first + 2 * E),
+                 (l < 0 ? i < 1 + (m->first.t.panels > 0) + (kind == 4 ? 2 : 0) : i < first + 2 * E),
              "invalid matrix, or a model with a memory limit");
         const int e = l * E + (i - first) / 2;
-        const Tree t = l < 0       ? (i ? m->first : m->table).t
-                       : i < first ? (deep ? m->deep[size_t(l)].m : m->l[size_t(l)].m)[i].t
-                                   : Expert(m->store->take(e), int(m->h.dim), int(m->h.hidden), deep).t[i & 1];
+        const Tree t = l < 0       ? (!i ? m->table : i == 1 && m->first.t.panels ? m->first : m->tail.m[i & 1]).t
+                       : i < first ? (kind == 4   ? m->hybrid[size_t(l)].m
+                                      : kind == 3 ? m->deep[size_t(l)].m
+                                                  : m->l[size_t(l)].m)[i].t
+                                   : Expert(m->store->take(e), int(m->h.dim), int(m->h.hidden), kind == 3).t[i & 1];
         const size_t n = size_t(t.k) * R;
         std::vector<int8_t> a(n), b(n);
         std::vector<uint16_t> list(size_t(t.k / 4));

@@ -7,8 +7,7 @@
 // finished yet cannot be taken back token by token. So there are copies of them for some lengths of the conversation, and
 // after a cut the tokens since the last such place are computed again.
 #pragma once
-#include "experts.hpp"
-#include "model.hpp"
+#include "history.hpp"
 #include <algorithm>
 #include <limits>
 
@@ -20,16 +19,16 @@ struct PastPlace {
     size_t sums;                // floats
 };
 
-struct PastShape {
-    static constexpr int WIDE = 512, INDEX = 128;
+struct PastShape : HistoryShape {
+    static constexpr int WIDE = 512, INDEX = 128, EVERY = 256;
     std::vector<PastPlace> layer;
-    size_t bytes = 0, sums = 0; // of a block. sums: floats
-    size_t mark = 0;            // bytes of a copy of them
+    size_t sums = 0; // floats
+    size_t mark = 0; // bytes of a copy of them
 
     explicit PastShape(const zd_model& m) {
         const auto take = [&](int rows, int size) {
             const size_t at = bytes;
-            bytes += (size_t(rows) * size_t(size + 4) + 63) / 64 * 64;
+            bytes += rows_size(rows, size);
             return at;
         };
         for (const DeepLayer& l : m.deep) {
@@ -39,69 +38,43 @@ struct PastShape {
             sums += size_t(l.ratio == 4 ? 2 * 3 * (WIDE + INDEX) : l.ratio ? 3 * WIDE : 0);
             layer.push_back(p);
         }
-        const auto whole = [](size_t n) { return (n + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE); };
-        bytes = whole(bytes);
-        mark = whole(sums * 4);
+        bytes = whole_pages(bytes);
+        mark = whole_pages(sums * 4);
     }
 
-    // Rows for older vectors in a block. With more than 32 tokens for each, the block where one ends has it.
+    std::unique_ptr<History> make() const override;
+
+    size_t room(int tokens) const override {
+        return size_t(tokens / R + 1) * bytes + size_t(tokens / EVERY + 3) * mark;
+    }
+
+    // Bytes for older vectors in a block. With more than 32 tokens for each, the block where one ends has it.
     static int older(int ratio) { return std::max(1, R / ratio); }
 };
 
-struct Past {
-    static constexpr int WIDE = PastShape::WIDE, INDEX = PastShape::INDEX, FREE = 448, WINDOW = 128, EVERY = 256;
+struct Past : History {
+    static constexpr int WIDE = PastShape::WIDE, INDEX = PastShape::INDEX, FREE = 448, WINDOW = 128,
+                         EVERY = PastShape::EVERY;
     using Place = PastPlace;
     using Shape = PastShape;
 
-    // Rows of bytes with their scales.
-    struct Rows {
-        int8_t* x;
-        float* scale;
-        int size;
-
-        int8_t* row(int i) const { return x + i * size; }
-    };
-
-    // 32 tokens in all layers, or a copy of the sums. The memory comes from the buffer for experts if there is a limit.
-    struct Block {
-        Map data;
-        Store* store;
-
-        Block(size_t bytes, Store* from) : store(from) {
-            need(!store || store->lend(bytes), NO_ROOM);
-            try {
-                data = Map(bytes);
-            } catch (...) {
-                if (store) store->give(bytes);
-                throw;
-            }
-        }
-        ~Block() {
-            const size_t n = data.n;
-            data = Map();
-            if (store && n) store->give(n);
-        }
-        Block(const Block&) = delete;
-        Block& operator=(const Block&) = delete;
-    };
-
     struct Mark {
         int at;
-        std::shared_ptr<Block> sums;
+        Shared sums;
 
         float* p() const { return reinterpret_cast<float*>(sums->data.p); }
     };
 
     const Shape* shape;
-    std::vector<std::shared_ptr<Block>> block;
-    std::vector<Mark> mark;     // in order
-    std::vector<float> sums;    // after `done` tokens
-    std::vector<int32_t> token; // all tokens
-    int done = 0;               // so many are in the records. The others must be computed again
+    std::vector<Shared> block; // 32 tokens in all layers
+    std::vector<Mark> mark;    // in order
+    std::vector<float> sums;   // after `done` tokens
 
     explicit Past(const Shape* s) : shape(s), sums(s->sums) { clear(); }
 
-    size_t bytes() const { return block.size() * shape->bytes + (mark.size() + 1) * shape->mark; }
+    size_t bytes() const override { return block.size() * shape->bytes + (mark.size() + 1) * shape->mark; }
+
+    void follow(const History& other) override { *this = static_cast<const Past&>(other); }
 
     // Makes room for the tokens up to `n`, before a pass.
     void grow(int n, Store* store) {
@@ -114,12 +87,12 @@ struct Past {
         }
     }
 
-    Rows tokens(int l, int b) const { return rows(shape->layer[size_t(l)].token, R, WIDE, b); }
-    Rows older(int l, int b) const {
+    Bytes tokens(int l, int b) const { return rows(shape->layer[size_t(l)].token, R, WIDE, b); }
+    Bytes older(int l, int b) const {
         const Place& p = shape->layer[size_t(l)];
         return rows(p.older, Shape::older(p.ratio), WIDE, b);
     }
-    Rows index(int l, int b) const {
+    Bytes index(int l, int b) const {
         const Place& p = shape->layer[size_t(l)];
         return rows(p.index, Shape::older(p.ratio), INDEX, b);
     }
@@ -132,8 +105,7 @@ struct Past {
         mark.push_back(m);
     }
 
-    // Forgets the tokens from n on.
-    void cut(int n) {
+    void cut(int n) override {
         token.resize(size_t(n));
         if (n >= done) return;
         while (!mark.empty() && mark.back().at > n) mark.pop_back();
@@ -147,9 +119,8 @@ struct Past {
     }
 
 private:
-    Rows rows(size_t at, int count, int size, int b) const {
-        uint8_t* p = block[size_t(b)]->data.p + at;
-        return {reinterpret_cast<int8_t*>(p), reinterpret_cast<float*>(p + count * size), size};
+    Bytes rows(size_t at, int count, int size, int b) const {
+        return rows_at(block[size_t(b)]->data.p + at, count, size);
     }
 
     // Nothing has been added up: the largest weight is minus infinity.
@@ -170,4 +141,6 @@ private:
         }
     }
 };
+
+inline std::unique_ptr<History> PastShape::make() const { return std::make_unique<Past>(this); }
 } // namespace zd

@@ -20,7 +20,7 @@ int64_t file_size(const std::string& path) {
 }
 } // namespace
 
-const char* const KIND_NAME[4] = {"exact", "compact", "large", "deep"};
+const char* const KIND_NAME[5] = {"exact", "compact", "large", "deep", "hybrid"};
 
 int64_t installed() {
     const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
@@ -76,11 +76,16 @@ void Host::close() {
 double weights(const zd_model& m) {
     const Header& h = m.h;
     if (m.shape) {
-        double n = double(h.dim) * double(h.vocab) * 2;
+        // Not the numbers of a table of n-grams.
+        double n = double(h.dim) * (double(h.vocab) * 2 + 3 * double(h.hidden) * double(h.layers * (h.experts + 1)));
+        const auto add = [&](const Matrix& w) { n += double(w.t.k) * double(w.t.panels) * R; };
         for (const DeepLayer& l : m.deep) {
-            for (const Matrix& w : l.m) n += double(w.t.k) * double(w.t.panels) * R;
-            n += double(h.dim) * (3 * double(h.hidden) * double(h.experts + 1) + 2 * 4 * 24);
+            for (const Matrix& w : l.m) add(w);
+            n += double(h.dim) * 2 * 4 * 24;
         }
+        for (const HybridLayer& l : m.hybrid)
+            for (const Matrix& w : l.m) add(w);
+        for (const Matrix& w : m.tail.m) add(w);
         return n;
     }
     const double heads = double((h.heads + h.kv) * (h.kind == 2 ? h.head : int64_t(HD))), E = double(h.experts);

@@ -2,7 +2,7 @@
 #pragma once
 #include "cipher.hpp"
 #include "experts.hpp"
-#include "past.hpp"
+#include "history.hpp"
 #include <cstdlib>
 #include <limits>
 
@@ -24,7 +24,7 @@ struct zd_session {
     zd::Map ram;
     int held = 0;
     size_t lent = 0; // bytes
-    std::unique_ptr<zd::Past> past; // files of kind 3: the cache is there
+    std::unique_ptr<zd::History> past; // files of kinds 3 and 4: the cache is there
     // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
     uint8_t* view[2] = {};
     int sealed = 0;

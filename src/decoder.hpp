@@ -508,7 +508,7 @@ struct Decoder {
         });
     }
 
-    Expert expert(const uint8_t* p) const { return {p, D, M, m.shared > 0}; }
+    Expert expert(const uint8_t* p) const { return {p, D, M, m.h.kind == 3}; }
 
     // The results of an expert for c rows, into a.sent.
     void chunk(const Expert& e, const User* u, int c, Arena& a) {

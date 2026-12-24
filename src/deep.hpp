@@ -7,26 +7,16 @@
 // The attention has one vector per token that is key and value at once, and older vectors that stand for 4 or 128 tokens,
 // see past.hpp. Layers with 4 choose the best older vectors for every token with an index.
 #pragma once
-#include "decoder.hpp"
+#include "branched.hpp"
+#include "past.hpp"
 
 namespace zd {
 namespace {
-constexpr float LOG2E = 1.44269504f;
-
 // sqrt(log(1 + exp(v)))
-inline F soft(F v) {
-    const F one = vdupq_n_f32(1), u = power(vmulq_f32(vnegq_f32(vabsq_f32(v)), vdupq_n_f32(LOG2E)));
-    // log(1 + u) = 2 atanh(s)
-    const F s = vdivq_f32(u, vaddq_f32(u, vdupq_n_f32(2))), t = vmulq_f32(s, s);
-    F p = vfmaq_f32(vdupq_n_f32(1.f / 11), vdupq_n_f32(1.f / 13), t);
-    for (const float c : {1.f / 9, 1.f / 7, 1.f / 5, 1.f / 3}) p = vfmaq_f32(vdupq_n_f32(c), p, t);
-    p = vfmaq_f32(one, p, t);
-    const F more = vmulq_f32(vaddq_f32(s, s), p);
-    return vsqrtq_f32(vaddq_f32(vmaxq_f32(v, vdupq_n_f32(0)), more));
-}
+inline F soft(F v) { return vsqrtq_f32(softplus(v)); }
 
-struct Deep : Decoder {
-    static constexpr int WIDE = Past::WIDE, INDEX = Past::INDEX, FREE = Past::FREE, BRANCHES = 4, MIX = 24, PAIRS = 32;
+struct Deep : Branched {
+    static constexpr int WIDE = Past::WIDE, INDEX = Past::INDEX, FREE = Past::FREE, MIX = 24;
     static constexpr float SOFT = 1e-6f;
 
     // The rows of a session follow each other.
@@ -51,23 +41,15 @@ struct Deep : Decoder {
     std::vector<float> ready;           // finished older vectors and their index
     std::vector<int> group;             // which ones these are
     size_t wa = 0, wb = 0;              // floats of a row of a and b
-    float *h = nullptr, *after = nullptr; // [n][4][D], [n][4]: the branches, the weights of a result
-    float *a = nullptr, *b = nullptr;     // results of the first two matrices. b: later what the attention returns
-    float *mid = nullptr, *y = nullptr;   // [n][P*rank], [n][D]: results of a block
+    float *a = nullptr, *b = nullptr;   // results of the first two matrices. b: later what the attention returns
+    float* mid = nullptr;               // [n][P*rank]
 
     Deep(zd_model& model, Scratch& s)
-        : Decoder(model, s), Q(m.d.query), P(m.d.parts), K(A / P), rank(m.d.rank) {
+        : Branched(model, s), Q(m.d.query), P(m.d.parts), K(A / P), rank(m.d.rank) {
         for (const DeepLayer& l : m.deep) {
             wa = std::max(wa, size_t(l.m[0].t.panels) * R);
             wb = std::max(wb, size_t(l.m[1].t.panels) * R);
         }
-    }
-
-    float* state(int r) const { return h + size_t(r) * size_t(BRANCHES * D); }
-
-    // f(row, scratch) for all rows.
-    template <class Fn> void single(Fn&& f) {
-        z.pool.run(n, [&](int r, int id) { f(r, z.arena[size_t(id)]); });
     }
 
     // ------------------------------------------------------------------------------------------------ branches
@@ -141,16 +123,6 @@ struct Deep : Decoder {
         }
     }
 
-    // Adds the results of a block to the branches.
-    void join() {
-        single([&](int r, Arena&) {
-            const float *v = y + size_t(r) * size_t(D), *w = after + BRANCHES * r;
-            float* o = state(r);
-            for (int k = 0; k < BRANCHES; k++, o += D)
-                for (int d = 0; d < D; d += 4) vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(v + d), w[k]));
-        });
-    }
-
     // The inputs of the first product of a block, from the branches.
     void begin(const DeepLayer& f, int half) {
         single([&](int r, Arena&) { mix(r, f, half, y + size_t(r) * size_t(D)); });
@@ -161,49 +133,23 @@ struct Deep : Decoder {
     }
 
     // ------------------------------------------------------------------------------------------------ vectors
-    // Cosines and sines of a position, and the sines with the other sign.
+    static Past& past(const zd_session* s) { return static_cast<Past&>(*s->past); }
+    const PastPlace& place(int l) const { return static_cast<const PastShape&>(*m.shape).layer[size_t(l)]; }
+
+    // Of a position in texts without or with older vectors.
     void turned(int pos, bool older, float* to) const {
-        const float *c = m.at<float>(older ? m.d.cos : m.h.cos), *s = m.at<float>(older ? m.d.sin : m.h.sin);
-        const int near = pos % 128 * PAIRS, far = (128 + pos / 128) * PAIRS;
-        for (int d = 0; d < PAIRS; d += 4) {
-            const F a0 = vld1q_f32(c + near + d), b0 = vld1q_f32(s + near + d), a1 = vld1q_f32(c + far + d),
-                    b1 = vld1q_f32(s + far + d), t = vaddq_f32(vmulq_f32(b0, a1), vmulq_f32(a0, b1));
-            vst1q_f32(to + d, vsubq_f32(vmulq_f32(a0, a1), vmulq_f32(b0, b1)));
-            vst1q_f32(to + PAIRS + d, t);
-            vst1q_f32(to + 2 * PAIRS + d, vnegq_f32(t));
-        }
+        Branched::turned(m.at<float>(older ? m.d.cos : m.h.cos), m.at<float>(older ? m.d.sin : m.h.sin), pos, to);
     }
 
     const float* turn(int r, bool older) const { return angle.data() + (2 * size_t(r) + older) * 3 * PAIRS; }
 
-    // n numbers as bytes. Returns their unit.
-    static float bytes(const float* x, int n, int8_t* o) {
-        F top = vdupq_n_f32(0);
-        for (int i = 0; i < n; i += 4) top = vmaxq_f32(top, vabsq_f32(vld1q_f32(x + i)));
-        const float s = vmaxvq_f32(top) / 127.f + 1e-30f;
-        const F u = vdupq_n_f32(1.f / s);
-        const auto f = [&](int i) { return vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(x + i), u))); };
-        for (int i = 0; i < n; i += 16)
-            vst1q_s8(o + i, vcombine_s8(vqmovn_s16(vcombine_s16(f(i), f(i + 4))),
-                                        vqmovn_s16(vcombine_s16(f(i + 8), f(i + 12)))));
-        return s;
-    }
-
     // A vector for the records: x/rms(x)*w with the last 64 numbers turned.
-    void vector(const float* x, const float16_t* w, const float* t, const Past::Rows& to, int row) const {
+    void vector(const float* x, const float16_t* w, const float* t, const Bytes& to, int row) const {
         float o[WIDE];
         const int n = to.size;
         unit(x, w, o, n, m.h.eps);
         rope(o + n - 2 * PAIRS, o + n - 2 * PAIRS, t, t + PAIRS, 16, 2 * PAIRS);
-        to.scale[row] = bytes(o, n, to.row(row));
-    }
-
-    static int32_t dot(const int8_t* x, const int8_t* y, int n) {
-        int32x4_t s[4];
-        for (auto& v : s) v = vdupq_n_s32(0);
-        for (int i = 0; i < n; i += 64)
-            for (int j = 0; j < 4; j++) s[j] = vdotq_s32(s[j], vld1q_s8(x + i + 16 * j), vld1q_s8(y + i + 16 * j));
-        return vaddvq_s32(vaddq_s32(vaddq_s32(s[0], s[1]), vaddq_s32(s[2], s[3])));
+        to.scale[row] = narrow(o, n, to.row(row));
     }
 
     // Columns of the results of the first matrix after the compressed query and the vector of the token: numbers for older
@@ -237,7 +183,7 @@ struct Deep : Decoder {
         const DeepLayer& f = m.deep[size_t(l)];
         if (!f.ratio) return;
         constexpr int STEP = 128, SIZE = WIDE + INDEX;
-        const Past::Place& place = m.shape->layer[size_t(l)];
+        const Past::Place& place = this->place(l);
         const Columns4 at = columns(f.ratio);
         const bool two = f.ratio == 4;
         const int tasks = WIDE / STEP + two;
@@ -283,7 +229,7 @@ struct Deep : Decoder {
             }
         });
         for (size_t i = 0; i < part.size(); i++) {
-            const Past& past = *part[i].s->past;
+            const Past& past = this->past(part[i].s);
             const int first = line[size_t(part[i].first)].pos / f.ratio;
             z.pool.run(start[i + 1] - start[i], [&](int k, int) {
                 const int g = first + k, each = PastShape::older(f.ratio), last = (g + 1) * f.ratio - 1;
@@ -322,7 +268,7 @@ struct Deep : Decoder {
             for (int j = 0; j < H; j++) {
                 float* q = b + r * wb + A + j * INDEX;
                 rope(q + INDEX - 2 * PAIRS, q + INDEX - 2 * PAIRS, t, t + PAIRS, 16, 2 * PAIRS);
-                weight[size_t(i * H + j)] = bytes(q, INDEX, query.data() + size_t(i * H + j) * INDEX) * a[r * wa + size_t(at.head + j)];
+                weight[size_t(i * H + j)] = narrow(q, INDEX, query.data() + size_t(i * H + j) * INDEX) * a[r * wa + size_t(at.head + j)];
             }
         });
         std::vector<std::vector<float>> score(rows.size());
@@ -339,7 +285,7 @@ struct Deep : Decoder {
             std::vector<float>& to = score[size_t(i)];
             const int each = PastShape::older(4);
             for (int g = first; g < std::min(int(to.size()), first + EACH); g++) {
-                const Past::Rows x = q.s->past->index(l, g / each);
+                const Bytes x = past(q.s).index(l, g / each);
                 float s = 0;
                 for (int j = 0; j < H; j++) {
                     const int32_t v = dot(query.data() + size_t(i * H + j) * INDEX, x.row(g % each), INDEX);
@@ -368,11 +314,11 @@ struct Deep : Decoder {
         view.resize(size_t(n));
         single([&](int r, Arena&) {
             const Line& q = line[size_t(r)];
-            const Past& past = *q.s->past;
+            const Past& past = this->past(q.s);
             View& v = view[size_t(r)];
             v.x.clear();
             v.scale.clear();
-            const auto see = [&](const Past::Rows& x, int i) {
+            const auto see = [&](const Bytes& x, int i) {
                 v.x.push_back(x.row(i));
                 v.scale.push_back(x.scale[i]);
             };
@@ -410,51 +356,28 @@ struct Deep : Decoder {
         const float size = 1.f / std::sqrt(vaddvq_f32(merged(s, false)) / float(WIDE) + m.h.eps);
         rope(q + FREE, q + FREE, t, t + PAIRS, 16, 2 * PAIRS);
         int8_t code[WIDE];
-        const float own = bytes(q, WIDE, code) * size * root;
+        const float own = narrow(q, WIDE, code) * size * root;
         // Scores, and their softmax together with a vector of zeros that has a score of its own.
         thread_local std::vector<float> score;
+        thread_local std::vector<int32_t> w;
+        w.resize(four);
         score.assign(four, -std::numeric_limits<float>::infinity());
         float top = f.sink[j];
         for (size_t i = 0; i < count; i++) {
             score[i] = float(dot(code, v.x[i], WIDE)) * (own * v.scale[i]);
             top = std::max(top, score[i]);
         }
-        const F high = vdupq_n_f32(top), e = vdupq_n_f32(LOG2E);
-        F all = vdupq_n_f32(0), most = all;
-        for (size_t i = 0; i < four; i += 4) {
-            const F x = vld1q_f32(&score[i]);
-            // Rows behind the last one are minus infinity: their scale is zero, and so is what they would add.
-            const F p = i + 4 > count ? some(power(vmulq_f32(vsubq_f32(x, high), e)), int(count - i))
-                                      : power(vmulq_f32(vsubq_f32(x, high), e));
-            all = vaddq_f32(all, p);
-            const F u = vmulq_f32(p, vld1q_f32(&v.scale[i]));
-            most = vmaxq_f32(most, u);
-            vst1q_f32(&score[i], u);
-        }
         const float none = vgetq_lane_f32(power(vdupq_n_f32((f.sink[j] - top) * LOG2E)), 0),
-                    peak = std::max(1e-30f, vmaxvq_f32(most)),
-                    unit = peak / std::min(32767.f, float(1 << 24) / float(count));
+                    unit = shares(score.data(), v.scale.data(), count, top, none, w.data());
         // The sum in whole numbers. Most weights are nothing.
         int32_t sum[WIDE] = {};
-        const F back = vdupq_n_f32(1.f / unit);
-        for (size_t i = 0; i < four; i += 4) {
-            int32_t w[4];
-            vst1q_s32(w, vcvtnq_s32_f32(vmulq_f32(vld1q_f32(&score[i]), back)));
-            for (size_t k = i; k < std::min(count, i + 4); k++)
-                if (const int32_t u = w[k - i]) {
-                    const int8_t* x = v.x[k];
-                    for (int d = 0; d < WIDE; d++) sum[d] += u * x[d];
-                }
-        }
-        const F scale4 = vdupq_n_f32(unit / (vaddvq_f32(all) + none));
-        for (int d = 0; d < WIDE; d += 4) vst1q_f32(q + d, vmulq_f32(vcvtq_f32_s32(vld1q_s32(sum + d)), scale4));
+        for (size_t i = 0; i < count; i++)
+            if (const int32_t u = w[i]) {
+                const int8_t* x = v.x[i];
+                for (int d = 0; d < WIDE; d++) sum[d] += u * x[d];
+            }
+        for (int d = 0; d < WIDE; d += 4) vst1q_f32(q + d, vmulq_n_f32(vcvtq_f32_s32(vld1q_s32(sum + d)), unit));
         rope(q + FREE, q + FREE, t, t + 2 * PAIRS, 16, 2 * PAIRS);
-    }
-
-    // The first c of four numbers, the others are zero.
-    static F some(F v, int c) {
-        static const int32_t lane[4] = {0, 1, 2, 3};
-        return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), vcltq_s32(vld1q_s32(lane), vdupq_n_s32(c))));
     }
 
     void attention(int l, bool last) {
@@ -466,7 +389,7 @@ struct Deep : Decoder {
         foresee(l);
         single([&](int r, Arena&) {
             const Line& q = line[size_t(r)];
-            vector(a + size_t(r) * wa + Q, f.kn, turn(r, f.ratio), q.s->past->tokens(l, q.pos / R), q.pos % R);
+            vector(a + size_t(r) * wa + Q, f.kn, turn(r, f.ratio), past(q.s).tokens(l, q.pos / R), q.pos % R);
         });
         older(l);
         if (last) results();
@@ -657,18 +580,10 @@ struct Deep : Decoder {
     void pass(const int32_t* cancel) {
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
+        Branched::begin();
         single([&](int r, Arena&) {
-            float* o = state(r);
-            try {
-                token(line[size_t(r)].token, o);
-            } catch (...) {
-                broken = true;
-                return;
-            }
-            for (int k = 1; k < BRANCHES; k++) std::memcpy(o + k * D, o, size_t(D) * 4);
             for (int k = 0; k < 2; k++) turned(line[size_t(r)].pos, k, &angle[(2 * size_t(r) + size_t(k)) * 3 * PAIRS]);
         });
-        need(!broken, "the weight file is damaged or cannot be read");
         for (int l = 0; l < L; l++) {
             need(!(cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED)), "cancelled");
             need(l != 1 || !m.fault.exchange(false, std::memory_order_relaxed), "interrupted");
@@ -686,13 +601,12 @@ struct Deep : Decoder {
         });
     }
 
-    // Runs the rows in `line`, and the sessions get longer.
-    void go(const int32_t* cancel) {
+    void go(const int32_t* cancel) override {
         part.clear();
         for (int r = 0, e; r < int(line.size()); r = e) {
             zd_session* s = line[size_t(r)].s;
             for (e = r + 1; e < int(line.size()) && line[size_t(e)].s == s;) e++;
-            Past& past = *s->past;
+            Past& past = this->past(s);
             need(line[size_t(r)].pos == past.done, "unexpected position");
             Store* const lender = m.feed ? m.store.get() : nullptr;
             past.grow(past.done + e - r, lender);
@@ -702,7 +616,7 @@ struct Deep : Decoder {
             const int end = past.done + p.count, prompt = p.count > 1 && line[size_t(e - 1)].hidden ? end - 1 : -1;
             for (int i = past.done + 1; i <= end; i++)
                 if (i % Past::EVERY == 0 || i == prompt)
-                    p.due.push_back({i, std::make_shared<Past::Block>(m.shape->mark, lender)});
+                    p.due.push_back({i, std::make_shared<Block>(past.shape->mark, lender)});
             part.push_back(std::move(p));
         }
         count();
@@ -732,54 +646,11 @@ struct Deep : Decoder {
         const Turn turn(m.store.get(), n);
         pass(cancel);
         for (Part& p : part) {
-            Past& past = *p.s->past;
+            Past& past = this->past(p.s);
             past.sums = std::move(p.sums);
             past.done += p.count;
             for (const Past::Mark& i : p.due) past.add(i);
         }
-    }
-
-    // If something fails, the conversations stay as long as they were.
-    struct Guard {
-        std::vector<zd_session*> s;
-        bool good = false;
-
-        ~Guard() {
-            for (zd_session* i : s)
-                if (!good) i->past->cut(i->n);
-        }
-    };
-
-    void append(zd_session& s, const int64_t* ids, int count, float* hidden, const int32_t* cancel) {
-        Past& past = *s.past;
-        Guard guard{{&s}};
-        past.token.insert(past.token.end(), ids, ids + count);
-        const int end = s.n + count;
-        for (int c; past.done < end;) {
-            c = std::min(m.batch - past.done % R, end - past.done);
-            line.clear();
-            for (int i = past.done; i < past.done + c; i++)
-                line.push_back({&s, i, past.token[size_t(i)], i == end - 1 ? hidden : nullptr, i});
-            go(cancel);
-        }
-        guard.good = true;
-    }
-
-    void lanes(const zd_lane* v, int count) {
-        Guard guard;
-        line.clear();
-        for (int i = 0, e; i < count; i = e) {
-            zd_session& s = *v[i].session;
-            Past& past = *s.past;
-            for (int t = past.done; t < s.n; t++) line.push_back({&s, t, past.token[size_t(t)], nullptr, t});
-            for (e = i; e < count && v[e].session == &s; e++) {
-                line.push_back({&s, s.n + e - i, v[e].token, v[e].hidden, s.n + e - i});
-                past.token.push_back(int32_t(v[e].token));
-            }
-            guard.s.push_back(&s);
-        }
-        go(nullptr);
-        guard.good = true;
     }
 };
 } // namespace

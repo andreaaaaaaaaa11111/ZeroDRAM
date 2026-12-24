@@ -576,7 +576,7 @@ void Scheduler::pass() {
         for (Seat* s : writers) {
             // A guess needs a row and, if it is right, a place in the answer.
             const int deep = std::min(DEEP, s->answer->o.limit - s->answer->numbers.written - 1),
-                      most = !s->answer->o.guess || deep < 1 || m->shape // files of kind 3 cannot take rows back
+                      most = !s->answer->o.guess || deep < 1 || m->shape // files of kinds 3 and 4 cannot take rows back
                                  ? 0
                                  : std::max(0, std::min({TREE, wide, room / int(writers.size()) - 1,
                                                          limits.context - int(s->tokens.size())}));

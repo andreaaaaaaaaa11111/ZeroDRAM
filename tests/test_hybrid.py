@@ -1,0 +1,125 @@
+"""Hybrid models (files of kind 4): recurrences, an attention with an index, gates for the branches, n-grams."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import hybrids
+import zerodram as zd
+from test_deep import crowd, history, numbers, text
+from test_engine import WAYS, largest_error, opened, same, tokens
+from zerodram.large import expert, gated, write_large
+
+
+class Hybrid(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder, cls.models = tempfile.TemporaryDirectory(), {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def model(self, **shape):
+        key = str(sorted(shape.items()))
+        if key not in self.models:
+            path = Path(self.folder.name) / f'{len(self.models)}.zdram'
+            self.models[key] = path, hybrids.hybrid(path, **shape)
+        path, self.source = self.models[key]
+        return path
+
+    def test_against_numpy(self):
+        """With a single layer most tokens agree closely. In the others an input is rounded to the other side."""
+        for seed, (shape, most, close) in enumerate((
+                (dict(looks=(0,), grams=0, twins=3), 1e-5, .6), (dict(looks=(1,), grams=0, heads=4, kv=2, head=64), 1e-5, .6),
+                (dict(looks=(0,), place=0, code=(5, 4, 11), dim=160), 1e-5, .6), (dict(looks=(1,), place=0, head=256), 1e-5, .6),
+                (dict(), .02, 0))):
+            path, ids = self.model(seed=seed, share=.2, calm=True, **shape), tokens(seed, 200)
+            want = hybrids.HybridReference(self.source).run(ids)
+            with self.subTest(shape=shape), zd.Model(path, 2) as m, m.session(300) as s:
+                h = np.concatenate([zd.run([(s, x)])[0] for x in (ids[:110], ids[110:])])
+                error = largest_error(h, want)
+                self.assertLess(np.median(error), most)
+                self.assertGreaterEqual(np.mean(error < 1e-4), close)
+                numbers(self, m, self.source, 8, self.source['hybrid']['last'][:2])
+
+    def test_small_scales(self):
+        """See the test of the same name in test_files.py."""
+        path = Path(self.folder.name) / 'small.zdram'
+        m, rng = hybrids.hybrid(path, 5), np.random.default_rng(0)
+        want, smaller = path.read_bytes(), lambda: 2.**-rng.integers(15, 30)
+
+        def shrink(matrix, f):
+            w, kind, scale, bias = matrix
+            return w, kind, scale.astype('d') / f, bias
+
+        experts, each, end = iter(m['experts']), [], m['hybrid']['last']
+        for l in m['layers']:
+            for i, j in (0, 1), (2, 3), (4, 5), (8, 4), (6, 7):
+                f = smaller()
+                l['half'][i:i + 2] = (x.astype('d') * f for x in l['half'][i:i + 2])
+                l['m'][j] = shrink(l['m'][j], f)
+            for _ in range(m['count'] + 1):
+                (gate, down, mean), u = next(experts), smaller()
+                each.append(expert(gated(u, shrink(gate, f)), shrink(down, u), mean * u))
+        f = smaller()
+        end[:] = shrink(end[0], f), end[1], *(x.astype('d') * f for x in end[2:])
+        write_large(path, m, each, 1024)
+        self.assertEqual(path.read_bytes(), want)
+
+    def test_same_bits(self):
+        """A token gets the same state in every way to come to it: alone, in a prompt, next to other texts, after a cut,
+        in a copy."""
+        path, ids = self.model(seed=9, positions=2048), tokens(9, 700)
+        with zd.Model(path, 3) as m, m.session(700) as s:
+            want = np.concatenate([zd.run([(s, ids[i:i + 100])])[0] for i in range(0, 700, 100)])
+        for number, way in enumerate(WAYS):
+            with self.subTest(way=way), opened(path, *way) as m:
+                # A limit has room for 2,048 tokens.
+                history(self, m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
+                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
+
+    def test_prompts_keep_a_state(self):
+        """The end of a prompt can change without computing its beginning again, also if its last pass is short."""
+        path, ids = self.model(seed=9, positions=2048), tokens(9, 700)
+        for memory in 0, 1:
+            with zd.Model(path, 2, 0, memory) as m, m.session(700) as s:
+                work = lambda: m.stats()['experts']
+                each = (work(), s.append(ids[:32]), work())
+                each = (each[2] - each[0]) / 32
+                for n in 129, 260, 387, 641:
+                    s.rewind(0)
+                    s.append(ids[:n])
+                    s.rewind(n - 9)
+                    before, h = work(), s.append(ids[n - 9:n])
+                    self.assertLess(work() - before, 45 * each)
+                    s.rewind(0)
+                    self.assertTrue(same(h, s.append(ids[:n])))
+
+    def test_damaged(self):
+        """The table of n-grams is checked when it is read."""
+        path = self.model(seed=9, positions=2048)
+        data, bad = bytearray(path.read_bytes()), Path(self.folder.name) / 'bad.zdram'
+        g = self.source['hybrid']['grams']
+        row = g['rows'](0, 1).tobytes()
+        at = data.rindex(row)
+        for i in range(0, 4096, 6):  # all rows of the first page
+            data[at + i] ^= 1
+        bad.write_bytes(data)
+        for memory in 0, 1:
+            with zd.Model(bad, 2, 0, memory) as m, m.session(300) as s, self.assertRaisesRegex(zd.Error, 'damaged'):
+                s.append(tokens(9, 300))
+            with zd.Model(path, 2, 0, memory) as m, m.session(50) as s:
+                h = s.append(tokens(9, 40))
+                with self.assertRaises(zd.Error):
+                    s.append(tokens(9, 60)[40:])  # there is no room for them
+                s.rewind(39)
+                self.assertTrue(same(s.append(tokens(9, 40)[39:]), h))
+
+    def test_server(self):
+        crowd(self, self.model(seed=6, positions=4096, text=text(6)))
+
+
+if __name__ == '__main__':
+    unittest.main()

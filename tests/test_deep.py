@@ -8,11 +8,81 @@ from pathlib import Path
 import numpy as np
 
 import synthetic
+import test_server
 import zerodram as zd
 from test_engine import WAYS, largest_error, opened, same, tokens
-from test_server import Server
 from zerodram.large import expert, write_large
 from zerodram.text import deepseek, named
+
+
+def numbers(case, m, x, some, end=()):
+    """All weights as the engine reads them. some: matrices of a layer before the experts. end: those after the layers."""
+    E = x['count'] + 1
+    want = [(-1, i, w[0]) for i, w in enumerate((x['table'], x['first'], *end))]
+    want += [(l, i, w[0]) for l, f in enumerate(x['layers']) for i, w in enumerate(f['m']) if w]
+    want += [(e // E, some + 2 * (e % E) + i, w[0]) for e, parts in enumerate(x['experts']) for i, w in enumerate(parts[:2])]
+    for layer, i, w in want:
+        k, n = w.shape
+        o = np.empty((n // 32, k // 4, 32, 4), 'i2')
+        case.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
+        case.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
+
+
+def history(case, m, ids, want, rng, most, steps=60):
+    """Conversations grow by texts and by passes for several of them, are cut, copied and closed."""
+    open_ = [m.session(700)]
+    for _ in range(steps):
+        i, what = rng.integers(len(open_)), rng.random()
+        s = open_[i]
+        n, left = len(s), len(ids) - len(s)
+        if what < .3 and left:
+            k = min(left, int(rng.integers(1, 300)))
+            case.assertTrue(same(s.append(ids[n:n + k]), want[n + k - 1]))
+        elif what < .7:
+            some = [s for s in open_ if len(s) < 690 and rng.random() < .7]
+            parts = [(s, ids[len(s):len(s) + int(rng.integers(1, 9 if rng.random() < .7 else 3))]) for s in some]
+            before = [len(s) for s in some]
+            for n, (_, x), h in zip(before, parts, zd.run(parts) if parts else []):
+                case.assertTrue(same(h, want[n:n + len(x)]))
+        elif what < .8:
+            s.rewind(int(rng.integers(0, n + 1)) if rng.random() < .6 else max(0, n - int(rng.integers(8))))
+        elif what < .92 and len(open_) < most:
+            open_.append(s.fork())
+        elif len(open_) > 1:
+            open_.pop(i).close()
+    for s in open_:
+        s.close()
+
+
+def text(seed):
+    """A tokenizer with the chat format of DeepSeek V4."""
+    _, texts, merges = synthetic.tokenizer(np.random.default_rng(seed), vocab=1024, missing=0, modern=True)
+    names = [(len(texts) + i, s, i < 3) for i, s in enumerate((
+        '<｜begin▁of▁sentence｜>', '<｜end▁of▁sentence｜>', '<｜▁pad▁｜>', '<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
+    return named(texts, merges, names, frames=deepseek(names[0][1], names[1][1]), rules=2)
+
+
+def crowd(case, path):
+    """Conversations that are idle give their memory to others. The answers are those without a limit. path: of a model with
+    this tokenizer."""
+    Server = test_server.Server
+    with zd.Model(path, 1, 0, 1) as m:
+        least, one = m.stats()['least'] // 1_000_000 + 1, len(m.encode('Tell me more. '))
+    ask = [Server.ask(f'{i} ' + 'Tell me more. ' * ((2500 + 400 * (i % 4)) // one), temperature=0, max_tokens=20) for i in range(8)]
+    got = []
+    for options in ((), ('--memory', str(least), '--sessions', '3')):
+        Server.model = str(path)
+        process = Server.start(*options)
+        try:
+            answers = [Server.call(a) for a in ask]
+            with ThreadPoolExecutor(2) as pool:
+                answers += pool.map(Server.call, ask[:4])
+        finally:
+            process.terminate()
+            log = process.communicate(timeout=20)[1]
+        case.assertEqual([s for s, _ in answers], [200] * len(answers), (answers, log))
+        got.append([json.loads(a)['choices'][0]['message']['content'] for _, a in answers])
+    case.assertEqual(*got)
 
 
 class Deep(unittest.TestCase):
@@ -46,20 +116,7 @@ class Deep(unittest.TestCase):
                     error = largest_error(h, want)
                     self.assertLess(np.median(error), most)
                     self.assertGreaterEqual(np.mean(error < 1e-4), close)
-                    self.numbers(m)
-
-    def numbers(self, m):
-        """All weights as the engine reads them."""
-        x, E = self.source, self.source['count'] + 1
-        want = [(-1, 0, x['table'][0]), (-1, 1, x['first'][0])]
-        want += [(l, i, w[0]) for l, f in enumerate(x['layers']) for i, w in enumerate(f['m'])]
-        want += [(e // E, 12 + 2 * (e % E) + i, w[0]) for e, parts in enumerate(x['experts'])
-                 for i, w in enumerate(parts[:2])]
-        for layer, i, w in want:
-            k, n = w.shape
-            o = np.empty((n // 32, k // 4, 32, 4), 'i2')
-            self.assertFalse(m.dll.zd_unfold(m.h, layer, i, o.ctypes.data))
-            self.assertTrue(np.array_equal(o.transpose(1, 3, 0, 2).reshape(k, n), w))
+                    numbers(self, m, self.source, 12)
 
     def test_small_scales(self):
         """See the test of the same name in test_files.py."""
@@ -93,32 +150,8 @@ class Deep(unittest.TestCase):
         for number, way in enumerate(WAYS):
             with self.subTest(way=way), opened(path, *way) as m:
                 # A limit has room for 2,048 tokens.
-                self.history(m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
+                history(self, m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
                 self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
-
-    def history(self, m, ids, want, rng, most, steps=60):
-        open_ = [m.session(700)]
-        for _ in range(steps):
-            i, what = rng.integers(len(open_)), rng.random()
-            s = open_[i]
-            n, left = len(s), len(ids) - len(s)
-            if what < .3 and left:
-                k = min(left, int(rng.integers(1, 300)))
-                self.assertTrue(same(s.append(ids[n:n + k]), want[n + k - 1]))
-            elif what < .7:
-                some = [s for s in open_ if len(s) < 690 and rng.random() < .7]
-                parts = [(s, ids[len(s):len(s) + int(rng.integers(1, 9 if rng.random() < .7 else 3))]) for s in some]
-                before = [len(s) for s in some]
-                for n, (_, x), h in zip(before, parts, zd.run(parts) if parts else []):
-                    self.assertTrue(same(h, want[n:n + len(x)]))
-            elif what < .8:
-                s.rewind(int(rng.integers(0, n + 1)))
-            elif what < .92 and len(open_) < most:
-                open_.append(s.fork())
-            elif len(open_) > 1:
-                open_.pop(i).close()
-        for s in open_:
-            s.close()
 
     def test_failures(self):
         path, ids = self.model(seed=9), tokens(9, 60)
@@ -133,30 +166,7 @@ class Deep(unittest.TestCase):
             self.assertTrue(same(s.append(ids[39:40]), want))
 
     def test_server(self):
-        """Conversations that are idle give their memory to others. The answers are those without a limit."""
-        rng = np.random.default_rng(6)
-        _, texts, merges = synthetic.tokenizer(rng, vocab=1024, missing=0, modern=True)
-        names = [(len(texts) + i, s, i < 3) for i, s in enumerate((
-            '<｜begin▁of▁sentence｜>', '<｜end▁of▁sentence｜>', '<｜▁pad▁｜>', '<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
-        text = named(texts, merges, names, frames=deepseek(names[0][1], names[1][1]), rules=2)
-        path = str(self.model(seed=6, positions=4096, text=text))
-        with zd.Model(path, 1, 0, 1) as m:
-            least, one = m.stats()['least'] // 1_000_000 + 1, len(m.encode('Tell me more. '))
-        ask = [Server.ask(f'{i} ' + 'Tell me more. ' * ((2500 + 400 * (i % 4)) // one), temperature=0, max_tokens=20) for i in range(8)]
-        got = []
-        for options in ((), ('--memory', str(least), '--sessions', '3')):
-            Server.model = path
-            process = Server.start(*options)
-            try:
-                answers = [Server.call(a) for a in ask]
-                with ThreadPoolExecutor(2) as pool:
-                    answers += pool.map(Server.call, ask[:4])
-            finally:
-                process.terminate()
-                log = process.communicate(timeout=20)[1]
-            self.assertEqual([s for s, _ in answers], [200] * len(answers), (answers, log))
-            got.append([json.loads(a)['choices'][0]['message']['content'] for _, a in answers])
-        self.assertEqual(*got)
+        crowd(self, self.model(seed=6, positions=4096, text=text(6)))
 
 
 if __name__ == '__main__':
