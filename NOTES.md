@@ -341,7 +341,7 @@ engine there): four half lives per expert with weights of its own 272/176/99/55/
 other experts, all 6,144 x 6,144 numbers: 271/173/93/51/15.3, rank 64: 272/175/95/52/15.0, rank 16: nothing. So 5 to 8 % fewer
 reads for about 1 MB more in the file. Not worth it. Fewer reads need fewer uses (sticky.py).
 
-### Weak experts only if they were needed just before (Dec 24, stickysim.py; sticky.py and sticky4.py have not run yet)
+### Weak experts only if they were needed just before (Dec 24, stickysim.py, measured with sticky.py; sticky4.py has not run)
 
 Rule a:b:W: an expert is asked if its share is at least a, or at least b and it was among the best 8 of one of the last W tokens (q: and was
 asked). Depends on the text only, never on the memory. From the routes of drop.py, divergence guessed from the squares left out:
@@ -357,3 +357,23 @@ asked). Depends on the text only, never on the memory. From the routes of drop.p
 With 4 GB (30 %) 40 % fewer reads for +.009, which costs +.04 with the plain rule. With 2 GB and less hardly better than the plain rule. A good
 next step for `--skip`: needs the best 8 of every token and layer in the session (384 bytes per token), two passes in Decoder::experts, the GPU part,
 the NumPy reference. The library came first.
+
+Measured on the 30B with sticky.py (loss of the original 1.6371, exam .794 of 248 for the rule of the file):
+
+| rule | asked per token and layer | reads per token with room for 5/10/20/30/50 % | KL | loss | same first choice | exam |
+|---|---|---|---|---|---|---|
+| all | 8.00 | 230 163 90 49 13 | | | | |
+| .07:.07:0 (now) | 6.90 | 194 137 74 39 10 | .0120 | 1.6419 | .964 | .794 |
+| .1:.07:32q | 6.40 | 172 116 54 23 5.4 | .0242 | 1.6458 | .951 | .790 |
+| .12:.07:32q | 5.97 | 151 96 38 12 3.1 | .0412 | 1.6519 | .933 | .782 |
+| .1:.1:0 | 4.58 | 116 79 40 20 5.2 | .0642 | 1.6665 | .913 | .794 |
+
+So for the same reads the rule costs a third to a half of the divergence of the plain limit, if there is room for 20 % of the experts or more.
+
+### Files of which only a part is on the disk (Dec 24, branch qwen4: source.cpp, --disk, --local)
+
+* `often.py FILE`: from the uses in the file, how much of the uses is covered if the most used experts are on the disk. V4 (258 uses per token of 10 MB): 50 %
+  of the file 77 %, 75 % 92 %, 90 % 98 %. The 30B: 50 % 66 %, 75 % 87 %, 90 % 96 %. Keeping what was used just before is about ten times better on real texts.
+* From the network (shelf.py: 6 MB/s, .3 s for every request; the 30B with 90 % of its file on the disk, 4 GB of memory): the first question loads 261 experts,
+  388 MB: 51 s to the first word, then .6 tokens per second. So this is for the experts that are missing now and then, not for half of a model.
+* `--local`: the missing experts are not asked, the best ones that are there take their place. Same idea as pruning by use (REAP and others). Quality: below.
