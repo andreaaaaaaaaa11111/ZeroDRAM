@@ -340,3 +340,20 @@ in theory. Tried to come closer with what is known (24 texts that the fit has no
 engine there): four half lives per expert with weights of its own 272/176/99/55/16.9; and a linear guess from the counts of all
 other experts, all 6,144 x 6,144 numbers: 271/173/93/51/15.3, rank 64: 272/175/95/52/15.0, rank 16: nothing. So 5 to 8 % fewer
 reads for about 1 MB more in the file. Not worth it. Fewer reads need fewer uses (sticky.py).
+
+### Weak experts only if they were needed just before (Dec 24, stickysim.py; sticky.py and sticky4.py have not run yet)
+
+Rule a:b:W: an expert is asked if its share is at least a, or at least b and it was among the best 8 of one of the last W tokens (q: and was
+asked). Depends on the text only, never on the memory. From the routes of drop.py, divergence guessed from the squares left out:
+
+| rule | asked | divergence | reads with room for 5/10/20/30/50 % |
+|---|---|---|---|
+| .07 (now) | 336 | .0120 | 195 137 74 39 10 |
+| .08 / .09 / .10 for all | 302 / 263 / 225 | .0227 / .0406 / .0642 | 171 120 64 33 9 / 144 100 52 27 7 / 118 81 40 21 5 |
+| .1:.07:32q | 313 | .0208 | 173 116 54 23 5 |
+| .1:.07:32 | 326 | .0160 | 185 127 64 30 7 |
+| .12:.05:32 | 356 | .0113 | 204 139 69 30 7 |
+
+With 4 GB (30 %) 40 % fewer reads for +.009, which costs +.04 with the plain rule. With 2 GB and less hardly better than the plain rule. A good
+next step for `--skip`: needs the best 8 of every token and layer in the session (384 bytes per token), two passes in Decoder::experts, the GPU part,
+the NumPy reference. The library came first.
