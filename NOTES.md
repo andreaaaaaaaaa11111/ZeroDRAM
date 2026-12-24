@@ -515,3 +515,14 @@ One English text (`walk`) had made the engine look better than it was: a server 
 * **When does macOS want memory back?** `kern.memorystatus_vm_pressure_level` rises when pages that are neither held nor packed get fewer than those of the packer. Held pages make this come earlier. Then the engine holds half as many, so that the system can
   take the others, and gives back an eighth per second as long as the level is up. `scarce.cpp`, `eat.cpp`, `level.cpp`, `watch8.py`.
 * **Two short cuts in a row** (taking back tokens twice within 32 of them) could leave a wrong state in kind 4: `reach` in `flow.hpp`. Found with `wander` over 230 random histories, not by the test suite; it is in the tests now.
+
+## Reading pictures: candidates (Dec 24, web search only, nothing tried)
+
+| model | size | licence | score as reported |
+|---|---|---|---|
+| DeepSeek-OCR 2 (arXiv 2601.20552) | SAM compressor 80 M + encoder from Qwen2-0.5B 500 M + decoder with experts 3 B, 500 M in use; 256 to 1,120 tokens for a page | not checked | 91.1 on OmniDocBench 1.5 |
+| GLM-OCR | .9 B | MIT | 94.6 on OmniDocBench 1.5 |
+| PaddleOCR-VL-1.6 | .9 B, with a second model for the layout | Apache-2.0 | 96.3 on OmniDocBench 1.6 |
+| LightOnOCR-2-1B | 1 B | Apache-2.0 | 83.2 on olmOCR-Bench |
+
+The decoder of DeepSeek-OCR has experts and a plain attention, so it is near to kind 2. The two parts that see are new work for the engine: windows of attention, two-dimensional positions, convolutions.
