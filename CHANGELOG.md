@@ -3,6 +3,12 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 3.0.1
+
+* **Tables in the chat page.** A table right below a line of text, a list or a quote is a table now, no longer the text with its bars. Words and numbers in
+  narrow columns are not broken in the middle any more; a table that needs more room can be moved sideways. The line under the last row is gone, which
+  together with a rule below it looked like an empty row.
+
 ## 3.0.0
 
 * **Qwen4-35B-A3B**, in 17.8 GB instead of 114: 76.9% of 489 questions, 77.7% for the original. With a limit of 8 GB it

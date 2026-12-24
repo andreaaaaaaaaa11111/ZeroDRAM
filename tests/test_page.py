@@ -56,6 +56,13 @@ CASES = [
     ('| a | b |\n|:-:|--:|\n| 1 \\| 2 | $x$ |\n| 3 |\n\nd', 'div.class=scroll(table(thead(tr(th.class=center(a)th.class=right(b)))tbody(tr(td.class=center(1 | 2)td.class=right('
      'math(mrow(mi(x)))))tr(td.class=center(3)td.class=right()))))p(d)'),
     ('a | b\nc', 'p(a | b\nc)'),
+    # a table right below a line of text, a list or a quote
+    ('**A:**\n| b | c |\n|---|---|\n| 10 | d |\ne', 'p(strong(A:))div.class=scroll(table(thead(tr(th(b)th(c)))tbody(tr(td(10)td(d)))))p(e)'),
+    ('- a\n| b |\n|---|\n| c |\n\n> d\n| e |\n|---|\n| f |', 'ul(li(a))div.class=scroll(table(thead(tr(th(b)))tbody(tr(td(c)))))blockquote(p(d))'
+     'div.class=scroll(table(thead(tr(th(e)))tbody(tr(td(f)))))'),
+    ('1. a\n   | b |\n   |---|\n   | c |\n2. d', 'ol.start=1(li(adiv.class=scroll(table(thead(tr(th(b)))tbody(tr(td(c))))))li(d))'),
+    ('| a | b |\n|---|--:|\n| ' + 'c ' * 30 + '| 1 |\n---', 'div.class=scroll(table(thead(tr(th.class=long(a)th.class=right(b)))tbody(tr(td.class=long(' + ('c ' * 30).strip() +
+     ')td.class=right(1)))))hr()'),
     # formulas
     ('$5 and $10', 'p($5 and $10)'),
     ('$x_i^2 \\le \\frac{1}{2}$', 'p(math(mrow(msubsup(mi(x)mi(i)mn(2))mo(≤)mfrac(mn(1)mn(2)))))'),
