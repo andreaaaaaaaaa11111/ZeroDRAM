@@ -4,6 +4,17 @@
 #include <cstdint>
 
 namespace zd {
+// The bits of a where the mask has ones, and those of b elsewhere. In loops, compilers make three instructions of
+// vbslq_u8 if they know the mask.
+inline __attribute__((always_inline)) uint8x16_t choice(uint8x16_t mask, uint8x16_t a, uint8x16_t b) {
+#if defined(__aarch64__)
+    __asm__("bif %0.16b, %1.16b, %2.16b" : "+w"(a) : "w"(b), "w"(mask));
+    return a;
+#else
+    return vbslq_u8(mask, a, b);
+#endif
+}
+
 // A b-bit block is b vectors: vector i keeps lane i in its low bits, the spare high bits hold the other lanes. V: one
 // vector, or more side by side, each with a block of its own.
 template <int B, class V> inline __attribute__((always_inline)) void spread(const V* v, V* o) {

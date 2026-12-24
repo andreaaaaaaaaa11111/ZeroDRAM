@@ -17,17 +17,6 @@ inline uint8x16_t parity(uint8x16_t a, uint8x16_t b, uint8x16_t c) {
 #endif
 }
 
-// The bits of a where the mask has ones, and those of b elsewhere. In loops, compilers make three instructions of
-// vbslq_u8 if they know the mask.
-inline uint8x16_t choice(uint8x16_t mask, uint8x16_t a, uint8x16_t b) {
-#if defined(__aarch64__)
-    __asm__("bif %0.16b, %1.16b, %2.16b" : "+w"(a) : "w"(b), "w"(mask));
-    return a;
-#else
-    return vbslq_u8(mask, a, b);
-#endif
-}
-
 // y+2^(b-1) of a block, so with 2 bits the parity is the sign. 8 bits: minus 128. More bits: o has the lowest 7, h the
 // others.
 template <int B> inline __attribute__((always_inline)) void lanes(const uint8_t* p, uint8x16_t* o, uint8x16_t* h) {

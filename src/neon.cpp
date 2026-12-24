@@ -45,7 +45,7 @@ template <int B, bool C, bool T> inline __attribute__((always_inline)) void lane
 #else
             const uint8x16_t p = veorq_u8(veorq_u8(f[j], f[j + 3]), f[j + 4]);
 #endif
-            o[j] = vsliq_n_u8(f[j + 1], vbslq_u8(one, p, f[j + 1]), 1);
+            o[j] = vsliq_n_u8(f[j + 1], choice(one, p, f[j + 1]), 1);
         } // bits: the rest, p, bit 0
     }
     // [sign | low bits] plus 3 above the low bits is 011.. or 100.., the class flips the zeros and ones between.
