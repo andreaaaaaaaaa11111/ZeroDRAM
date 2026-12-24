@@ -40,7 +40,6 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     usual.resize(size_t(count));
     std::iota(usual.begin(), usual.end(), 0);
     std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
-    seen = displaced() + feigned;
     for (int i = 0; i < READERS; i++) reader.emplace_back([this] { read(); });
 }
 
@@ -163,27 +162,32 @@ void Store::rest() {
     busy = false;
 }
 
-// Has the system taken pages away from this process since the last time, or is nothing left?
-bool Store::pressed() {
-    const int64_t n = displaced() + feigned.load(std::memory_order_relaxed), before = std::exchange(seen, n);
-    return exhausted() ||
-           (before >= 0 && n - before > int64_t(std::min<size_t>(16 << 20, (all + away) * size_t(PAGE) / 64)));
+// How many pages the buffer should give back. The system takes pages away from its programs when it needs memory: as many as
+// it has taken since the last time, and three times more so that it can stop. A few now and then are normal.
+size_t Store::pressure(Clock::time_point now) {
+    const int64_t n = displaced() + feigned.load(std::memory_order_relaxed), taken = seen < 0 ? 0 : n - seen;
+    const double steps = std::clamp(std::chrono::duration<double>(now - since) / STEP, 1., 10.);
+    const size_t whole = all + away;
+    seen = n;
+    since = now;
+    if (exhausted()) return whole / 8;
+    if (double(taken) <= steps * double(std::min<size_t>(16 << 20, whole * size_t(PAGE) / 64))) return 0;
+    return std::min(whole / 8, size_t(4 * taken) / size_t(PAGE));
 }
 
 // A system without free memory packs pages of its programs, and takes many of this buffer, as most experts are rarely
-// used. They hardly get smaller, and it takes longer to unpack them than to read them again. So the buffer gives an eighth
-// back when this happens. After a quiet time it grows again in small steps, up to the limit. Called with the lock, but not
+// used. They hardly get smaller, and it takes longer to unpack them than to read them again. So the buffer gives some back
+// when this happens. After a quiet time it grows again in small steps, up to the limit. Called with the lock, but not
 // during a pass, which relies on fit().
 void Store::breathe() {
     const auto now = Clock::now() + std::chrono::milliseconds(passed.load(std::memory_order_relaxed));
     if (now < look) return;
-    look = now + std::chrono::milliseconds(100);
-    const size_t whole = all + away, stays = floor + window;
-    if (pressed()) {
-        const size_t n = std::min(whole / 8, all > stays ? all - stays : 0);
-        if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(32 * QUIET));
-        all -= n;
-        away += n;
+    look = now + STEP;
+    if (const size_t n = pressure(now)) {
+        const size_t to = std::min(all, std::max(floor + window, std::min(all, used) - std::min(std::min(all, used), n)));
+        if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(64 * QUIET));
+        away += all - to;
+        all = to;
         most = int(all / width) - READERS;
         filled = usual.size();
         for (size_t i = idle.size(); i-- && used > all;) empty(idle[i]);
@@ -194,12 +198,13 @@ void Store::breathe() {
             empty(idle.back());
         }
         calm = now;
-        look = now + std::chrono::seconds(1); // the system needs some time to notice
+        // What the system takes until it notices does not count.
+        look = now + std::chrono::milliseconds(250);
         seen = -1;
         return;
     }
     if (away && now - calm > patience) {
-        const size_t n = std::min(away, whole / 64 + 1);
+        const size_t n = std::min(away, (all + away) / 64 + 1);
         all += n;
         away -= n;
         most = int(all / width) - READERS;
@@ -358,9 +363,10 @@ void Store::read() {
         int id = -1;
         bool extra = false;
         try {
-            while (!stop && !next(id, extra)) {
-                work.wait_for(g, std::chrono::seconds(1));
+            while (!stop) {
                 if (!busy) breathe();
+                if (next(id, extra)) break;
+                work.wait_for(g, std::chrono::seconds(1));
             }
         } catch (...) { // no memory
             failed = true;

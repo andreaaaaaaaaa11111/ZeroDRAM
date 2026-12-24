@@ -238,7 +238,7 @@ const WORDS = {
     model: 'Model', models: 'Choose a model', none: 'No model is open', nofile: 'There is no weight file in this folder.', opening: 'Opening the model', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
-    rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', hits: 'Found in memory',
+    rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
     temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
@@ -257,7 +257,7 @@ const WORDS = {
     model: 'Modello', models: 'Scegli un modello', none: 'Nessun modello aperto', nofile: 'In questa cartella non c\'è nessun file di pesi.', opening: 'Apro il modello', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
-    rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', hits: 'Trovati in memoria',
+    rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
     temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
@@ -1105,6 +1105,7 @@ function panel(all) {
   if (w.guessed) facts.push([t('guesses'), number(100 * w.right / w.guessed) + '%']);
   facts.push([t('kept'), bytes(e.memory.conversations)]);
   if (e.memory.conversations_on_disk) facts.push([t('filed'), bytes(e.memory.conversations_on_disk)]);
+  if (e.memory.returned) facts.push([t('returned'), bytes(e.memory.returned)]);
   if (e.memory.gpu) facts.push(['GPU', bytes(e.memory.gpu)]);
   compare($('start'));
   $('facts').replaceChildren(...facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));

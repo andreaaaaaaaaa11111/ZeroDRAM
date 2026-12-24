@@ -42,8 +42,14 @@ What is left is a buffer for experts.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models.
-* **Reads bypass the cache of the system.** What the program reports is what it takes. The memory of an expert that leaves goes to the next
-  one, nothing is copied or moved. An expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
+* **Reads bypass the cache of the system.** The memory of an expert that leaves goes to the next one, nothing is copied or moved. An
+  expert is large (1.6 MB), so one or two reads at a time already use all that a disk gives.
+* **The limit is what the computer misses**, not only what the system counts for the process. Every place in the buffer is a mapping of its
+  own, because macOS keeps the pages of a mapping that is given back in part, without telling anybody.
+* **Other programs come first.** A system without free memory packs what its programs use rarely, or moves it to the disk. For
+  experts this is useless: they hardly get smaller, and reading them again is faster than unpacking them. So when the system starts to
+  take pages away, the buffer gives back four times as much, and more if that was not enough. After ten seconds without such signs it
+  grows in small steps, up to the limit. If the system takes pages again, the next attempt comes later.
 * **Every expert is checked** with a CRC-32C when it comes from the disk.
 
 The answers do not depend on the limit. Every limit, any number of threads, every processor and the GPU give the same bits.

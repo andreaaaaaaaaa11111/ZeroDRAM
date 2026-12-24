@@ -106,8 +106,6 @@ private:
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
     void read();
-    bool pressed();
-    void breathe();
 
     int file;
     const uint8_t* base;
@@ -123,11 +121,15 @@ private:
     size_t floor = 0, window = 0;        // of `all`, see lend
     size_t away = 0;                     // pages that the system has got back
     using Clock = std::chrono::steady_clock;
+    size_t pressure(Clock::time_point);
+    void breathe();
     Clock::time_point look{}, calm{};    // the next time to look at the system, the last time that it needed memory
     std::chrono::seconds patience{QUIET};
     bool grown = false, busy = false;    // since then; a pass is running
-    int64_t seen = -1;                   // see displaced()
-    static constexpr int QUIET = 30;
+    int64_t seen = -1;                   // displaced() at the time `since`
+    Clock::time_point since{};
+    static constexpr int QUIET = 10;
+    static constexpr std::chrono::milliseconds STEP{100};
     std::atomic<int> most{1 << 20};
     uint32_t turns = 0;
     std::deque<int> first, later; // what must be read, and what may be useful

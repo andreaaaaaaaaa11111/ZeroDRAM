@@ -9,6 +9,12 @@ format with a message.
   changes the memory limit and the model while it runs. Up to four answers at once share the work, answers and questions can branch, and
   thoughts, code, tables and formulas are shown as such. It needs no network, and conversations stay in the browser.
   [docs/server.md](docs/server.md) describes the page and the server.
+* **Fixed: on a Mac, large models took more memory than `--memory` allows.** The engine gave back the memory of experts that had to
+  leave, but macOS kept it without counting it for the process. After three answers with a limit of 2 GB the program reported 1.8 GB,
+  and the computer missed @OLD2@. With 8 GB it ran out of memory after some answers and got slower. Now this memory really returns:
+  @NEW2@ and @NEW8@. Small models and Linux did not have this problem.
+* **Other programs come first.** When the system runs short of memory, the buffer for experts gives a part back, and it grows again when
+  there is room. The limit is still the upper end.
 * **Models and limits can be changed without a new start**, with the page or with `POST /engine`. `zerodram serve` also takes a folder.
 * **DeepSeek-R1-0528-Qwen3-8B** runs. The chat format of DeepSeek and longer positions (YaRN) are parts of the file.
 * **Thoughts.** The terminal shows them in grey, the server sends them as `reasoning_content`. For models that leave the choice there are
