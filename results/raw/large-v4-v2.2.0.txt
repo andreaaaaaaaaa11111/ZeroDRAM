@@ -1,0 +1,33 @@
+# DeepSeek-V4-Flash-0731 -> deepseek-v4-flash.zdram, 2026-12-24, on a virtual machine with an NVIDIA A100 (80 GB), a Xeon with 12 threads
+# and 167 GB, made with the development version 2.2. Original: deepseek-ai/DeepSeek-V4-Flash-0731, 166.9 GB.
+# large/deepseek.py run: rows 1024, step 1e-6, dense 3; 1.8 hours for the 43 layers.
+deep weights, plain storage, 3.21 bits per weight (284330.3 million weights)
+43 layers of 4096 dimensions, up to 65536 positions, 256 experts in every layer (11008), a token uses 6 of them, and one that all tokens share
+one conversation: 26112 bytes per token
+114,057,232,384 bytes, sha256 1bc80f5fd0492c5201f528b19c51c129c66f63e767b4fbc195a08f79705a5321
+
+# The same bits with other threads, kernels and limits (digest of the states and choices of 434 tokens, prompts and single tokens):
+09:02:16 threads flags memory: 8 0 0             | fe868e8b1a454c4d 434 tokens in 124485 ms, avx512, open 915 ms
+09:04:25 threads flags memory: 12 1 100000000000 | fe868e8b1a454c4d 434 tokens in 98494 ms, avx512, open 3011 ms
+09:06:14 threads flags memory: 5 0 24000000000   | fe868e8b1a454c4d 434 tokens in 325147 ms, avx512, open 6623 ms
+
+# The simulation of the compressor on the GPU, against the original, on texts that no decision has used:
+chat     KL 0.012 loss 1.671 -> 1.672 same first choice 0.944
+world    KL 0.181 loss 1.770 -> 1.842 same first choice 0.874
+code     KL 0.014 loss 0.824 -> 0.822 same first choice 0.967
+math     KL 0.017 loss 0.966 -> 0.963 same first choice 0.967
+web      KL 0.051 loss 2.013 -> 2.030 same first choice 0.894
+wiki     KL 0.185 loss 1.503 -> 1.564 same first choice 0.873
+thoughts KL 0.017 loss 0.978 -> 0.981 same first choice 0.960
+mmlu     KL 0.103 loss 1.731 -> 1.767 same first choice 0.903
+all      KL 0.0643 loss 1.3860 -> 1.4050 same first choice 0.926
+mmlu right answers 0.849 -> 0.831 of 498 questions
+
+# The engine itself with the file, against the original, on the first 8 texts of five kinds (large/deepseek.py compare):
+09:15:04 deepseek-v4-flash.zdram: 114.06 GB, avx512
+09:35:26 chat KL 0.0132 loss 1.6712 -> 1.6711 same first choice 0.942
+09:35:26 world KL 0.1923 loss 1.7701 -> 1.8433 same first choice 0.861
+09:35:26 code KL 0.0145 loss 0.8238 -> 0.8169 same first choice 0.963
+09:35:26 math KL 0.0147 loss 0.9659 -> 0.9630 same first choice 0.967
+09:35:26 web KL 0.0686 loss 2.2359 -> 2.2479 same first choice 0.896
+09:35:26 all KL 0.0432 loss 1.3660 -> 1.3742 same first choice 0.938

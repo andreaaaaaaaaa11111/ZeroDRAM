@@ -1,6 +1,7 @@
 """The chat page: what a model writes becomes text and a few harmless elements, never HTML. Needs node, else only the
 form of the file is checked."""
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -26,6 +27,13 @@ END = r'''
 const answers = JSON.parse(require('fs').readFileSync(0)).map(s => blocks(s.split('\n')).map(x => show(x[1]())).join(''));
 console.log(JSON.stringify({answers, words: Object.fromEntries(Object.entries(WORDS).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([k, x]) =>
   [k, [...new Set([x].flat().join().match(/\{\d\}/g))].sort().join()]))]))}));
+'''
+EXTRACTS = r'''
+const {file, plain} = JSON.parse(require('fs').readFileSync(0)), bare = s => s.replace(/\[page \d+\]|\s/g, '');
+const [first] = extracts([file], 'What was the name of the lighthouse keeper?', 6000), given = new Set(first.keys);
+console.log(JSON.stringify({parts: [first, extracts([file], 'How many goats did the keeper of the lighthouse have?', 2500, true, given)[0] || {text: '', keys: []},
+  extracts([file], 'Quanto pesa la lampada?', 6000)[0], extracts([file], 'Riassumi il documento', 6000)[0], extracts([plain], 'And the lighthouse?', 6000)[0]],
+  lost: [file, plain].filter(f => bare(passages(f).map(p => p.text).join('')) !== bare(f.text)).length}));
 '''
 CASES = [
     # text
@@ -82,13 +90,42 @@ class Page(unittest.TestCase):
         self.assertEqual(text.count(link), 1)
         self.assertEqual({x for x in re.findall(r'https?://[\w.]+', text.replace(link, ''))}, {'http://www.w3.org'})
 
+    def run_script(self, end, data):
+        """The functions of the page that need no browser, then end."""
+        script = re.search('<script>(.*)</script>', page(), re.S)[1]
+        script = BEGIN + "const navigator = {language: 'en'};" + script[:script.index('// ---', script.index('function extracts('))] + end
+        r = subprocess.run(['node', '-e', script], input=json.dumps(data), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'node is missing')
+    def test_long_files(self):
+        """Of a file that is too long, the passages go to the model that have to do with the question."""
+        rng = random.Random(1)
+        words = [''.join(rng.choice('bcdfglmnprst') + rng.choice('aeiou') for _ in range(rng.randint(2, 4))) for _ in range(900)]
+        line = lambda: ' '.join(rng.choice(words) for _ in range(rng.randint(6, 16))).capitalize() + '.'
+        pages = [[' '.join(line() for _ in range(rng.randint(3, 9))) for _ in range(4)] for _ in range(300)]
+        pages[186][2] += ' The keeper of the lighthouse was called Ambrose Tully and had eleven goats.'
+        pages[240][1] = 'Nel faro c\'è una lampada che pesa quarantadue chili. ' + pages[240][1]
+        text = '\n\n'.join(f'[page {i + 1}]\n' + '\n\n'.join(p) for i, p in enumerate(pages))
+        out = self.run_script(EXTRACTS, dict(file=dict(name='a.pdf', pages=300, text=text), plain=dict(name='b.txt', text='x' * 5000 + '\n\n' + text)))
+        first, later, italian, whole, plain = out['parts']
+        self.assertEqual(out['lost'], 0)  # the passages are the text
+        for part, most in (first, 6000), (later, 2500), (italian, 6000), (whole, 6000), (plain, 6000):
+            self.assertLess(len(part['text']) / 3.4, most * 1.1)
+        self.assertIn('Ambrose Tully', first['text'])
+        self.assertIn('page 187', first['where'])
+        self.assertTrue(first['text'].startswith('[page 1]\n' + pages[0][0]))  # how the file begins
+        self.assertEqual(set(first['keys']) & set(later['keys']), set())
+        self.assertNotIn('Ambrose Tully', later['text'])  # it was given before
+        self.assertIn('quarantadue', italian['text'])
+        self.assertGreater(len(whole['where']), 15)  # nothing to look for: a little from everywhere
+        self.assertGreater(int(whole['where'][-1].split()[1]), 280)
+        self.assertIn('Ambrose Tully', plain['text'])
+
     @unittest.skipUnless(shutil.which('node'), 'node is missing')
     def test_text(self):
-        script = re.search('<script>(.*)</script>', page(), re.S)[1]
-        script = BEGIN + "const navigator = {language: 'en'};" + script[:script.index('// ---', script.index('function render('))] + END
-        r = subprocess.run(['node', '-e', script], input=json.dumps([c for c, _ in CASES]), capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
-        out = json.loads(r.stdout)
+        out = self.run_script(END, [c for c, _ in CASES])
         for (text, want), got in zip(CASES, out['answers']):
             with self.subTest(text):
                 self.assertEqual(got, want)

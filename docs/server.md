@@ -70,7 +70,13 @@ calls `pdftotext`, `pdftoppm` (package `poppler-utils`) and `tesseract` (`tesser
 `tesseract-ocr-ita`), if they are installed. Files may come from anywhere, so on a Mac this program runs without network and can write
 nothing but its cache. No file leaves the computer, and none is stored by the server.
 
-A file counts like text: about 500 tokens per page. The page says so before you send if the files are longer than the conversation can be.
+A file counts like text: about 500 tokens per page. Files that take most of the conversation, or more than all of it, are not read as a
+whole: with every question the page gives the model the passages that have most to do with it. It looks for the words of the question, and
+for a few more that the model proposes after it has seen how the text begins, so a question in Italian finds its answer in an English
+document. Up to 4,500 tokens go with the first question and 2,500 with each of the next ones, which leave out what was given before. The
+line below the question says how many passages and which pages these are; click on it to read them. This is a search, not a reading: a
+summary of a whole book, or a question about everything that is *not* in it, needs the whole text, so choose a longer conversation in the
+panel of the engine if it fits. All of it happens on the page, without another model and without an index on the disk.
 
 ## The chat
 

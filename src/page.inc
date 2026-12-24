@@ -98,6 +98,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: r
 .file.bad { border-color: var(--bad); } .file.bad .small { color: var(--bad); }
 button.file:hover { border-color: var(--dim); }
 .m .files { margin-bottom: 8px; justify-content: flex-end; }
+.given { display: block; margin: 6px 0 0 auto; color: var(--dim); }
 .problem { color: var(--bad); font-size: 14px; margin: 6px 0; }
 .wait { display: grid; gap: 7px; max-width: 320px; padding: 10px 0; }
 .track { height: 4px; border-radius: 2px; background: var(--cell); overflow: hidden; }
@@ -252,6 +253,7 @@ dialog > header { display: flex; align-items: center; padding: 12px 10px 4px 20p
 dialog > .in { padding: 4px 20px 20px; display: grid; gap: 14px; }
 dialog > .in > p { margin: 0; }
 dialog label { display: grid; gap: 5px; font-size: 14.5px; }
+.address { display: flex; align-items: center; gap: 6px; margin-top: -8px; } .address code { font: 13px var(--mono); user-select: all; overflow-wrap: anywhere; }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; }
 dialog label span { display: flex; justify-content: space-between; }
 dialog textarea, dialog input:not([type=range]) { border: 1px solid var(--line); border-radius: 9px; background: var(--board);
@@ -310,15 +312,15 @@ const WORDS = {
     remove: 'Delete', export: 'Save as Markdown', look: 'Light or dark', wipe: 'Delete all chats', side: 'Chat list', motor: 'Engine',
     temporary: 'Temporary chat: it is not kept', write: 'Write a message', send: 'Send', stop: 'Stop', broken: 'This document cannot be opened.', attach: 'Add files',
     settings: 'Settings of the answers', think: 'Think first', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
-    copy: 'Copy', copied: 'Copied', again: 'Another answer', edit: 'Edit', before: 'Previous version', next: 'Next version',
+    copy: 'Copy', copied: 'Copied', again: 'Another answer', aloud: 'Read aloud', edit: 'Edit', before: 'Previous version', next: 'Next version',
     thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.', halted: 'You stopped this answer.', goon: 'Go on',
     ahead: 'the model reads it: {0}%', known: 'read already', advised: 'Recommended for this computer', rated: 'here about {0} tokens per second', news: 'What is new',
     full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
-    model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', begin: 'Reading the question', memory: 'Memory of the program',
+    model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', asked: 'Reading the question', search: 'Looking for the right passages', memory: 'Memory of the program',
     of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
     rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
-    read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads',
+    read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads', others: 'For other programs', othershint: 'Programs that know the interface of OpenAI can use the open model at this address.',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
     temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
     sure: 'Delete all chats on this computer?', billion: '{0} billion', ofweights: '{0} weights', million: '{0} million',
@@ -357,7 +359,9 @@ const WORDS = {
     seen: 'Recognised on this computer. The model reads this text; it does not see the picture itself.',
     nothing: 'No text was found in this file.',
     noreader: '{0}: only text files can be read here.',
-    toolong: 'The files have about {0} tokens, but a conversation can have only {1}. The panel of the engine allows longer ones.',
+    lengthy: 'These files are long, about {0} tokens. With every question the model reads the passages that have most to do with it.',
+    gave: 'The model read {0} passages', onpages: 'pages {0}',
+    gavehint: 'The file is too long to be read as a whole. These are the passages that have most to do with the question.',
     stopped: 'Paused',
     failed: 'It did not work',
     menu: 'Choose the model'
@@ -367,15 +371,15 @@ const WORDS = {
     remove: 'Elimina', export: 'Salva in Markdown', look: 'Chiaro o scuro', wipe: 'Elimina tutte le chat', side: 'Elenco delle chat', motor: 'Motore',
     temporary: 'Chat temporanea: non viene conservata', write: 'Scrivi un messaggio', send: 'Invia', stop: 'Ferma', broken: 'Non riesco ad aprire questo documento.', attach: 'Aggiungi file',
     settings: 'Impostazioni delle risposte', think: 'Ragiona prima', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
-    copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
+    copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', aloud: 'Leggi ad alta voce', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
     thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.', halted: 'Hai fermato questa risposta.', goon: 'Continua',
     ahead: 'il modello lo legge: {0}%', known: 'già letto', advised: 'Consigliato per questo computer', rated: 'qui circa {0} token al secondo', news: 'Novità',
     full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
-    model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', begin: 'Leggo la domanda', memory: 'Memoria del programma',
+    model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', asked: 'Leggo la domanda', search: 'Cerco i passi giusti nel file', memory: 'Memoria del programma',
     of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
     rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
-    read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread',
+    read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread', others: 'Per altri programmi', othershint: 'I programmi che conoscono l\'interfaccia di OpenAI possono usare il modello aperto a questo indirizzo.',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
     temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
     sure: 'Eliminare tutte le chat su questo computer?', billion: '{0} miliardi', ofweights: '{0} di pesi', million: '{0} milioni',
@@ -414,7 +418,9 @@ const WORDS = {
     seen: 'Riconosciuto su questo computer. Il modello legge questo testo, non vede l\'immagine.',
     nothing: 'In questo file non c\'è testo riconoscibile.',
     noreader: '{0}: qui si possono leggere solo file di testo.',
-    toolong: 'I file hanno circa {0} token, ma una conversazione può averne solo {1}. Nel pannello del motore puoi permetterne di più lunghe.',
+    lengthy: 'I file sono lunghi, circa {0} token. Per ogni domanda il modello legge i passi che c\'entrano di più.',
+    gave: 'Il modello ha letto {0} passi', onpages: 'pagine {0}',
+    gavehint: 'Il file è troppo lungo per leggerlo tutto. Questi sono i passi che c\'entrano di più con la domanda.',
     stopped: 'In pausa',
     failed: 'Non ha funzionato',
     menu: 'Scegli il modello'
@@ -445,7 +451,7 @@ const SHAPES = {
   left: 'M14.5 6l-6 6 6 6', right: 'M9.5 6l6 6-6 6', down: 'M6 9.5l6 6 6-6', bin: 'M5 7h14M10 4h4M7 7l1 13h8l1-13M10 11v5M14 11v5',
   save: 'M12 4v11M7 11l5 5 5-5M5 20h14', clip: 'M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 5 5l-8.500 8.500a1.700 1.700 0 0 1-2.500-2.500L15 7',
   tune: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', sun: 'M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M18.400 5.600L17 7M7 17l-1.400 1.400M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
-  close: 'M6 6l12 12M18 6L6 18', file: 'M6 3h8l4 4v14H6zM14 3v4h4', mind: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.500 10.900c.600.500 1 1.200 1 2.100h5c0-.900.400-1.600 1-2.100A6 6 0 0 0 12 3',
+  voice: 'M4 10v4h3.500l4.500 4V6L7.500 10zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11', close: 'M6 6l12 12M18 6L6 18', file: 'M6 3h8l4 4v14H6zM14 3v4h4', mind: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.500 10.900c.600.500 1 1.200 1 2.100h5c0-.900.400-1.600 1-2.100A6 6 0 0 0 12 3',
   shelf: 'M4 5h16v5H4zM4 14h16v5H4zM8 7.500v.01M8 16.500v.01', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 8.500v.01', pause: 'M9 6v12M15 6v12', folder: 'M4 6h6l2 2h8v11H4z',
   many: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', ghost: 'M5 20V11a7 7 0 0 1 14 0v9l-2.500-2-2.250 2L12 18l-2.250 2-2.250-2zM9.500 11v.01M14.500 11v.01',
 };
@@ -794,6 +800,69 @@ function render(box, text) {
   while (box.children.length > list.length) box.lastChild.remove();
 }
 
+// ---------------------------------------------------------------------------------------------------------- long files
+// A file that does not fit into the conversation is not read as a whole: with every question go the passages that have most to do with it.
+const tokens = text => Math.ceil(text.length / 3.4);
+const stems = s => (s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu) || []).filter(w => w.length > 2 || /\d/.test(w)).map(w => w.slice(0, 6));
+const VAGUE = new Set(stems('a document file book text page chapter summary summarise overview about what which who how tell explain content main points give this that these from with the and for are does ' +
+  'documento libro testo pagina capitolo riassunto riassumi sintesi contenuto parla dice spiega spiegami principali punti quali quale cosa come chi questo questa questi degli delle della dello nella sono per con che una'));
+const cuts = new WeakMap();
+function passages(f) { // about 900 characters each, never over the end of a page
+  if (cuts.has(f)) return cuts.get(f);
+  const out = [];
+  let title = '', text = '';
+  const close = () => {
+    if (text.trim()) {
+      const words = stems(text), count = new Map();
+      for (const w of words) count.set(w, (count.get(w) || 0) + 1);
+      out.push({title, text: text.trim(), words: words.length, count});
+    }
+    text = '';
+  };
+  for (let part of f.text.split(/\n\s*\n/)) {
+    const page = f.pages > 1 && part.match(/^\[([^\]\n]{1,80})\](\n|$)/);
+    if (page) {
+      close();
+      title = page[1];
+      part = part.slice(page[0].length);
+    }
+    const pieces = part.length > 1200 ? part.match(/[^]{300,900}?[.!?\n]\s+|[^]{1,900}(?:\s|$)|[^]{1,900}/g) : [part];
+    pieces.forEach((s, i) => {
+      if (text && text.length + s.length > 1000) close();
+      text += (text && !i ? '\n\n' : '') + s;
+    });
+  }
+  close();
+  cuts.set(f, out);
+  return out;
+}
+// The best ones for a question, at most so many tokens. later: more of them for the next question, without those that were given.
+function extracts(files, question, most, later, given = new Set()) {
+  const all = files.flatMap(f => passages(f).map((p, k) => ({...p, f, k, key: f.name + '#' + k}))), taken = new Set(), words = [...new Set(stems(question))].filter(w => !VAGUE.has(w));
+  const mean = all.reduce((n, p) => n + p.words, 0) / all.length, rare = words.map(w => Math.log(1 + all.length / (1 + all.reduce((n, p) => n + p.count.has(w), 0))));
+  const score = all.map(p => words.reduce((n, w, i) => {
+    const c = p.count.get(w) || 0;
+    return n + rare[i] * c * 2.2 / (c + .3 + .9 * p.words / mean);
+  }, 0));
+  const near = (p, i) => all[i]?.f === p.f ? score[i] : 0, value = all.map((p, i) => score[i] + .3 * Math.max(near(p, i - 1), near(p, i + 1)));
+  const top = Math.max(0, ...value);
+  let left = most;
+  const take = i => {
+    if (given.has(all[i].key) || taken.has(i) || tokens(all[i].text) > left) return;
+    taken.add(i);
+    left -= tokens(all[i].text) + 5;
+  };
+  if (!later) all.forEach((p, i) => p.k || take(i)); // how a file begins
+  if (top) all.map((_, i) => i).filter(i => value[i] > (later ? .4 : .2) * top).sort((a, b) => value[b] - value[a]).forEach(take);
+  const even = later || left < most / 2 ? 0 : Math.floor(left / (mean * 8 / 3.4 + 5)); // few of them fit: some from everywhere
+  for (let i = 0; i < even; i++) take(Math.floor((i + .5) * all.length / even));
+  return files.map(f => {
+    const own = [...taken].sort((a, b) => a - b).map(i => all[i]).filter(p => p.f === f), pages = [...new Set(own.map(p => p.title).filter(Boolean))];
+    return {name: f.name, pages: f.pages, where: pages, keys: own.map(p => p.key),
+      text: own.map((p, i) => (own[i - 1]?.k === p.k - 1 && own[i - 1].title === p.title ? '' : p.title ? `[${p.title}]\n` : '[…]\n') + p.text).join('\n\n')};
+  }).filter(p => p.keys.length);
+}
+
 // -------------------------------------------------------------------------------------------------------------- server
 let key = sessionStorage.getItem('key') || '', engine = null;
 const settings = {system: '', temperature: .6, top_p: .95, top_k: 40, max_tokens: 4096, seed: '', think: true, count: 1, look: '', side: true, panel: false, // the two panels
@@ -870,12 +939,45 @@ const last = (x, n) => { // the newest message that follows this one
   }
 };
 // Files as the model gets them. It is told what comes from a picture, so that it does not pretend to see more.
-const said = n => (n.files || []).map(f => {
+const said = n => (n.parts || n.files || []).map(f => {
   const tag = f.picture ? 'picture' : 'file', name = f.name.replace(/["<>\n]/g, ' ');
-  return `<${tag} name="${name}"${f.pages > 1 ? ` pages="${f.pages}"` : ''}>\n${f.picture ? '(You cannot see this picture. This was recognised in it:)\n' : ''}${f.text}\n</${tag}>\n\n`;
+  return `<${tag} name="${name}"${f.pages > 1 ? ` pages="${f.pages}"` : ''}>\n${f.keys ? '(This file is too long to be read as a whole. These are the passages that have most to do with the question:)\n' :
+    f.picture ? '(You cannot see this picture. This was recognised in it:)\n' : ''}${f.text}\n</${tag}>\n\n`;
 }).join('') + n.text;
+const weight = o => tokens(said(o));
+const total = (x, up) => path(x, up).reduce((n, o) => n + weight(o), 0);
+const late = (x, up, own) => { // are these files too long for the rest of the conversation?
+  const most = engine?.settings?.context || 0, size = own.reduce((n, f) => n + tokens(f.text), 0);
+  return size > .6 * most || size > 1500 && size + total(x, up) > most - 2048;
+};
+const long = f => tokens(f.text) > 1500;
+const question = (x, up, text, own) => ({text, ...(own.length && {files: own}), ...((late(x, up, own) || !own.length && path(x, up).some(o => o.parts)) && {seek: true})}); // a message of the user
+async function seek(x, n, signal) { // the passages of long files that go with a question
+  const most = engine.settings.context, way = path(x, n.up), own = n.files || [], old = way.filter(o => o.parts).flatMap(o => o.files || []).filter(long), last = way.filter(o => o.role === 'user').at(-1)?.text;
+  let words = '';
+  // The model knows other words for the same thing, and those of another language.
+  if (engine.model.thoughts !== 'always' && stems(n.text).some(w => !VAGUE.has(w))) try {
+    const r = await call('/v1/chat/completions', {messages: [{role: 'user', content: `A text begins like this:\n"""\n${[...own, ...old].filter(long)[0].text.slice(0, 600)}\n"""\n\n${last ? `A question about it was: ${last.slice(0, 300)}\n\nThe next question` : 'A question about it'
+      }: ${n.text.slice(0, 1000)}\n\nWrite up to 12 single words that a passage with the answer probably contains, in the language of the text. Only the words, separated by commas.`}], max_tokens: 60, temperature: 0, user: x.id, ...(engine.model.thoughts && {reasoning_effort: 'none'})}, signal);
+    words = (await r.json()).choices[0].message.content;
+  } catch {
+    signal.throwIfAborted();
+  }
+  const all = own.length ? [...own.filter(f => !long(f)), ...extracts(own.filter(long), n.text + ' ' + words, Math.min(4500, .3 * most))] :
+    extracts(old, n.text + ' ' + words, Math.min(2500, .15 * most), true, new Set(way.flatMap(o => (o.parts || []).flatMap(p => p.keys || []))));
+  if (all.length) n.parts = all;
+  delete n.seek;
+}
 
-const history = (x, up) => [...(settings.system.trim() ? [{role: 'system', content: settings.system}] : []), ...path(x, up).map(o => ({role: o.role, content: said(o)}))];
+const history = (x, up) => {
+  const way = path(x, up), most = (engine?.settings?.context || Infinity) - 2048;
+  let size = total(x, up);
+  return [...(settings.system.trim() ? [{role: 'system', content: settings.system}] : []), ...way.map((o, i) => {
+    const gone = size > most && o.parts && i < way.length - 1; // the oldest passages make room
+    if (gone) size -= weight(o) - tokens(o.text);
+    return {role: o.role, content: gone ? o.text : said(o)};
+  })];
+};
 const effort = () => engine?.model?.thoughts === 'choice' && {reasoning_effort: settings.think ? 'high' : 'none'};
 async function* events(r) { // the pieces of a stream
   const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -898,7 +1000,7 @@ let early = null;
 const covers = (text, e) => text.startsWith(e.text.slice(0, -3)); // all but "}]
 function foresee() {
   if (!engine?.model || !talk || live.size || shopping() || !files.every(f => f.ready)) return;
-  const own = files.filter(f => f.text), id = JSON.stringify([talk.id, talk.at, engine.model.file, own.map(f => f.name), effort()]);
+  const all = files.filter(f => f.text), own = late(talk, talk.at, all) ? [] : all, id = JSON.stringify([talk.id, talk.at, engine.model.file, own.map(f => f.name), effort()]);
   if (early?.id === id) return;
   const text = JSON.stringify([...history(talk, talk.at), {role: 'user', content: said({files: own, text: ''})}]);
   const last = early && !early.over && (covers(text, early) ? early.end : early.stop.abort()); // another file has come: go on
@@ -932,12 +1034,17 @@ async function catchUp(text, me, n) { // waits for the rest if the question begi
 
 async function answer(x, up, first, more) { // more: this answer goes on
   const n = more || put(x, up.id, 'assistant', {model: engine?.model?.file}), stop = new AbortController(), at = {begun: null};
-  const wait = new Promise(done => at.begun = done), me = {stop, start: performance.now()};
+  const wait = new Promise(done => at.begun = done), me = {stop, start: performance.now(), seeks: up.seek};
   n.cut = n.halt = n.problem = undefined;
   live.set(n, me);
   awake();
   if (talk === x) draw();
   (async () => {
+    if (up.seek) {
+      await seek(x, up, stop.signal);
+      me.seeks = false;
+      if (talk === x) draw();
+    }
     const seed = settings.seed === '' ? {} : {seed: Number(settings.seed) + (first ? 0 : n.id)}, messages = history(x, up.id);
     await catchUp(JSON.stringify(messages), me, n);
     const r = await call('/v1/chat/completions', {
@@ -992,7 +1099,7 @@ function send() {
   if (stopping()) return;
   if (!ready()) return;
   const own = files.filter(f => f.text).map(({name, text, pages, picture, thumb}) => ({name, text, pages, picture, thumb}));
-  const up = put(talk, talk.at, 'user', {text, ...(own.length && {files: own})});
+  const up = put(talk, talk.at, 'user', question(talk, talk.at, text, own));
   talk.title ||= headline(text || own[0].name);
   talks.set(talk.id, talk);
   files = [];
@@ -1026,6 +1133,37 @@ function paint(n) { // at the next frame
   due.add(n);
 }
 
+// Reads an answer aloud, except code. Another click ends it. Only voices of this computer: others would get the text.
+const speech = window.speechSynthesis, voices = () => speech ? speech.getVoices().filter(v => v.localService) : [];
+const COMMON = {en: 'the and of to is that with for you are', it: 'il che di è per una sono con non la', fr: 'le et est les des que pour une dans vous', de: 'der und die das ist nicht mit ein zu sie',
+  es: 'el que los es por una con para las más', pt: 'o que não uma os é com para mais são'};
+let speaker = null;
+voices(); // some browsers load them now
+function hush() {
+  if (!speaker) return;
+  speaker.replaceChildren(icon('voice'));
+  speaker = null;
+  speech.cancel();
+}
+function aloud(body, button) {
+  const old = speaker;
+  hush();
+  if (old === button) return;
+  const parts = [...body.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, td, th')].filter(e => !e.querySelector('p, li')).map(e => e.innerText.trim()).filter(Boolean);
+  const words = parts.join(' ').toLowerCase().split(/[^\p{L}]+/u), often = Object.entries(COMMON).map(([k, v]) => [words.filter(w => v.split(' ').includes(w)).length, k]);
+  const lang = Math.max(...often.map(x => x[0])) ? often.sort((a, b) => b[0] - a[0])[0][1] : LANG, own = voices();
+  if (!parts.length) return;
+  speaker = button;
+  button.replaceChildren(icon('stop'));
+  parts.forEach((s, i) => {
+    const u = new SpeechSynthesisUtterance(s);
+    u.lang = lang;
+    if (speech.getVoices().length > own.length) u.voice = own.find(v => v.lang.startsWith(lang)) || own[0];
+    if (i === parts.length - 1) u.onend = u.onerror = () => speaker === button && hush();
+    speech.speak(u);
+  });
+}
+
 function message(x, n) {
   const all = versions(x, n), place = all.indexOf(n), go = i => () => {
     x.at = last(x, all[i]);
@@ -1037,12 +1175,12 @@ function message(x, n) {
   const copier = tool('copy', t('copy'), () => copy(n.text, copier));
   if (n.role === 'user') {
     const text = h('div', {class: 'said'}, n.text), box = h('article', {class: 'm user'},
-      n.files && h('div', {class: 'files'}, n.files.map(chip)), n.text && text,
+      n.files && h('div', {class: 'files'}, n.files.map(chip)), n.text && text, n.parts?.some(p => p.keys) && given(n.parts.filter(p => p.keys)),
       h('div', {class: 'tools' + (which ? ' many' : '')}, which, copier, tool('edit', t('edit'), () => edit(x, n, box))));
     return {box, update() {}};
   }
   const body = h('div', {class: 'text'}), before = h('div'), foot = h('div', {class: 'tools'}), box = h('article', {class: 'm assistant'}, before, body, foot);
-  const work = h('span', {class: 'busy small', role: 'status'}, spin(), h('span'));
+  const work = h('span', {class: 'busy small', role: 'status'}, spin(), h('span')), speak = tool('voice', t('aloud'), () => aloud(body, speak));
   let state = '', details = null, touched = false, warning = null;
   const update = () => {
     const me = live.get(n), now = me ? n.text ? 'text' : n.thoughts ? 'thoughts' : me.progress?.total > 500 ? 'reading' : 'wait' : 'done';
@@ -1072,15 +1210,15 @@ function message(x, n) {
       foot.replaceChildren(...[which, copier, tool('again', t('again'), () => {
         down = true;
         answer(x, x.nodes[n.up]);
-      }), h('span', {class: 'small'}, facts.join(' · '))].filter(Boolean));
+      }), n.text && voices().length > 0 && speak, h('span', {class: 'small'}, facts.join(' · '))].filter(Boolean));
       const full = u && engine?.settings && u.total_tokens >= engine.settings.context - 1, note = n.problem || (n.cut ? t(full ? 'full' : 'cut') : n.halt && t('halted'));
       warning?.remove();
       if (note) body.after(warning = h('p', {class: n.problem || full ? 'problem' : 'small'}, note, n.text && !full && n.id === x.at && (n.cut || n.halt) && [' ', h('button', {type: 'button', class: 'link', onclick: () => {
         down = true;
         answer(x, x.nodes[n.up], true, n);
       }}, t('goon'))]));
-    } else if (state !== now) {
-      work.lastChild.textContent = now === 'wait' ? t(engine?.model?.experts ? 'seek' : 'begin') + '…' : '';
+    } else if (state !== now || now === 'wait') {
+      work.lastChild.textContent = now === 'wait' ? t(me.seeks ? 'search' : engine?.model?.experts ? 'seek' : 'asked') + '…' : '';
       if (!work.parentNode) foot.replaceChildren(...[work, which].filter(Boolean));
     }
     state = now;
@@ -1093,7 +1231,7 @@ function edit(x, n, box) {
   const field = h('textarea', {class: 'said', rows: Math.min(12, n.text.split('\n').length + 1)});
   field.value = n.text;
   const done = () => {
-    const up = put(x, n.up, 'user', {text: field.value.trim(), ...(n.files && {files: n.files})});
+    const up = put(x, n.up, 'user', question(x, n.up, field.value.trim(), n.files || []));
     down = true;
     ask(x, up);
   };
@@ -1270,7 +1408,10 @@ async function choose() {
 
 // ----------------------------------------------------------------------------------------------------------- the sides
 function select(x) {
-  if (x !== talk) early?.stop.abort();
+  if (x !== talk) {
+    early?.stop.abort();
+    hush();
+  }
   talk = x;
   view = 'talk';
   down = true;
@@ -1427,6 +1568,7 @@ function panel(all) {
       const cut = h('input', {type: 'range', min: 0, max: 5, step: 1, 'aria-label': t('trade'), id: 'cut'}), low = m.share || 0, steps = [0, 1, 2, 3, 4, 5].map(i => Math.round((low + (.12 - low) * i / 5) * 1000) / 1000);
       cut.value = steps.reduce((best, x, i) => Math.abs(x - e.settings.skip) < Math.abs(steps[best] - e.settings.skip) ? i : best, 0);
       cut.onchange = () => change({skip: +cut.value ? steps[cut.value] : 0});
+      const place = location.origin + '/v1', copier = tool('copy', t('copy'), () => copy(place, copier));
       const n = m.note || {}, fact = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)], longest = e.settings.context;
       const length = h('select', {'aria-label': t('context'), id: 'longest'}, ...[...new Set([10, 11, 12, 13, 14, 15, 16, 17].map(i => 2 ** i).filter(x => x < m.positions).concat(m.positions, longest))]
         .sort((a, b) => a - b).map(x => h('option', {value: x}, number(x))));
@@ -1445,6 +1587,7 @@ function panel(all) {
         h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),
           fact(t('threads'), e.settings.threads), fact(t('kernels'), e.settings.kernels), fact(t('licence'), n.license), fact(t('origin'), n.origin && link(n.origin, n.origin.split('/').slice(-1)[0]))),
           e.fixed && h('p', {class: 'small'}, t('fixed'))),
+        h('section', {}, h('h3', {}, t('others')), h('p', {class: 'small'}, t('othershint')), h('div', {class: 'address'}, h('code', {}, place), copier)),
       ].filter(Boolean));
       if (m.experts) {
         const map = $('map');
@@ -1502,9 +1645,15 @@ function size() {
   x.style.height = x.scrollHeight + 'px';
 }
 const pages = f => [f.pages > 1 && t('pages', number(f.pages)), f.text && t('about', number(tokens(f.text)))].filter(Boolean).join(' · ');
-const tokens = text => Math.ceil(text.length / 3.4);
 const face = f => f.thumb ? h('img', {src: f.thumb, alt: ''}) : icon(f.picture ? 'image' : 'file');
 const chip = f => h('button', {type: 'button', class: 'file', title: t('sees'), onclick: () => peek(f)}, face(f), h('span', {class: 'grow'}, h('b', {}, f.name), h('span', {class: 'small num'}, pages(f))));
+const given = parts => { // which passages of long files went with a question
+  const where = [...new Set(parts.flatMap(p => p.where.map(x => +x.match(/\d+$/)?.[0])))].filter(Boolean).sort((a, b) => a - b), runs = [];
+  for (const n of where) runs.at(-1)?.[1] === n - 1 ? runs.at(-1)[1] = n : runs.push([n, n]);
+  return h('button', {type: 'button', class: 'link small given', onclick: () => show(t('gave', number(parts.reduce((n, p) => n + p.keys.length, 0))), h('div', {class: 'in'}, h('p', {class: 'small'}, t('gavehint')),
+    parts.map(p => [parts.length > 1 && h('h3', {}, p.name), h('pre', {}, p.text)])), true)}, [t('gave', number(parts.reduce((n, p) => n + p.keys.length, 0))),
+    runs.length && t('onpages', runs.slice(0, 8).map(([a, b]) => a === b ? a : a + '–' + b).join(', ') + (runs.length > 8 ? '…' : ''))].filter(Boolean).join(' · '));
+};
 const peek = f => show(f.name, h('div', {class: 'in'}, h('p', {class: 'small'}, f.picture ? t('seen') : t('sees')), h('pre', {}, f.text)), true);
 const told = f => f.error || (!f.ready ? f.pages ? t('page', number(f.page), number(f.pages)) : t('scanning') + '…' : [pages(f), early?.files.includes(f) && (early.read ? t('known') : !early.over && early.progress &&
   t('ahead', number(early.progress.done / early.progress.total * 100)))].filter(Boolean).join(' · '));
@@ -1664,12 +1813,11 @@ const headline = s => {
 };
 const ready = () => engine?.model && files.every(f => f.ready) && ($('text').value.trim() || files.some(f => f.text));
 function buttons() {
-  const busy = talk && writing(talk).length, go = $('go'), long = files.reduce((n, f) => n + tokens(f.text), 0), most = engine?.settings?.context;
+  const busy = talk && writing(talk).length, go = $('go'), own = files.filter(f => f.text), long = !!engine?.model && !!talk && late(talk, talk.at, own);
   go.replaceChildren(icon(busy ? 'stop' : 'up'));
   go.title = go.ariaLabel = t(busy ? 'stop' : 'send');
   go.disabled = !busy && !ready();
-  $('hint').textContent = most && long > most ? t('toolong', number(long), number(most)) : t('hint');
-  $('hint').classList.toggle('problem', !!most && long > most);
+  $('hint').textContent = long ? t('lengthy', number(own.reduce((n, f) => n + tokens(f.text), 0))) : t('hint');
   $('think').hidden = engine?.model?.thoughts !== 'choice';
   $('think').setAttribute('aria-pressed', settings.think);
   $('count').lastChild.textContent = '×' + settings.count;
