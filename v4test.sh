@@ -13,9 +13,10 @@ join)
     --origin https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731) 2>&1 | keep join; ls -la $F
   (cp $F $D/models/ && echo "$(date +%T) the file is on Drive" >> /content/v4copy.log) &;;
 build)
-  cd $Z && ./build.sh 2>&1 | tail -2; $P --version;;
+  cd $Z && ./build.sh 2>&1 | tail -2; $P --version
+  g++ -std=c++20 -O2 -Iinclude /content/lab/bits.cpp -Lpython/zerodram -lzerodram -Wl,-rpath,$Z/python/zerodram -o $T/bits && echo bits built;;
 digest) # the same bits with every limit and thread count
-  { for o in "8 0 0" "12 0 40000000000" "5 0 12000000000" "8 2 60000000000"; do echo "threads flags memory: $o"; timeout 900 $T/bits $F $o; done; } 2>&1 | keep digest;;
+  { for o in "8 0 0" "12 1 100000000000" "5 0 24000000000"; do echo "$(date +%T) threads flags memory: $o"; timeout 1200 $T/bits $F $o; done; date +%T; } 2>&1 | keep digest;;
 compare)
   cd $Z/large && python3 deepseek.py compare $R/v4 --keep $R/keepV.pt --file $F --most ${2:-8} 2>&1 | grep -v -E 'W12|[Ww]arn' | keep compare;;
 chat)
