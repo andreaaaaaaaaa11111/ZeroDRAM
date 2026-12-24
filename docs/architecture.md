@@ -129,6 +129,12 @@ Without a memory limit the engine takes all cores but two, from four to eight th
 other busy programs eight are faster than four here. With a memory limit that makes it read weights again, four threads are enough:
 the disk decides, and every thread needs its own workspace.
 
+Long prompts for models with experts had another place where threads waited. Each takes up to 256 rows of an expert, and the results
+have to be added in the order of the experts, as sums of floating-point numbers depend on the order. When every thread waited for its
+turn, one on a slow core kept the others from working for three quarters of the time. Now results that come too early are put aside, in
+memory that the attention has used just before, and whoever finishes the missing one adds all that follow it. With eight threads,
+Qwen3-30B-A3B reads 4,096 tokens in a third less time, and the sums are the same.
+
 ## Source files
 
 | file | content |
@@ -147,6 +153,7 @@ the disk decides, and every thread needs its own workspace.
 | `src/text.cpp`, `unicode.inc` | tokenizer |
 | `src/scheduler.cpp`, `host.cpp`, `main.cpp` | shared passes and guesses, opening models with their limits, the program |
 | `src/server.cpp`, `json.hpp`, `page.inc` | HTTP, the chat page ([server.md](server.md)) |
+| `src/library.cpp`, `source.cpp`, `child.cpp` | the models that can be downloaded, files of which only a part is here |
 | `src/round.cpp`, `pack.cpp` | used by the converter and the compressor only |
 | `python/zerodram/` | bindings, converter, compressor, table of likely tokens, writer of large files |
 | `large/` | the compressor for large models, for a GPU |

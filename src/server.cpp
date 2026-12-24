@@ -1,7 +1,8 @@
 // HTTP server with the chat page, the part of the OpenAI interface that a chat needs, and the settings of the engine:
 //   GET  /engine          the open model, its settings, memory and work so far
 //   POST /engine          other settings: model (a file of the folder), memory (bytes, 0: as the program likes), skip,
-//                         threads, context. Those that are missing stay. Only for servers that other computers cannot reach
+//                         local, threads, context. Those that are missing stay. Only for servers that other computers
+//                         cannot reach
 //   GET  /engine/models   the weight files of the folder
 //   GET  /engine/experts  a byte for every expert, see Store::map
 //   GET  /library         the models that can be downloaded, and how far the downloads are
@@ -508,13 +509,15 @@ private:
         char skip[32];
         std::snprintf(skip, sizeof skip, "%.4g", h ? double(h->model->skip) : s.skip);
         const std::string& file = s.model;
+        Source::Now part;
+        const bool some = !file.empty() && access(file.c_str(), F_OK) && Source::look(file, part) && !part.whole;
         return "{\"version\":\"" ZD_VERSION "\",\"opening\":" + std::string(yes(opening)) + ",\"fixed\":" +
                yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
-               yes(h ? h->chosen : !s.memory) + ",\"skip\":" + skip + "," + n("threads", h ? h->model->threads : s.threads) +
+               yes(h ? h->chosen : !s.memory) + ",\"skip\":" + skip + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
                "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
                ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
-               quote(h ? h->model->isa->name : "") + "},\"model\":" +
+               quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
                (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";
     }
 
@@ -534,12 +537,13 @@ private:
                 std::none_of(all.begin(), all.end(), [&](const Found& x) { return x.file == f->text; }))
                 throw Refusal{404, "there is no such weight file"};
             const std::string path = house.library.folder + "/" + f->text;
-            if (path != s.model) s.skip = 0; // it belongs to the model
+            if (path != s.model) s.skip = 0, s.local = false; // they belong to the model
             s.model = path;
         }
         s.memory = int64_t(number(j, "memory", double(s.memory), 0, 1e13));
         if (s.memory && s.memory < 1000000) throw Refusal{400, "memory must be a number of bytes"};
         s.skip = number(j, "skip", s.skip, 0, .12);
+        if (const Json* v = j.get("local")) s.local = v->type == Json::BOOL && v->yes;
         s.threads = int(number(j, "threads", s.threads, 0, 64));
         s.limits.context = int(number(j, "context", s.limits.context, 0, 1 << 20));
         if (s.model.empty()) throw Refusal{400, "which model?"};

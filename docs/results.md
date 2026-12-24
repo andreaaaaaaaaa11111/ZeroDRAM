@@ -439,11 +439,13 @@ The original and the compressed model read the same texts, 1,024 tokens each, wh
 | all | 0.064 | 1.386 → 1.405 | 92.6% |
 
 * Exam: 83.1% of 498 questions of MMLU are answered right, 84.9% by the original. The standard error is 1.7 points.
-* These numbers come from the simulation on the GPU, which the compressor works with. @V4ENGINE@
+* These numbers come from the simulation on the GPU, which the compressor works with. The engine itself read the first 8 texts of five
+  kinds: divergence 0.043, loss 1.366 → 1.374, the same best token in 93.8% of the cases.
 * The model loses more in languages other than English than elsewhere.
-* The file has 114 GB, 3.2 bits for a weight. We know of no other file of this size for a comparison that would be fair, so there is none here.
-
-@V4SPEEDTABLE@
+* The file has 114 GB, 3.2 bits for a weight. We have not measured other files of this size, so there is no comparison here.
+* **Memory and speed with a limit are not measured yet.** The file did not fit on the disk of our MacBook. What can be computed: 3.3 GB
+  always have to be in memory, and a token needs 258 experts of 10 MB. Those that are not in memory come from the disk, so a token takes
+  about a second or more on a computer with much less memory than the file has.
 
 ## Linux
 

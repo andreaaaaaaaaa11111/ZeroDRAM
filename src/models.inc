@@ -1,6 +1,6 @@
 R"JSON({"models": [
 {"id": "qwen3-30b", "file": "qwen3-30b.zdram", "name": "Qwen3 30B", "maker": "Alibaba", "weights": 30532122624, "bytes": 10718756864,
- "least": 1000000000, "good": 4000000000, "licence": "Apache-2.0",
+ "experts": 6144, "least": 1000000000, "good": 4000000000, "licence": "Apache-2.0",
  "sha256": "d05cc71ca2b3751bdfe7892e8ae6f15c418c1fce281216ea5a2ed061a7a56d92",
  "origin": "https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct-2507",
  "url": "https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM/resolve/main/qwen3-30b.zdram",
@@ -35,7 +35,7 @@ R"JSON({"models": [
  "en": "The smallest, for very small devices: short answers in English. It is wrong even more often.",
  "it": "Il più piccolo, per dispositivi molto piccoli: risposte brevi in inglese. Sbaglia ancora più spesso."},
 {"id": "deepseek-v4-flash", "file": "deepseek-v4-flash.zdram", "name": "DeepSeek V4 Flash", "maker": "DeepSeek",
- "weights": 284000000000, "bytes": 114057232384, "least": 8000000000, "good": 64000000000, "licence": "MIT",
+ "weights": 284000000000, "bytes": 114057232384, "experts": 11008, "least": 8000000000, "good": 64000000000, "licence": "MIT",
  "sha256": "1bc80f5fd0492c5201f528b19c51c129c66f63e767b4fbc195a08f79705a5321",
  "origin": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731",
  "url": "https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM/resolve/main/deepseek-v4-flash.zdram",

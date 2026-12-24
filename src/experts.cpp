@@ -12,8 +12,9 @@ static std::atomic<int64_t> feigned{0}, passed{0}; // see zd_press
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
-             size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test)
-    : file(fd), base(mapped), files(f), layer(perLayer), entry(size_t(count)), check(std::move(test)), use(size_t(count)) {
+             size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin)
+    : source(std::move(origin)), file(fd), base(mapped), files(f), layer(perLayer), entry(size_t(count)), check(std::move(test)),
+      use(size_t(count)) {
     if (!size) return;
     size_t sum = 0;
     for (int i = 0; i < count; i++) {
@@ -66,6 +67,7 @@ void Store::plan(const int* expert, const int* rows, int count) {
         return;
     }
     if (!count) return;
+    std::vector<int> absent;
     {
         std::lock_guard<std::mutex> g(lock);
         // What was foreseen for this layer is needed now or not at all.
@@ -81,13 +83,16 @@ void Store::plan(const int* expert, const int* rows, int count) {
             if (e.state != OUT) continue;
             e.state = QUEUED;
             first.push_back(expert[i]);
+            if (source) absent.push_back(expert[i]);
         }
     }
+    if (source) source->plan(expert, rows, count, absent);
     work.notify_all();
 }
 
 void Store::foresee(const int* expert, int count) {
     if (!buffer.n) return;
+    std::vector<int> absent;
     {
         std::lock_guard<std::mutex> g(lock);
         for (int e : hopes) entry[size_t(e)].hope = false;
@@ -95,16 +100,21 @@ void Store::foresee(const int* expert, int count) {
         later.clear();
         for (int e : hopes) {
             entry[size_t(e)].hope = true;
-            if (entry[size_t(e)].state == OUT) later.push_back(e);
+            if (entry[size_t(e)].state != OUT) continue;
+            if (source && !source->has(e))
+                absent.push_back(e); // a reader would have to wait for the network
+            else
+                later.push_back(e);
         }
-        if (later.empty()) return;
+        if (later.empty() && absent.empty()) return;
     }
+    if (source) source->hope(std::move(absent));
     work.notify_all();
 }
 
-const uint8_t* Store::take(int id) {
+const uint8_t* Store::take(int id, bool more) {
     Entry& e = entry[size_t(id)];
-    uses.fetch_add(1, std::memory_order_relaxed);
+    if (!more) uses.fetch_add(1, std::memory_order_relaxed);
     if (!buffer.n) {
         const uint8_t* p = base + files[id].at();
         if (!e.good) { // more than one thread may find this out
@@ -133,13 +143,13 @@ const uint8_t* Store::take(int id) {
     return place(e.frame);
 }
 
-void Store::drop(int id) {
+void Store::drop(int id, bool more) {
     if (!buffer.n) return;
     bool some;
     {
         std::lock_guard<std::mutex> g(lock);
         Entry& e = entry[size_t(id)];
-        if (e.wishes) e.wishes--;
+        if (e.wishes && !more) e.wishes--;
         some = !--e.pins && !(first.empty() && later.empty());
     }
     if (some) work.notify_one();
@@ -147,7 +157,12 @@ void Store::drop(int id) {
 
 void Store::clear(int tokens) {
     if (!buffer.n) return;
+    if (source) source->clear(tokens);
     std::lock_guard<std::mutex> g(lock);
+    if (!trouble.empty()) {
+        failed = false;
+        trouble.clear();
+    }
     for (int id : first) entry[size_t(id)].state = OUT;
     first.clear();
     later.clear();
@@ -226,6 +241,12 @@ void Store::empty(int i) {
     Map::renew(place(i), width * size_t(PAGE));
     used -= f.pages;
     f.pages = 0;
+}
+
+void Store::sure(bool good) const {
+    if (good) return;
+    std::lock_guard<std::mutex> g(lock);
+    fail(trouble.empty() ? "an expert in the weight file is damaged or cannot be read" : trouble.c_str());
 }
 
 // What an expert is worth to the pass: it is planned, foreseen, or neither.
@@ -343,9 +364,14 @@ bool Store::next(int& id, bool& extra) {
     extra = false;
     if (failed) return false;
     if (!first.empty()) {
-        id = first.front();
+        auto at = first.begin();
+        if (source && !entry[size_t(*at)].pins) { // those on the disk do not wait for the network
+            while (at != first.end() && !source->has(*at)) ++at;
+            if (at == first.end()) at = first.begin();
+        }
+        id = *at;
         if (!reserve(id, entry[size_t(id)].pins ? ANYBODY : IDLE)) return false;
-        first.pop_front();
+        first.erase(at);
         return true;
     }
     while (!later.empty()) {
@@ -358,6 +384,10 @@ bool Store::next(int& id, bool& extra) {
     while (!filling && filled < usual.size()) {
         id = usual[filled++];
         if (entry[size_t(id)].state != OUT) continue;
+        if (source && !source->has(id)) { // it will come: the reader looks again after a second
+            filled--;
+            break;
+        }
         if (reserve(id, NOBODY)) return extra = filling = true;
         filled = usual.size();
     }
@@ -387,13 +417,23 @@ void Store::read() {
         const ExpertFile& f = files[id];
         const bool known = e.good;
         g.unlock();
-        bool ok = true;
-        try {
-            transfer(file, false, p, (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), f.at(),
-                     "cannot read the weight file");
-            ok = known || check(id, p);
-        } catch (...) {
-            ok = false;
+        bool ok = false;
+        std::string lost;
+        for (int tries = source ? 2 : 1; !ok && tries--;) {
+            try {
+                if (source) source->take(id, stop);
+            } catch (const std::exception& x) {
+                lost = x.what();
+                break;
+            }
+            try {
+                transfer(file, false, p, (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), f.at(),
+                         "cannot read the weight file");
+                ok = (known && !source) || check(id, p);
+            } catch (...) {}
+            if (!source) break;
+            source->drop(id);
+            if (!ok) source->forget(id); // it has arrived damaged
         }
         reads.fetch_add(1, std::memory_order_relaxed);
         moved.fetch_add(f.bytes, std::memory_order_relaxed);
@@ -403,8 +443,16 @@ void Store::read() {
             e.good = true;
             e.state = IN;
             here++;
-        } else
+        } else {
             failed = true;
+            trouble = lost;
+            if (!lost.empty()) { // its frame is free again
+                e.state = OUT;
+                frame[size_t(e.frame)].expert = -1;
+                idle.push_back(e.frame);
+                e.frame = -1;
+            }
+        }
         done.notify_all();
     }
 }

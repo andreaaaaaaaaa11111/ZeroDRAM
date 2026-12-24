@@ -1,17 +1,12 @@
-// Downloads are done by the program curl, so nothing here has to know about encryption. A file has its name only when it is
-// complete and its checksum is right. Until then it is FILE.part.
+// The list, and where its files are. source.cpp does the downloads.
 #include "library.hpp"
-#include "child.hpp"
-#include "host.hpp"
 #include "json.hpp"
-#include "sha.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
-#include <deque>
-#include <fcntl.h>
+#include <cstring>
 #include <fstream>
 #include <sstream>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -21,8 +16,8 @@ namespace {
 constexpr std::string_view CATALOGUE =
 #include "models.inc"
     ;
-constexpr int64_t ROOM = 300 << 20; // bytes of the disk that stay free
-constexpr int TRIES = 6;            // without any progress
+constexpr int64_t ROOM = 300 << 20;           // bytes of the disk that stay free
+constexpr int64_t SPARE_DISK = 10000000000ll; // and if the whole file has no room
 const char* const STATE[] = {"none", "part", "here", "checking", "loading", "failed"};
 
 // -1: there is no such file.
@@ -56,23 +51,6 @@ std::string Library::size(int64_t b) {
     return s;
 }
 
-struct Library::Job {
-    const Offer& offer;
-    std::atomic<bool> quit{false};
-    std::mutex lock;
-    Now now;
-    std::thread thread;
-
-    explicit Job(const Offer& o) : offer(o) {}
-
-    void tell(State s, int64_t done, double speed = 0) {
-        std::lock_guard<std::mutex> g(lock);
-        now.state = s;
-        now.done = done;
-        now.speed = speed;
-    }
-};
-
 Library::Library(std::string f) : folder(std::move(f)) {
     std::string text(CATALOGUE);
     if (const char* other = std::getenv("ZERODRAM_MODELS")) {
@@ -90,9 +68,13 @@ Library::Library(std::string f) : folder(std::move(f)) {
             if (!v || v->type != Json::TEXT || v->text.empty()) throw std::runtime_error("a model of the list has no " + std::string(k));
             return v->text;
         };
-        Offer o{word("id"), word("file"), word("url"), word("sha256"), x.get("en") ? word("en") : "", 0, {}};
-        const Json* n = x.get("bytes");
-        o.bytes = n ? int64_t(n->number) : 0;
+        Offer o{word("id"), word("file"), word("url"), word("sha256"), x.get("en") ? word("en") : "", 0, 0, {}};
+        const auto number = [&](const char* k) {
+            const Json* v = x.get(k);
+            return v ? int64_t(v->number) : 0;
+        };
+        o.bytes = number("bytes");
+        o.experts = number("experts");
         const bool here = begins(o.url, "http://127.0.0.1:") || begins(o.url, "http://localhost:");
         if (o.bytes <= 0 || o.sha.size() != 64 || (!here && !begins(o.url, "https://")) || o.file.find('/') != o.file.npos ||
             o.file[0] == '.' || o.file.size() < 7 || o.file.compare(o.file.size() - 6, 6, ".zdram"))
@@ -109,9 +91,7 @@ Library::Library(std::string f) : folder(std::move(f)) {
 }
 
 Library::~Library() {
-    for (auto& j : jobs) j->quit = true;
-    for (auto& j : jobs)
-        if (j->thread.joinable()) j->thread.join();
+    for (auto& [file, job] : jobs) job->load(false);
 }
 
 const Offer* Library::find(const std::string& id) const {
@@ -120,43 +100,43 @@ const Offer* Library::find(const std::string& id) const {
     return nullptr;
 }
 
-void Library::get(const std::string& id) {
+void Library::get(const std::string& id, int64_t disk) {
     const Offer* const o = find(id);
     if (!o) throw std::invalid_argument("there is no model with the name " + id);
-    if (const State s = now(*o).state; s == HERE || s == CHECKING || s == LOADING) return;
+    const std::string path = folder + "/" + o->file;
+    if (size_of(path) == o->bytes) return;
     std::lock_guard<std::mutex> g(lock);
-    for (auto it = jobs.begin(); it != jobs.end(); ++it)
-        if (&(*it)->offer == o) {
-            (*it)->quit = true;
-            if ((*it)->thread.joinable()) (*it)->thread.join();
-            jobs.erase(it);
-            break;
+    errors.erase(o->file);
+    try {
+        make_folder(folder);
+        Source::Now before;
+        const int64_t done = Source::look(path, before) ? before.done : 0, room = free_bytes(folder);
+        if (room >= 0 && room < (disk ? std::min(disk, o->bytes) : o->bytes) - done + ROOM) {
+            // Not for the whole file: most of a large model is enough. Other programs need the rest of the disk.
+            const int64_t most = done + room - SPARE_DISK;
+            if (disk || !o->experts || most < o->bytes / 4 * 3)
+                throw std::runtime_error("not enough room on the disk: " + size((disk ? disk : o->bytes) - done) + " are needed, " +
+                                         size(room) + " are free");
+            disk = most;
         }
-    jobs.push_back(std::make_unique<Job>(*o));
-    Job& j = *jobs.back();
-    j.tell(CHECKING, 0);
-    j.thread = std::thread([this, &j] {
-        try {
-            work(j);
-        } catch (const std::exception& e) {
-            std::lock_guard<std::mutex> g(j.lock);
-            j.now.state = FAILED;
-            j.now.speed = 0;
-            j.now.error = e.what();
-        }
-    });
+        auto& job = jobs[o->file];
+        job = Source::make(path, o->url, o->bytes, o->sha, disk < o->bytes ? disk : 0);
+        job->load(true);
+    } catch (const std::exception& e) {
+        jobs.erase(o->file);
+        errors[o->file] = e.what();
+    }
 }
 
 void Library::stop(const std::string& id) {
     const Offer* const o = find(id);
+    if (!o) return;
     std::lock_guard<std::mutex> g(lock);
-    for (auto it = jobs.begin(); it != jobs.end(); ++it)
-        if (&(*it)->offer == o) {
-            (*it)->quit = true;
-            if ((*it)->thread.joinable()) (*it)->thread.join();
-            jobs.erase(it);
-            return;
-        }
+    errors.erase(o->file);
+    if (const auto it = jobs.find(o->file); it != jobs.end()) {
+        it->second->load(false);
+        jobs.erase(it);
+    }
 }
 
 void Library::remove(const std::string& file) {
@@ -164,129 +144,48 @@ void Library::remove(const std::string& file) {
         throw std::invalid_argument("not the name of a weight file");
     stop(file);
     const std::string path = folder + "/" + file;
+    Source::discard(path);
     const bool a = !unlink(path.c_str()), b = !unlink((path + ".part").c_str());
     if (!a && !b) throw std::invalid_argument("there is no such file, or it cannot be deleted");
 }
 
 Library::Now Library::now(const Offer& o) {
-    {
-        std::lock_guard<std::mutex> g(lock);
-        for (auto& j : jobs)
-            if (&j->offer == &o) {
-                std::lock_guard<std::mutex> k(j->lock);
-                if (j->now.state != HERE && j->now.state != NONE) return j->now;
-            }
-    }
+    const std::string path = folder + "/" + o.file;
     Now n;
-    if (size_of(folder + "/" + o.file) == o.bytes)
-        n = {HERE, o.bytes, 0, {}};
-    else if (const int64_t part = size_of(folder + "/" + o.file + ".part"); part > 0)
-        n = {PART, part, 0, {}};
+    if (size_of(path) == o.bytes) {
+        n.state = HERE;
+        n.done = o.bytes;
+        n.ready = true;
+        return n;
+    }
+    std::lock_guard<std::mutex> g(lock);
+    if (Source::Now s; Source::look(path, s)) {
+        n.done = s.done;
+        n.speed = s.loading ? s.speed : 0;
+        n.ready = s.ready();
+        n.start = s.start;
+        n.limit = s.limit;
+        n.error = s.error;
+        n.state = s.whole ? HERE : !s.error.empty() ? FAILED : s.checking ? CHECKING : s.loading ? LOADING : s.done ? PART : NONE;
+    }
+    if (const auto it = errors.find(o.file); it != errors.end()) {
+        n.state = FAILED;
+        n.error = it->second;
+    }
     return n;
 }
 
 std::string Library::describe() {
-    std::string s = "{\"folder\":" + quote(folder) + ",\"free\":" + std::to_string(free_bytes(folder)) + ",\"models\":[";
+    std::string s = "{\"folder\":" + quote(folder) + ",\"free\":" + std::to_string(free_bytes(folder)) + ",\"spare\":" + std::to_string(SPARE_DISK) +
+                    ",\"models\":[";
     for (auto& o : offers) {
         const Now n = now(o);
         s += (s.back() == '[' ? "{" : ",{") + o.card + ",\"state\":\"" + STATE[n.state] + "\",\"done\":" + std::to_string(n.done) +
-             ",\"speed\":" + std::to_string(int64_t(n.speed)) + (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
+             ",\"speed\":" + std::to_string(int64_t(n.speed)) + ",\"ready\":" + (n.ready ? "true" : "false") + ",\"start\":" +
+             std::to_string(n.start) + ",\"limit\":" + std::to_string(n.limit) +
+             (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
     }
     return s + "]}";
-}
-
-void Library::work(Job& job) {
-    const Offer& o = job.offer;
-    const std::string path = folder + "/" + o.file, part = path + ".part";
-    make_folder(folder);
-
-    struct File {
-        const std::string& path;
-        int n;
-
-        ~File() {
-            if (n < 0) return;
-            if (!lseek(n, 0, SEEK_END)) unlink(path.c_str()); // nothing has arrived
-            close(n);
-        }
-    } f{part, open(part.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644)};
-
-    if (f.n < 0) throw std::runtime_error("cannot write to the folder " + folder);
-    if (flock(f.n, LOCK_EX | LOCK_NB)) throw std::runtime_error("another program is downloading this model");
-    std::vector<uint8_t> block(1 << 20);
-    Sha sha;
-    int64_t done = 0;
-    const auto again = [&] { // from the beginning
-        if (ftruncate(f.n, 0)) throw std::runtime_error("cannot write to the disk");
-        sha = Sha();
-        done = 0;
-    };
-    // What has arrived earlier goes into the checksum as well.
-    if (lseek(f.n, 0, SEEK_END) > o.bytes) again();
-    for (ssize_t k; !job.quit && (k = pread(f.n, block.data(), block.size(), done)) != 0; job.tell(CHECKING, done)) {
-        if (k < 0) throw std::runtime_error("cannot read " + part);
-        sha.add(block.data(), size_t(k));
-        done += k;
-    }
-    if (const int64_t room = free_bytes(folder); room >= 0 && room < o.bytes - done + ROOM)
-        throw std::runtime_error("not enough room on the disk: " + size(o.bytes - done) + " are needed, " + size(room) + " are free");
-    std::deque<std::pair<double, int64_t>> times{{zd::now(), done}};
-    for (int tries = 0; done < o.bytes && !job.quit;) {
-        job.tell(LOADING, done);
-        const int64_t before = done;
-        Child curl({"curl", "-q", "--fail", "--location", "--max-redirs", "8", "--silent", "--show-error", "--connect-timeout", "20",
-                    "--speed-limit", "1", "--speed-time", "45", "--proto", begins(o.url, "https:") ? "=https" : "=http", "--user-agent",
-                    "zerodram/" ZD_VERSION, "--continue-at", std::to_string(done), "--output", "-", "--url", o.url});
-        for (;;) {
-            if (job.quit) break;
-            const ssize_t k = curl.read(reinterpret_cast<char*>(block.data()), block.size(), .25);
-            if (!k) break;
-            if (k > 0) {
-                if (done + k > o.bytes) throw std::runtime_error("the server sent more than expected");
-                for (ssize_t at = 0; at < k;) {
-                    const ssize_t w = pwrite(f.n, block.data() + at, size_t(k - at), done + at);
-                    if (w < 0 && errno != EINTR)
-                        throw std::runtime_error(errno == ENOSPC ? "the disk is full" : "cannot write to the disk");
-                    at += std::max<ssize_t>(w, 0);
-                }
-                sha.add(block.data(), size_t(k));
-                done += k;
-            }
-            const double t = zd::now();
-            if (t > times.back().first + .5) {
-                times.emplace_back(t, done);
-                if (times.size() > 12) times.pop_front();
-            }
-            const auto& a = times.front();
-            job.tell(LOADING, done, t > a.first + .2 ? double(done - a.second) / (t - a.first) : 0);
-        }
-        if (job.quit) curl.stop();
-        const int result = curl.wait();
-        if (job.quit || done == o.bytes) break;
-        if (result == 33 && done) { // this server cannot begin in the middle
-            again();
-            continue;
-        }
-        tries = done > before ? 1 : tries + 1;
-        std::string why = curl.words.substr(0, curl.words.find('\n'));
-        if (begins(why, "curl: ")) why.erase(0, 6);
-        if (result == 22 || tries >= TRIES)
-            throw std::runtime_error("the download has stopped" + (why.empty() ? "" : ": " + why));
-        for (int i = 0; i < 5 << tries && !job.quit; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        times.assign(1, {zd::now(), done});
-    }
-    if (done < o.bytes) return job.tell(NONE, 0); // stopped: the file says how much is there
-    job.tell(CHECKING, done);
-    uint8_t d[32];
-    char hex[65];
-    sha.end(d);
-    for (int i = 0; i < 32; i++) std::snprintf(hex + 2 * i, 3, "%02x", d[i]);
-    if (o.sha != hex) {
-        unlink(part.c_str());
-        throw std::runtime_error("the file has arrived damaged and was deleted: its checksum is wrong");
-    }
-    if (fsync(f.n) || rename(part.c_str(), path.c_str())) throw std::runtime_error("cannot write to the disk");
-    job.tell(HERE, done);
 }
 
 std::string Library::usual_folder() {

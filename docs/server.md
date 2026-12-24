@@ -16,14 +16,37 @@ English, or Italian if the browser prefers that.
 
 The page *Models* lists those that can be downloaded, with the memory they need, compared with that of this computer, and their licence.
 They come from Hugging Face, each as one file. A download can be stopped and goes on later from where it was, also after a restart. At the end
-the checksum (SHA-256) of the whole file has to be the one in the program, otherwise the file is not used. `zerodram get` does the same in a
-terminal, and both use the same folder:
+the checksum (SHA-256) of the whole file has to be the one in the program. If it is not, the damaged experts come once more; if this does not
+help, the file is deleted. `zerodram get` does the same in a terminal, and both use the same folder:
 
 * on a Mac `~/Library/Application Support/ZeroDRAM/models`,
 * on Linux `~/.local/share/zerodram/models`, or below `$XDG_DATA_HOME`,
 * another one with `ZERODRAM_FOLDER`.
 
 Weight files that you put there yourself appear as well. Deleting a model on the page deletes its file.
+
+### A part of a model is enough
+
+Models with experts work before their file is complete. First comes what every token needs, then the experts, the ones that are used most
+first. An expert that is missing when a token needs it comes from the network at once, before everything else, and is checked with its own
+checksum before it is used. So the answers are the same, only slower. The page offers such a model as soon as three quarters of it are there.
+
+In the same way a model can be used that is larger than the free disk:
+
+```bash
+zerodram get deepseek-v4-flash --disk 90000      # at most 90 GB of its 114 GB stay on the disk
+zerodram chat deepseek-v4-flash
+```
+
+The experts that are used least make room for those that are needed now. Without `--disk` this happens if the disk cannot take the whole file,
+but at least three quarters of it; then 10 GB of the disk stay free. How slow this is depends on the network and on how much is missing:
+[results](results.md#a-part-of-the-file). `zerodram get` without `--disk` completes the file later.
+
+Without a network, `--local` (or the box on the page) uses only the experts that are on the disk: the best ones of them take the place of
+those that are missing. This is for emergencies. The answers get clearly worse, even if 90% of the file are there.
+
+Until it is complete the file has the name `NAME.zdram.part`. It ends with a map of what has arrived, in units of 16 KB, and the disk only holds
+those. The system must support files with holes: APFS on a Mac, ext4, XFS or Btrfs on Linux.
 
 ## Files
 

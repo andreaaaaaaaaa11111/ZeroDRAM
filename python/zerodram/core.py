@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-NEON, SCALAR, FAULT, DISK = 1, 2, 4, 8  # flags of Model
+NEON, SCALAR, FAULT, DISK, LOCAL = 1, 2, 4, 8, 16  # flags of Model
 
 
 class Error(RuntimeError):

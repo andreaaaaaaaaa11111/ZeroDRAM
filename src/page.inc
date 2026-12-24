@@ -249,6 +249,7 @@ dialog > header { display: flex; align-items: center; padding: 12px 10px 4px 20p
 dialog > .in { padding: 4px 20px 20px; display: grid; gap: 14px; }
 dialog > .in > p { margin: 0; }
 dialog label { display: grid; gap: 5px; font-size: 14.5px; }
+.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; }
 dialog label span { display: flex; justify-content: space-between; }
 dialog textarea, dialog input:not([type=range]) { border: 1px solid var(--line); border-radius: 9px; background: var(--board);
   padding: 8px 11px; width: 100%; }
@@ -332,6 +333,11 @@ const WORDS = {
     left: '{0} left',
     room: '{0} free on the disk',
     noroom: 'There is not enough room on the disk: {0} are missing.',
+    partroom: 'There is no room for all of it: {0} stay on the disk, the rest comes from the network when it is needed.',
+    partly: '{0} of {1} are on the disk. The rest comes from the network when it is needed.',
+    local: 'Without the network',
+    localhint: '{0} of {1} are on the disk. This way only they are used: for when there is no network. The answers are worse than those of the whole model.',
+    already: 'You can use it already. What is missing comes when it is needed, so it is slow until the download is complete.',
     needs: '{0} on the disk · works from {1} of memory, {2} is better',
     begin: 'Choose your first model',
     beginhint: 'It is downloaded once. From then on everything works without the internet.',
@@ -383,6 +389,11 @@ const WORDS = {
     left: 'ancora {0}',
     room: '{0} liberi sul disco',
     noroom: 'Non c\'è abbastanza spazio sul disco: mancano {0}.',
+    partroom: 'Non c\'è posto per tutto: {0} restano sul disco, il resto arriva dalla rete quando serve.',
+    partly: 'Sul disco ci sono {0} di {1}. Il resto arriva dalla rete quando serve.',
+    local: 'Senza rete',
+    localhint: 'Sul disco ci sono {0} di {1}. Così si usa solo questa parte: serve quando manca la rete. Le risposte sono peggiori di quelle del modello intero.',
+    already: 'Puoi già usarlo. Quello che manca arriva quando serve, quindi è lento finché non è completo.',
     needs: '{0} sul disco · funziona da {1} di memoria, meglio con {2}',
     begin: 'Scegli il tuo primo modello',
     beginhint: 'Si scarica una volta sola. Da quel momento funziona tutto senza internet.',
@@ -1086,11 +1097,12 @@ let stock = null; // what can be downloaded and what is there
 const known = file => stock?.models.find(m => m.file === file);
 const title = file => known(file)?.name || (engine?.model?.file === file && engine.model.note?.source) || file.replace(/\.zdram$/, '');
 const moving = m => m.state === 'loading' || m.state === 'checking';
+const goal = m => m.limit ? Math.min(m.limit, m.bytes) : m.bytes; // how much of it will be on the disk
 async function restock() {
   clearTimeout(restock.timer);
   try {
     const [a, b] = await Promise.all(['/library', '/engine/models'].map(async p => (await call(p)).json())), before = stock;
-    const sign = s => s && JSON.stringify([s.models.map(m => [m.state, m.error]), s.files]);
+    const sign = s => s && JSON.stringify([s.models.map(m => [m.state, m.error, usable(m)]), s.files]);
     const place = f => a.models.findIndex(m => m.file === f.file) >>> 0; // those of the list first
     stock = {...a, files: b.models.sort((x, y) => place(x) - place(y))};
     if (sign(before) !== sign(stock)) shopping() || !engine?.model && !path(talk).length ? draw() : panel(false);
@@ -1108,10 +1120,10 @@ function progress() {
   for (const m of all) {
     const card = document.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
     if (!card) continue;
-    card.querySelector('.track i').style.width = m.done / m.bytes * 100 + '%';
-    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : '') + `${bytes(m.done)} / ${bytes(m.bytes)}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((m.bytes - m.done) / m.speed))}` : '');
+    card.querySelector('.track i').style.width = m.done / goal(m) * 100 + '%';
+    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : '');
   }
-  const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + m.bytes, 0);
+  const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + goal(m), 0);
   $('loading').textContent = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
 }
 async function order(what) {
@@ -1139,15 +1151,18 @@ function erase(file, name, size, mine) {
   }, true))));
 }
 const about = n => bytes(n).replace(/[.,]0+(?= )/, '');
+const usable = m => !m.id || m.state === 'here' || m.ready && m.done > m.bytes * .75; // before that too much would have to come first
 function card(m) { // of the list, or a file that nobody knows
   const now = engine?.model?.file === m.file, here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === stock.models[0]);
-  load.disabled = short > 0;
+  const most = m.done + stock.free - stock.spare, part = short > 0 && m.experts && most > m.bytes * .75, held = !here && m.limit && m.done > goal(m) * .97; // only the experts that are used most
+  const uses = now ? h('span', {class: 'using'}, icon('done'), t('using')) : usable(m) && plain(t('use'), () => use(m.file), here || held);
+  load.disabled = short > 0 && !part;
   return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker)), m.id && h('p', {}, m[LANG] || m.en),
     h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes)),
-    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, `${t('stopped')} · ${bytes(m.done)} / ${bytes(m.bytes)}`),
-    m.error ? h('p', {class: 'problem'}, m.error) : !here && !moving(m) && short > 0 && h('p', {class: 'small'}, t('noroom', bytes(short)))),
-  !fixed && h('div', {class: 'acts'}, here ? [now ? h('span', {class: 'using'}, icon('done'), t('using')) : plain(t('use'), () => use(m.file), true), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.bytes, !m.id))]
-    : moving(m) ? tool('pause', t('pause'), () => order({stop: m.id})) : [load, m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
+    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
+    m.error ? h('p', {class: 'problem'}, m.error) : here || held ? '' : usable(m) && m.state !== 'checking' ? h('p', {class: 'small'}, t('already')) : !moving(m) && short > 0 && h('p', {class: 'small'}, part ? t('partroom', bytes(most)) : t('noroom', bytes(short)))),
+  !fixed && h('div', {class: 'acts'}, here || held ? [uses, tool('bin', t('erase'), () => erase(m.file, title(m.file), m.done || m.bytes, !m.id))]
+    : moving(m) ? [uses, tool('pause', t('pause'), () => order({stop: m.id}))] : [uses, load, m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
 }
 function shelves() {
   const box = h('div', {class: 'shop'}), first = stock && !stock.files.length;
@@ -1277,7 +1292,7 @@ async function poll() {
         heat.map = map;
       }
     } else mark = null;
-    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.opening !== e.opening);
+    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.settings.local !== e.settings.local || old.opening !== e.opening);
     if (!old || old.model?.file !== e.model?.file || old.opening !== e.opening) {
       if (e.model) settings.model = e.model.file;
       keep();
@@ -1353,7 +1368,8 @@ function panel(all) {
             h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && m.kind === 'large' ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
               h('span', {}, m.kind === 'large' ? bytes(most) : t('nolimit')))]),
         m.experts && h('section', {}, h('h3', {}, t('experts'), h('span', {class: 'num', id: 'share'})), h('canvas', {id: 'map', role: 'img', 'aria-label': t('maphint')}), h('p', {class: 'small', id: 'about'}, t('maphint')),
-          !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast')))]),
+          !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast'))),
+            e.here && [h('label', {class: 'check'}, h('input', {type: 'checkbox', id: 'local', checked: e.settings.local, onchange: x => change({local: x.target.checked})}), t('local')), h('p', {class: 'small'}, t('localhint', bytes(e.here), bytes(m.bytes)))]]),
         h('section', {}, h('h3', {}, t('rate'), h('span', {class: 'num', id: 'speed'})), h('canvas', {id: 'rate'}), h('dl', {class: 'facts', id: 'facts'})),
         h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),
           fact(t('threads'), e.settings.threads), fact(t('kernels'), e.settings.kernels), fact(t('licence'), n.license), fact(t('origin'), n.origin && link(n.origin, n.origin.split('/').slice(-1)[0]))),

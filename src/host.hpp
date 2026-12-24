@@ -10,6 +10,7 @@ struct Settings {
     int64_t memory = 0, gpu_memory = 0; // limits in bytes for the whole program and for the GPU, 0: none
     bool ram = false;                   // conversations stay in memory, on top of the limit
     double skip = 0;                    // see zd_skip
+    bool local = false;                 // see ZD_LOCAL
     Scheduler::Limits limits;
 };
 

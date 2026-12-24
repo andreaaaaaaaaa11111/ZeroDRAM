@@ -347,6 +347,12 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             if (n >= 0) ::close(n);
         }
     } f{::open(path, O_RDONLY | O_CLOEXEC)};
+    std::shared_ptr<Source> source; // of a file that has not arrived completely
+    if (f.n < 0 && errno == ENOENT && (source = Source::of(path))) {
+        need(source->now().ready(), "the download of this model has only begun");
+        f.n = ::open((std::string(path) + ".part").c_str(), O_RDONLY | O_CLOEXEC);
+        if (f.n < 0) f.n = ::open(path, O_RDONLY | O_CLOEXEC); // it has just been completed
+    }
     struct stat s;
     need(f.n >= 0, "cannot open the weight file");
     alignas(64) uint8_t top[HEAD];
@@ -364,7 +370,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     compact = h.kind != 0;
     // The part of the file that opening reads.
     const int64_t stop = large ? h.far : h.bytes;
-    need(h.bytes == s.st_size && h.small >= HEAD && h.small % 64 == 0 && stop >= HEAD && stop <= h.bytes &&
+    need(h.bytes == (source ? source->now().bytes : int64_t(s.st_size)) && h.small >= HEAD && h.small % 64 == 0 && stop >= HEAD && stop <= h.bytes &&
              stop % HEAD == 0 && h.small <= stop - SPARE,
          "the weight file is not complete");
     hd = large ? int(h.head) : HD;
@@ -453,6 +459,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         if (memory && memory < (E ? 8 * space(threads) : space(threads) + h.bytes)) threads = std::min(threads, 4);
     }
     least = space(threads);
+    if (source) {
+        need(!graphics, "a GPU needs the complete file, and the download has only begun");
+        need(E, "the download of this model has only begun");
+        if (!memory) memory = h.bytes + h.bytes / 4 + 2 * least; // room for everything, but not as a mapping
+    }
     const bool whole = !memory || (memory >= 2 * (h.bytes + least) && !large);
     if (whole) batch = SEGMENT;
     if (whole) {
@@ -959,12 +970,20 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             DAMAGED);
         guesses = g;
     }
+    if (source && flags & ZD_LOCAL) {
+        for (int64_t e = 0; e < h.layers * each1; e++) gone.push_back(!source->has(int(e)));
+        for (int64_t i = 0; i < h.layers; i++) {
+            const uint8_t* const g = without(i);
+            need(std::count(g, g + E, 0) >= h.top && !std::count(g + E, g + each1, 1),
+                 "too little of this model is on the computer to use it without the network");
+        }
+    }
     if (E) {
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
         store.reset(new Store(copy, base, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
                               Store::least(size_t(largest), threads), windows, rows,
-                              [this](int e, const uint8_t* p) { return sound(e, p); }));
+                              [this](int e, const uint8_t* p) { return sound(e, p); }, std::move(source)));
     }
     // The feed closes it.
     if (!whole) {
@@ -1007,7 +1026,7 @@ const char* zd_error(void) { return message.c_str(); }
 zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks, int gpu, int64_t gpu_memory) {
     zd_model* out = nullptr;
     guard([&] {
-        need(path && threads >= 0 && threads <= 64 && !(flags & ~15) && memory >= 0 && gpu_memory >= 0,
+        need(path && threads >= 0 && threads <= 64 && !(flags & ~31) && memory >= 0 && gpu_memory >= 0,
              "invalid arguments");
         need(gpu < 0 || !(flags & ZD_DISK), "conversations cannot be on the disk and on a GPU");
         std::unique_ptr<zd_model> m(new zd_model);

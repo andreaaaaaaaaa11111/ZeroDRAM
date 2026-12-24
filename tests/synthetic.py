@@ -359,7 +359,8 @@ class Reference:
 
 
 class LargeReference(Reference):
-    """The same for large models."""
+    """The same for large models. gone: [layers, experts], those that cannot be asked."""
+    gone = None
 
     def __init__(self, m, positions=512):
         self.m, self.dim, self.heads, self.kv = m, len(m['norm']), m['heads'], m['kv']
@@ -413,6 +414,8 @@ class LargeReference(Reference):
                     x = x + self.product(self.gated(self.product(a, f['m'][2]), f['zd']), f['m'][3])
                     continue
                 score = self.product(a, f['m'][2])
+                if self.gone is not None:
+                    score = np.where(self.gone[l], -np.inf, score)
                 best = np.sort(np.lexsort((np.arange(len(score)), -score))[:m['top']])
                 share = softmax(score[best])
                 best, share = best[share >= m['share']], share[share >= m['share']]
@@ -432,6 +435,7 @@ class LargeReference(Reference):
 
 class DeepReference(LargeReference):
     """The same for DeepSeek V4. It looks at whole texts, the engine goes token by token."""
+    gone = None
 
     def __init__(self, m, positions=1024):
         self.m, self.dim, self.heads = m, len(m['norm']), m['heads']
@@ -543,10 +547,12 @@ class DeepReference(LargeReference):
             for t, y in enumerate(x):
                 z = self.unit(y) * f['n2'] - f['z2']
                 s = np.sqrt(np.log1p(np.exp(self.product(z, f['m'][11]))))
+                gone = np.zeros(E, bool) if self.gone is None else self.gone[l]
                 if f['hash'] is not None:
                     best = np.sort(f['hash'][ids[t]]).astype(int)
+                    best = best[~gone[best]]
                 else:
-                    best = np.sort(np.lexsort((np.arange(E), -(s + f['bias'])))[:m['top']])
+                    best = np.sort(np.lexsort((np.arange(E), -np.where(gone, -np.inf, s + f['bias'])))[:m['top']])
                 share = s[best] / s[best].sum()
                 best, share = best[share >= m['share']], share[share >= m['share']] * d['scale']
                 self.routes.append(best)

@@ -58,6 +58,7 @@ def hybrid(path, seed=0, dim=128, hidden=64, looks=(0, 1, 0, 1), vocab=1024, pos
     last = [matrix(B * dim, rank, 2), matrix(rank, B * dim, 2), vector(B * dim), small(B * dim)]
     m = dict(kv=kv, heads=heads, head=head, hidden=hidden, eps=1e-6, top=top, count=experts, share=share, theta=1e5,
              speed=speeds(1e5, 64), norm=vector(B * dim) / 2, input=np.exp(.2 * noise(dim)) * 3, table=table(), first=table(),
+             often=np.c_[np.random.default_rng(seed + 1).random((len(looks), experts))**4, np.ones(len(looks))],
              layers=[layer(i, x) for i, x in enumerate(looks)],
              hybrid=dict(rank=rank, keys=keys, twins=twins, asks=asks, reach=reach, last=last, grams=g))
     m['experts'] = [(matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1), small(hidden)) for _ in range(len(looks) * (experts + 1))]
@@ -81,6 +82,7 @@ class HybridReference(LargeReference):
     """A hybrid model in FP64 with the steps of the engine that round: whole numbers as inputs of the products, bytes for
     what the attention keeps, half precision for what a recurrence keeps."""
     bytes = staticmethod(DeepReference.bytes)
+    gone = None
 
     def __init__(self, m, positions=1024):
         self.m, self.dim, self.heads, self.kv = m, len(m['input']), m['heads'], m['kv']
@@ -153,6 +155,8 @@ class HybridReference(LargeReference):
         """The experts."""
         m, E = self.m, self.m['count']
         score = self.product(x, l['m'][7])
+        if self.gone is not None:
+            score = np.append(np.where(self.gone[i], -np.inf, score[:E]), score[E:])
         best = np.sort(np.lexsort((np.arange(E), -score[:E]))[:m['top']])
         share = softmax(score[best])
         best, share = np.append(best[share >= m['share']], E), np.append(share[share >= m['share']], sigmoid(score[E]))

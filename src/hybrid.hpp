@@ -644,7 +644,7 @@ struct Hybrid : Branched {
             }
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((i * n + from + r) * T);
-                choose(score[r], 1, &guess[to], &sure[to]);
+                choose(score[r], 1, m.without(l + i), &guess[to], &sure[to]);
                 guess[to + size_t(T) - 1] = -1;
             }
         });
@@ -690,14 +690,14 @@ struct Hybrid : Branched {
         multiply(f.m[7], b, wb);
         single([&](int r, Arena&) {
             const float* score = second(r);
-            choose(score, 1, pick + r * T, share + r * T);
+            choose(score, 1, m.without(l), pick + r * T, share + r * T);
             pick[r * T + T - 1] = E; // the one that all tokens use
             share[r * T + T - 1] = vgetq_lane_f32(sigmoid(vdupq_n_f32(score[E])), 0);
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
-        need(!broken, "an expert in the weight file is damaged or cannot be read");
+        m.store->sure(!broken);
         join();
     }
 
@@ -808,6 +808,8 @@ struct Hybrid : Branched {
         codes = at;
         plain = also ? codes + packed : nullptr;
         extra = codes + packed + also;
+        shelf = b;
+        shelves = N * wb / size_t(D);
         angle.resize(N * 3 * PAIRS);
         const Turn turn(m.store.get(), n);
         for (const Part& p : part) {

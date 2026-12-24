@@ -21,14 +21,16 @@ const char* zd_error(void);
 
 /* Flags of zd_open. With ZD_DISK the sessions keep the finished parts of their cache in an unnamed temporary file (in
    TMPDIR), encrypted with a key that exists only in memory. Models with experts and a memory limit do so only with what
-   has no room inside of the limit. The others are for tests: use certain kernels, fail once in layer 1. */
-enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8 };
+   has no room inside of the limit. ZD_LOCAL is for files of which only a part is on this computer: the experts that are
+   missing are not asked, the best ones of the others take their place. So nothing comes from the network, but the results
+   are not those of the whole model. The others are for tests: use certain kernels, fail once in layer 1. */
+enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8, ZD_LOCAL = 16 };
 
 /* threads: used by one call. 0: up to 8, but not all cores of the computer, and at most 4 if weights are read again.
    memory: 0 maps the file, so the system manages its pages, and all processes share them. Otherwise a limit in bytes
    for the weights and the working space of one conversation of up to 2048 tokens at a time. Weights that do not fit are
    read again in every pass. The caches of the sessions count only with ZD_DISK. A limit that is too small is raised to
-   the smallest possible one, see zd_stats. No option changes a result. */
+   the smallest possible one, see zd_stats. No option changes a result but ZD_LOCAL. */
 zd_model* zd_open(const char* file, int threads, int flags, int64_t memory);
 
 /* The same on an NVIDIA GPU, for files of large models. gpu: its number, the first one is 0. gpu_memory: limit in bytes for

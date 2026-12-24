@@ -112,8 +112,8 @@ decoder of its own (`src/deep.hpp`):
 
 * **A token needs 3% of the model.** Each of the 43 layers has 256 experts and asks six of them, so a token needs 258 of 11,008. One more
   expert per layer works for all tokens and stays in memory with the attention, the routers and the tables, together 3.3 GB.
-* **The experts are large**: 25 million parameters, 10 MB in the file. With a limit of 8 GB the buffer holds @V4HOLD@ of them, and
-  the disk decides the speed.
+* **The experts are large**: 25 million parameters, 10 MB in the file. With a limit of 8 GB the buffer holds about 430 of them,
+  less than two tokens need, so the disk decides the speed.
 * **A conversation takes little memory.** A token leaves one vector of 512 bytes per layer for all heads, and it is key and value at
   once. The first two layers see only the last 128 tokens. In the others an older token is seen as a part of a group: of 4 tokens in every
   second layer, of 128 in the rest. If there are more than 512 groups of 4, an index chooses the best 512 for each token. A conversation

@@ -453,7 +453,8 @@ struct Deep : Branched {
     // ------------------------------------------------------------------------------------------------ experts
     // The experts of a row from the scores of the router, by number, and their shares. -1: left out. The shared one is
     // the last. sure: by how much each is better than the first one that is not taken.
-    void choose(const DeepLayer& f, int64_t token, const float* score, int* expert, float* share, float* sure) const {
+    void choose(const DeepLayer& f, const uint8_t* gone, int64_t token, const float* score, int* expert, float* share,
+                float* sure) const {
         const int E = int(m.h.experts), T = int(m.h.top);
         float v[1024], w[1024];
         for (int e = 0; e < E; e += 4) {
@@ -461,6 +462,8 @@ struct Deep : Branched {
             vst1q_f32(v + e, x);
             vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
         }
+        for (int e = 0; gone && e < E; e++)
+            if (gone[e]) v[e] = 0, w[e] = -std::numeric_limits<float>::infinity();
         float next = -std::numeric_limits<float>::infinity();
         if (f.hash)
             for (int i = 0; i < T; i++) expert[i] = f.hash[size_t(token) * size_t(T) + size_t(i)];
@@ -481,10 +484,11 @@ struct Deep : Branched {
         float sum = 0;
         for (int i = 0; i < T; i++) sum += v[expert[i]];
         for (int i = 0; i < T; i++) {
-            const float own = v[expert[i]] / sum;
+            const bool there = !gone || !gone[expert[i]]; // the hash may name one that is not
+            const float own = there ? v[expert[i]] / sum : 0;
             if (sure) sure[i] = f.hash ? 1.f : w[expert[i]] - next;
             share[i] = own * m.d.scale;
-            if (own < m.skip) expert[i] = -1;
+            if (own < m.skip || !there) expert[i] = -1;
         }
         expert[T] = E;
         share[T] = 1;
@@ -504,12 +508,12 @@ struct Deep : Branched {
             times(router, p, s, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
         single([&](int r, Arena&) {
-            choose(f, line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
+            choose(f, m.without(l), line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
-        need(!broken, "an expert in the weight file is damaged or cannot be read");
+        m.store->sure(!broken);
         join();
     }
 
@@ -554,7 +558,7 @@ struct Deep : Branched {
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((i * n + first + r) * T);
                 if (f.hash) std::fill_n(score[r], E, 0.f);
-                choose(f, line[size_t(first + r)].token, score[r], &pick[to], share, &sure[to]);
+                choose(f, m.without(l + i), line[size_t(first + r)].token, score[r], &pick[to], share, &sure[to]);
             }
         });
         order.clear();
@@ -642,6 +646,8 @@ struct Deep : Branched {
         codes = at;
         plain = also ? codes + packed : nullptr;
         extra = codes + packed + also;
+        shelf = b;
+        shelves = N * wb / size_t(D);
         angle.resize(N * 6 * PAIRS);
         const Turn turn(m.store.get(), n);
         pass(cancel);

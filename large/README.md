@@ -67,5 +67,20 @@ python deepseek.py join model --parts parts --out deepseek-v4-flash.zdram \
 
 `python deepseek.py compare model --keep last.pt --file deepseek-v4-flash.zdram` lets the engine answer the test texts.
 
+**Qwen4-35B-A3B** has one, too. Three of four layers of this model are recurrences, the others choose with an index what they look at, and
+a table with 20 billion numbers belongs to it that is looked up with the last two or three tokens. We used an L4 with 24 GB, 53 GB of main
+memory and 236 GB of disk. After the statistics it needs @Q4HOURS@:
+
+```bash
+hf download Qwen/Qwen4-35B-A3B --local-dir model
+python qwen4.py texts model --data qwen.npz --old qwen3 --out texts.npz        # qwen3: the folder of the model that the texts were made for
+python qwen4.py statistics model --data texts.npz --statistics statistics.pt --rows 64
+python qwen4.py run model --data texts.npz --statistics statistics.pt --rows 896 --exam 49 --step 7e-6 --dense 1.5 --table 1.6e-5 --group 16 \
+    --book book.npy --parts parts --keep last.pt
+python qwen4.py grams model --book book.npy --parts parts
+python qwen4.py join model --parts parts --out qwen4-35b.zdram --name Qwen4-35B-A3B --origin https://huggingface.co/Qwen/Qwen4-35B-A3B
+python qwen4.py compare model --keep last.pt --file qwen4-35b.zdram
+```
+
 `compress.py compare model --data texts.npz --file qwen3-30b.zdram` lets the engine itself answer the test texts, and with `--gguf FILE`
 it measures GGUF files. `--after 4` takes other texts than `run` does.

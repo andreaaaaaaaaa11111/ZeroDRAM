@@ -3,6 +3,7 @@
 #include "cipher.hpp"
 #include "experts.hpp"
 #include "json.hpp"
+#include "source.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <dirent.h>
@@ -14,9 +15,12 @@ namespace zd {
 namespace {
 constexpr int64_t OWN = 3000000; // code, stacks, heap
 
+// 0: there is none, or it cannot be used yet.
 int64_t file_size(const std::string& path) {
     struct stat s;
-    return stat(path.c_str(), &s) || !S_ISREG(s.st_mode) ? 0 : int64_t(s.st_size);
+    if (!stat(path.c_str(), &s)) return S_ISREG(s.st_mode) ? int64_t(s.st_size) : 0;
+    Source::Now now; // it is still on its way
+    return Source::look(path, now) && now.ready() ? now.bytes : 0;
 }
 } // namespace
 
@@ -34,7 +38,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
         a.ram |= !Cipher::usable();
         chosen = true;
     }
-    const int flags = a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0;
+    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0);
     int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
     // What is left goes to the draft model first, which reads its weights for every token of a guess.
     if (large && !a.draft.empty()) {
@@ -140,7 +144,8 @@ std::vector<Found> weight_files(const std::string& folder) {
     std::vector<Found> v;
     if (DIR* d = opendir(folder.empty() ? "." : folder.c_str())) {
         while (const dirent* e = readdir(d)) {
-            const std::string f = e->d_name;
+            std::string f = e->d_name;
+            if (f.size() > 5 && !f.compare(f.size() - 5, 5, ".part")) f.resize(f.size() - 5);
             if (f.size() < 7 || f[0] == '.' || f.compare(f.size() - 6, 6, ".zdram")) continue;
             if (const int64_t n = file_size((folder.empty() ? "" : folder + "/") + f)) v.push_back({f, n});
         }

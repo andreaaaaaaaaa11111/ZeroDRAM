@@ -16,7 +16,8 @@ zerodram run   MODEL [options] [TEXT]   answer once: TEXT, or what comes from st
 zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style server, for this computer only.
                                         The page can download models and open those of the folder. MODEL: may be a
                                         folder. Without it: the one for downloads
-zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models
+zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
+                                        A large one can be used before all of it is there
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -33,9 +34,15 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
                   Fewer weights are read, so answers are faster with little memory, but not as good. The only
-                  option that changes them. The file names a share as well, and the larger one counts
+                  option that changes them, with --local. The file names a share as well, and the larger one counts
+--local           models of which only a part was downloaded, see --disk: nothing comes from the network. The experts that
+                  are missing are not asked, the best ones of the others take their place. The answers are not those
+                  of the whole model
 --draft MODEL     a smaller model with the same tokens writes ahead, and MODEL checks many tokens in one pass:
                   the same answers with fewer reads of its weights. For chat, run and serve
+--disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
+                  used least are missing, and come from the network when they are needed. This happens without
+                  this option, too, if the disk has not enough room for all of a file but for three quarters of it
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -62,6 +69,7 @@ struct Arguments {
     Settings settings;
     Options o;
     Site site;
+    int64_t disk = 0;
     bool raw = false, json = false, seeded = false, think = false, open = false, tied = false;
 
     Arguments(int n, char** v) {
@@ -119,6 +127,10 @@ struct Arguments {
                 settings.gpu = 0;
                 continue;
             }
+            if (k == "--local") {
+                settings.local = true;
+                continue;
+            }
             std::string x;
             if (const size_t e = k.find('='); e != std::string::npos) {
                 x = k.substr(e + 1);
@@ -133,6 +145,8 @@ struct Arguments {
                 settings.gpu = int(number(k, x, 0, 63));
             else if (k == "--gpu-memory")
                 settings.gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
+            else if (k == "--disk")
+                disk = int64_t(number(k, x, .001, 1e8) * 1e6);
             else if (k == "--skip")
                 settings.skip = number(k, x, 0, .12);
             else if (k == "--threads")
@@ -180,6 +194,7 @@ struct Arguments {
         }
         for (size_t i = 2; i < free.size(); i++) text += (i > 2 ? " " : "") + free[i];
         if (!text.empty() && command != "run") throw Usage{"unexpected " + free[2]};
+        if (disk && command != "get") throw Usage{"--disk is for get"};
         if (!settings.draft.empty() && (command == "info" || command == "bench"))
             throw Usage{"--draft is for chat, run and serve"};
     }
@@ -475,14 +490,17 @@ bool is_folder(const std::string& path) {
 }
 
 // The name of a model from the list becomes the path of its file.
-void find(std::string& model) {
+void find(std::string& model, bool local) {
     struct stat s;
     if (model.empty() || model.find('/') != model.npos || !stat(model.c_str(), &s)) return;
     Library library(Library::usual_folder());
     const Offer* const o = library.find(model);
     if (!o) return;
-    if (library.now(*o).state != Library::HERE)
-        throw std::runtime_error(o->id + " is not on this computer yet. This downloads it: zerodram get " + o->id);
+    const auto n = library.now(*o);
+    if (!n.ready) throw std::runtime_error(o->id + " is not on this computer yet. This downloads it: zerodram get " + o->id);
+    if (n.state != Library::HERE)
+        std::fprintf(stderr, "%s of %s are on this computer. What is missing %s.\n", Library::size(n.done).c_str(),
+                     Library::size(o->bytes).c_str(), local ? "is not used" : "comes from the network when it is needed");
     model = library.folder + "/" + o->file;
 }
 
@@ -501,13 +519,18 @@ int get(const Arguments& a) {
         std::printf("\nFolder: %s\n", library.folder.c_str());
         return 0;
     }
-    library.get(a.settings.model);
+    library.get(a.settings.model, a.disk);
     const Offer& o = *library.find(a.settings.model);
     const bool person = isatty(2);
     for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
         const auto n = library.now(o);
         if (person) std::fputs("\r\033[K", stderr);
         if (n.state == Library::HERE) break;
+        if (n.state == Library::PART && n.ready && n.limit) {
+            std::fprintf(stderr, "%s of %s are on this computer. What is missing comes from the network when it is needed.\n",
+                         Library::size(n.done).c_str(), Library::size(o.bytes).c_str());
+            break;
+        }
         if (n.state == Library::FAILED) throw std::runtime_error(n.error);
         if (stopped) {
             library.stop(o.id);
@@ -515,12 +538,14 @@ int get(const Arguments& a) {
             return 130;
         }
         if (!person) continue;
-        std::fprintf(stderr, "%s %3.0f%%  %.2f of %.2f GB", n.state == Library::LOADING ? "downloading" : "checking",
-                     100. * double(n.done) / double(o.bytes), double(n.done) / 1e9, double(o.bytes) / 1e9);
+        const int64_t all = n.limit ? std::min(n.limit, o.bytes) : o.bytes;
+        std::fprintf(stderr, "%s %3.0f%%  %.2f of %.2f GB", n.state == Library::CHECKING ? "checking" : "downloading",
+                     100. * double(n.done) / double(all), double(n.done) / 1e9, double(all) / 1e9);
         if (n.speed > 0) {
-            const int64_t left = int64_t(double(o.bytes - n.done) / n.speed);
+            const int64_t left = int64_t(double(all - n.done) / n.speed);
             std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
         }
+        if (n.ready) std::fputs("  can be used", stderr);
     }
     std::printf("%s/%s\n", library.folder.c_str(), o.file.c_str());
     return 0;
@@ -578,8 +603,8 @@ int main(int n, char** v) {
         sigaction(SIGINT, &act, nullptr);
         sigaction(SIGTERM, &act, nullptr);
         if (a.command == "get") return get(a);
-        find(a.settings.model);
-        find(a.settings.draft);
+        find(a.settings.model, a.settings.local);
+        find(a.settings.draft, false);
         if (serves) return server(a);
         if (a.command == "info") a.settings.gpu = -1;
         a.settings.limits.sessions = 1;

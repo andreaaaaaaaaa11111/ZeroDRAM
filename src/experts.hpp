@@ -6,6 +6,7 @@
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
+#include "source.hpp"
 #include "uses.hpp"
 #include <chrono>
 #include <deque>
@@ -18,9 +19,10 @@ uint32_t checksum(const uint8_t* p, size_t n);
 class Store {
 public:
     // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. least,
-    // views, rows: bytes of it that must stay, and those that only these may borrow. test: is this expert undamaged?
+    // views, rows: bytes of it that must stay, and those that only these may borrow. test: is this expert undamaged? origin:
+    // of a file that is not complete, else null. Then there must be a buffer.
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
-          size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test);
+          size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -34,8 +36,12 @@ public:
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
-    const uint8_t* take(int e);
-    void drop(int e);
+    // more: other rows of the pass take it, too, and this is not the first time.
+    const uint8_t* take(int e, bool more = false);
+    // more: the pass still needs it.
+    void drop(int e, bool more = false);
+    // Fails with the reason if one could not be read.
+    void sure(bool good) const;
     // A pass begins: what is left of an interrupted one is void. tokens: its rows.
     void clear(int tokens);
     // It has come to its end, or not.
@@ -82,7 +88,7 @@ private:
 
     struct Entry {
         std::atomic<State> state{OUT};
-        bool good = false;  // its checksum was right
+        std::atomic<bool> good{false}; // its checksum was right
         bool hope = false;  // foreseen, and its layer has not come yet
         uint8_t count = 0;  // of the passes that used it
         uint16_t pins = 0, wishes = 0;
@@ -117,6 +123,7 @@ private:
     bool next(int& id, bool& extra);
     void read();
 
+    const std::shared_ptr<Source> source;
     int file;
     const uint8_t* base;
     const ExpertFile* files;
@@ -151,7 +158,9 @@ private:
     bool filling = false;   // one reader takes care of them, so another one is free for the pass
     mutable std::mutex lock;
     std::condition_variable work, done;
-    bool stop = false, failed = false;
+    std::atomic<bool> stop{false};
+    bool failed = false;
+    std::string trouble; // the reason if it is the network: the next pass may try again
     std::vector<std::thread> reader;
 };
 } // namespace zd

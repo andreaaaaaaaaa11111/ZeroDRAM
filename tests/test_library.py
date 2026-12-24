@@ -1,5 +1,5 @@
-"""Models that are downloaded: whole, stopped and continued, over bad connections, from servers that cannot begin in the
-middle, wrong files. The same through the server, which then opens the model and deletes it again."""
+"""Models that are downloaded: whole, stopped and continued, over bad connections, wrong files. The same through the server,
+which then opens the model and deletes it again."""
 import hashlib
 import http.server
 import json
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import test_server
 from test_program import PROGRAM, write_model
+from test_source import arrived
 
 
 class Shelf(http.server.BaseHTTPRequestHandler):
@@ -33,25 +34,26 @@ class Shelf(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         if 'Range' in self.headers and way != 'whole':
-            start = int(self.headers['Range'][6:].rstrip('-'))
+            start, end = (int(x) for x in self.headers['Range'][6:].split('-'))
             self.send_response(206)
-            self.send_header('Content-Range', f'bytes {start}-{len(self.content) - 1}/{len(self.content)}')
+            self.send_header('Content-Range', f'bytes {start}-{end}/{len(self.content)}')
         else:
+            end = len(self.content) - 1
             self.send_response(200)
         self.asked.append((way, start))
-        body = self.content[start:]
+        body = self.content[start:end + 1]
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         try:
             if way == 'broken' and len(self.asked) < 4:  # hangs up after a third
-                self.wfile.write(body[:len(self.content) // 3])
+                self.wfile.write(body[:len(body) // 3])
                 self.close_connection = True
-            elif way in ('slow', 'whole'):
-                for i in range(0, len(body), len(body) // 50):
-                    self.wfile.write(body[i:i + len(body) // 50])
+            elif way == 'slow':
+                for i in range(0, len(body), len(self.content) // 50):
+                    self.wfile.write(body[i:i + len(self.content) // 50])
                     time.sleep(.02)
             else:
-                self.wfile.write(body if way != 'wrong' else body[:-1] + bytes([body[-1] ^ 1]))
+                self.wfile.write(body if way != 'wrong' or not start else body[:-1] + bytes([body[-1] ^ 1]))
         except OSError:
             pass
 
@@ -89,12 +91,12 @@ class Library(unittest.TestCase):
     def begin(self, way):
         """Interrupts a download in the middle. How much has arrived."""
         p = subprocess.Popen([PROGRAM, 'get', way], env=self.env, stderr=subprocess.PIPE)
-        while not self.part(way).exists() or self.part(way).stat().st_size < 20000:
+        while not self.part(way).exists() or self.part(way).stat().st_size < len(Shelf.content) or arrived(self.part(way))[0] < 40000:
             time.sleep(.01)
         p.terminate()
         self.assertIn(b'goes on from here', p.communicate(timeout=20)[1])
         self.assertEqual(p.returncode, 130)
-        return self.part(way).stat().st_size
+        return arrived(self.part(way))[0]
 
     def test_whole(self):
         for way in 'good', 'moved', 'broken':
@@ -103,8 +105,8 @@ class Library(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout.strip()), (0, f'{self.models}/{way}.zdram'), r.stderr)
             self.assertEqual((self.models / (way + '.zdram')).read_bytes(), Shelf.content)
             self.assertFalse(self.part(way).exists())
-        self.assertEqual(len(Shelf.asked), 4)  # it went on after every interruption
-        self.assertGreater(Shelf.asked[1][1], 0)
+        self.assertEqual(len(Shelf.asked), 4 + 1)  # it went on after every interruption
+        self.assertEqual(len({start for _, start in Shelf.asked}), 4 + 1)
         # Nothing to do the second time. The name is as good as the path.
         Shelf.asked.clear()
         self.assertEqual(self.run_get('good').returncode, 0)
@@ -121,18 +123,23 @@ class Library(unittest.TestCase):
         self.assertEqual(Shelf.asked[0], ('slow', size))
         self.assertEqual((self.models / 'slow.zdram').read_bytes(), Shelf.content)
         # A server that always sends everything
-        self.begin('whole')
-        self.assertEqual(self.run_get('whole').returncode, 0)
-        self.assertEqual((self.models / 'whole.zdram').read_bytes(), Shelf.content)
-        # Damage in the first part is found at the end, and the next try begins again.
-        (self.models / 'slow.zdram').unlink()
-        self.begin('slow')
-        with open(self.part('slow'), 'r+b') as f:
-            f.write(b'?')
-        r = self.run_get('slow')
+        r = self.run_get('whole')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('checksum', r.stderr)
-        self.assertEqual(self.run_get('slow').returncode, 0)
+        self.assertIn('parts of a file', r.stderr)
+        # Damage in what has arrived before is found at the end, and the next try begins again. At its very beginning it is
+        # found at once.
+        for at, code in (20000, 1), (0, 0):
+            (self.models / 'slow.zdram').unlink()
+            self.begin('slow')
+            with open(self.part('slow'), 'r+b') as f:
+                f.seek(at)
+                f.write(b'?' * 40)
+            r = self.run_get('slow')
+            self.assertEqual(r.returncode, code, r.stderr)
+            if code:
+                self.assertIn('checksum', r.stderr)
+                self.assertEqual(self.run_get('slow').returncode, 0)
+            self.assertEqual((self.models / 'slow.zdram').read_bytes(), Shelf.content)
 
     def test_problems(self):
         r = self.run_get('wrong')
@@ -212,11 +219,11 @@ class Library(unittest.TestCase):
         # An unfinished download can be deleted too, and one that runs ends with the server.
         self.json(dict(remove='slow.zdram'), '/library')
         self.json(dict(get='slow'), '/library')
-        while state('slow')['done'] < 20000:
+        while state('slow')['done'] < 40000:
             time.sleep(.01)
         p.terminate()
         self.assertEqual(p.wait(10), 0)
-        self.assertGreater(self.part('slow').stat().st_size, 0)
+        self.assertGreaterEqual(arrived(self.part('slow'))[0], 40000)
 
 
 if __name__ == '__main__':

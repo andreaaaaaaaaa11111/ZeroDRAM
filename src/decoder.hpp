@@ -104,6 +104,8 @@ struct Decoder {
     uint8_t* plain = nullptr; // [n][D]: the codes before they are packed. Null: not needed
     bool copied = false;      // the next product fills it
     uint8_t* extra = nullptr; // other working space, see crowd() and couple()
+    float* shelf = nullptr;   // memory that nobody needs while the experts work, for so many rows of their results
+    size_t shelves = 0;
 
     Decoder(zd_model& model, Scratch& s)
         : m(model),
@@ -318,14 +320,15 @@ struct Decoder {
     std::vector<User> user;
 
     // The experts of c rows from their scores [c][experts]. -1: its share is too small.
-    void choose(const float* score, int c, int* expert, float* share) const {
+    // gone: experts that cannot be asked, or null.
+    void choose(const float* score, int c, const uint8_t* gone, int* expert, float* share) const {
         const int E = int(m.h.experts), K = int(m.h.top);
         for (int r = 0; r < c; r++, score += E, expert += K, share += K) {
             // The best ones so far, sorted. Equal scores: the lower number first.
             int k = 0;
             for (int e = 0; e < E; e++) {
                 const float v = score[e];
-                if (k == K && !(v > share[K - 1])) continue;
+                if ((k == K && !(v > share[K - 1])) || (gone && gone[e])) continue;
                 int i = k < K ? k++ : K - 1;
                 for (; i && v > share[i - 1]; i--) {
                     share[i] = share[i - 1];
@@ -362,7 +365,7 @@ struct Decoder {
         product(m.l[size_t(l)].m[2], 1, [&](int p, Arena& a, int r, int c) {
             times(f.m[2], p, a, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
-        rows([&](int r, int c, Arena&) { choose(score + size_t(r) * size_t(E), c, pick + r * K, share + r * K); });
+        rows([&](int r, int c, Arena&) { choose(score + size_t(r) * size_t(E), c, m.without(l), pick + r * K, share + r * K); });
         mixture(l, E, pick, share, more);
     }
 
@@ -448,7 +451,10 @@ struct Decoder {
         const int count = layers * n;
         int* pick = reinterpret_cast<int*>(score + size_t(count) * size_t(E));
         float* share = reinterpret_cast<float*>(pick + count * K);
-        const auto some = [&](int r, int c) { choose(score + size_t(r) * size_t(E), c, pick + r * K, share + r * K); };
+        const auto some = [&](int r, int c) {
+            for (const int end = r + c; r < end; r++)
+                choose(score + size_t(r) * size_t(E), 1, m.without(l + r / n), pick + r * K, share + r * K);
+        };
         if (direct)
             some(0, count);
         else
@@ -472,39 +478,111 @@ struct Decoder {
 
     // The weights of a job. False: the pass has failed.
     bool fetch(Job& j) {
-        try {
-            j.at = m.store->take(j.expert);
-        } catch (...) {
-            broken = true;
-        }
+        j.at = ask(j.expert, false);
         return j.at;
     }
 
-    // Many rows: a thread for every expert. They come in the order of the file and add their results one after the
-    // other.
+    const uint8_t* ask(int expert, bool more) {
+        try {
+            return m.store->take(expert, more);
+        } catch (...) {
+            broken = true;
+            return nullptr;
+        }
+    }
+
+    // Up to CHUNKS rows of an expert.
+    struct Chore {
+        int job, at, count;
+        int place;   // where its results wait on the shelf, in rows. -1: they have no room there
+        int before;  // so many chores must be added before this place is free
+        int lap;     // how often the places had begun again
+        const float* from;
+    };
+
+    std::vector<Chore> chore;
+    std::vector<uint8_t> stage; // of the chores: OPEN, then READY, or FAILED
+    std::vector<int> undone;    // chores of every job that are not computed yet
+    enum : uint8_t { OPEN, READY, FAILED };
+
+    // Many rows: every thread takes some rows of an expert. The results are added in the order of the experts, so the
+    // sums do not depend on the threads. But nobody waits for that: results that come too early are put aside, and who
+    // finishes those before them adds them, too.
     void crowd() {
-        std::atomic<int> turn{0};
-        z.pool.run(int(job.size()), [&](int i, int id) {
-            Arena& a = z.arena[size_t(id)];
-            Job& j = job[size_t(i)];
-            const bool good = !broken && fetch(j);
-            for (int at = 0; at < j.count; at += CHUNKS) {
-                const int c = std::min(CHUNKS, j.count - at);
-                const User* u = &user[size_t(j.first + at)];
-                if (good) chunk(expert(j.at), u, c, a);
-                if (at + c == j.count && good) m.store->drop(j.expert);
-                for (int v; (v = turn.load(std::memory_order_acquire)) != i;) turn.wait(v, std::memory_order_acquire);
-                if (!good) continue;
-                for (int k = 0; k < c; k++) {
-                    float* o = x + size_t(u[k].row) * size_t(D);
-                    const float* y = a.sent + size_t(k) * size_t(D);
-                    const float s = u[k].share;
-                    for (int d = 0; d < D; d += 4)
-                        vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(y + d), s));
-                }
+        chore.clear();
+        undone.clear();
+        // The places follow each other in the order of the chores and begin again at the end of the room. The chores
+        // before `done` are in the way of the next place.
+        const int rows = int(std::min(shelves, size_t(1) << 20));
+        int at = 0, lap = 0, done = 0;
+        for (int i = 0; i < int(job.size()); i++) {
+            undone.push_back((job[size_t(i)].count + CHUNKS - 1) / CHUNKS);
+            for (int k = 0; k < job[size_t(i)].count; k += CHUNKS) {
+                const int c = std::min(CHUNKS, job[size_t(i)].count - k), t = int(chore.size());
+                if (at + c > rows) at = 0, lap++;
+                const bool fits = c <= rows;
+                const auto way = [&](const Chore& o) { return o.lap < lap - 1 || (o.lap == lap - 1 && o.place < at + c); };
+                while (fits && done < t && way(chore[size_t(done)])) done++;
+                chore.push_back({i, k, c, fits ? at : -1, fits ? done : t, lap, nullptr});
+                if (fits) at += c;
             }
-            turn.store(i + 1, std::memory_order_release);
-            turn.notify_all();
+        }
+        const int all = int(chore.size());
+        stage.assign(size_t(all), OPEN);
+        std::atomic<int> due{0}; // the chore that is added next
+        std::atomic<bool> adding{false};
+        const auto add = [&](const Chore& t, const float* y) {
+            const User* u = &user[size_t(job[size_t(t.job)].first + t.at)];
+            for (int k = 0; k < t.count; k++, y += D) {
+                float* o = x + size_t(u[k].row) * size_t(D);
+                for (int d = 0; d < D; d += 4)
+                    vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(y + d), u[k].share));
+            }
+        };
+        // Adds everything that is due, if nobody else does that now.
+        const auto drain = [&] {
+            const auto now = [&](int i) { return i < all ? __atomic_load_n(&stage[size_t(i)], __ATOMIC_SEQ_CST) : uint8_t(OPEN); };
+            int i;
+            do {
+                if (adding.exchange(true)) return;
+                i = due.load(std::memory_order_relaxed);
+                for (uint8_t s; (s = now(i)) != OPEN;) {
+                    if (s == READY) add(chore[size_t(i)], chore[size_t(i)].from);
+                    due.store(++i, std::memory_order_release);
+                    due.notify_all();
+                }
+                adding.store(false);
+            } while (now(i) != OPEN); // it came in between, and who made it has gone
+        };
+        const auto patient = [&](auto&& enough) { // waits until `due` is enough
+            for (int spin = 0;; spin++) {
+                const int v = due.load(std::memory_order_acquire);
+                if (enough(v)) return v;
+                if (spin < 4000)
+                    relax();
+                else
+                    due.wait(v, std::memory_order_acquire);
+            }
+        };
+        z.pool.run(all, [&](int i, int id) {
+            Arena& a = z.arena[size_t(id)];
+            Chore& t = chore[size_t(i)];
+            const Job& j = job[size_t(t.job)];
+            const uint8_t* p = broken ? nullptr : ask(j.expert, t.at);
+            if (p) chunk(expert(p), &user[size_t(j.first + t.at)], t.count, a);
+            const bool last = __atomic_sub_fetch(&undone[size_t(t.job)], 1, __ATOMIC_RELAXED) == 0;
+            if (p) m.store->drop(j.expert, !last);
+            // Not their turn: they are put aside as soon as there is room.
+            t.from = a.sent;
+            if (p && patient([&](int v) { return v == i || v >= t.before; }) != i) {
+                float* o = shelf + size_t(t.place) * size_t(D);
+                std::memcpy(o, a.sent, size_t(t.count) * size_t(D) * 4);
+                t.from = o;
+            }
+            __atomic_store_n(&stage[size_t(i)], p ? READY : FAILED, __ATOMIC_SEQ_CST);
+            drain();
+            // Its own memory is free again if these results were added from there.
+            if (t.from == a.sent) patient([&](int v) { return v > i; });
         });
     }
 
@@ -1347,7 +1425,7 @@ struct Decoder {
             copied = false;
             if (m.h.experts) {
                 experts(l);
-                need(!broken, "an expert in the weight file is damaged or cannot be read");
+                m.store->sure(!broken);
                 continue;
             }
             std::fill(reach.begin(), reach.end(), Extent{vdupq_n_f32(0), vdupq_n_f32(0)});
@@ -1444,6 +1522,8 @@ struct Decoder {
         codes = z.work.p + own + wide;
         plain = also ? codes + packed : nullptr;
         extra = codes + packed + also;
+        shelf = w;
+        shelves = wide / 4 / size_t(D);
         const Turn turn(m.store.get(), n);
 
         struct Undo {

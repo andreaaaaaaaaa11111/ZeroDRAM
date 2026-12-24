@@ -344,6 +344,12 @@ struct zd_model {
     const uint8_t* base = nullptr; // where offset 0 of the file would be
     zd::Header h{};
     float skip = 0; // experts with a smaller share are left out
+    std::vector<uint8_t> gone; // those that are not on this computer and are not asked, see ZD_LOCAL. Empty: there are none
+
+    const uint8_t* without(int64_t layer) const {
+        return gone.empty() ? nullptr : gone.data() + layer * (h.experts + (h.kind >= 3));
+    }
+
     std::vector<zd::Layer> l;
     zd::DeepFile d{};               // files of kind 3, with their layers
     std::vector<zd::DeepLayer> deep;
