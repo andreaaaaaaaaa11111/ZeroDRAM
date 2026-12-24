@@ -1,7 +1,7 @@
 ---
 license: other
 license_name: nvidia-open-model-license
-license_link: LICENSE.txt
+license_link: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
 base_model: nvidia/Nemotron-Cascade-8B
 base_model_relation: quantized
 pipeline_tag: text-generation
