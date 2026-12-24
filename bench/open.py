@@ -7,8 +7,8 @@ MEMORY: limit in MB, 0 for none. PROGRAM: another build, to compare versions. OP
 Nothing of the file is in the memory of the system when a server starts. process_peak: what the server says about itself.
 system_bytes: how much more memory the computer has when the server has ended, and what it had of the file. What a system
 says about a process is not enough: a Mac can hold memory for a process without counting it, for example pages of a file.
-disk_mb_s: the speed of the disk just before, with pieces as large as experts. All configurations must write the same
-texts, except those with other options."""
+disk_mb_s: the speed of the disk just before, with pieces as large as experts. All configurations of a model must write
+the same texts, except those with other options."""
 import argparse
 import fcntl
 import http.client
@@ -122,7 +122,8 @@ def main():
         finally:
             s.close()
         time.sleep(1.5)
-        if texts.setdefault(tuple(more), [r[0] for r in rows]) != [r[0] for r in rows]:
+        written = [r[0] for r in rows]
+        if '--prefer' not in more and texts.setdefault((path, *more), written) != written:
             raise SystemExit('the answers differ: ' + config)
         speeds, starts = [(n - 1) / t for _, n, _, t, _ in rows], [1000 * a for _, _, a, _, _ in rows]
         line = dict(first, name=name, limit_mb=float(memory), options=more, program=output(program or PROGRAM, 'version'),

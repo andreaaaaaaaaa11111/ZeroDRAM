@@ -138,8 +138,9 @@ private:
     void empty(int f);
     void leave(std::unique_lock<std::mutex>&);
     void ask(int id);
+    void order(int id);
     void bring(int id);
-    int worst() const;
+    int worst();
     void evict(int id);
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
@@ -157,6 +158,7 @@ private:
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
     std::vector<int> gone; // experts whose pages must leave the memory, if the file is mapped
+    std::vector<std::pair<float, int>> next_worst; // what the last search for the worst expert has found besides
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
     size_t floor = 0, top = 0;           // of `all`, never lent. The largest `used`
     size_t part[3]{}, lent[3]{};         // pages that only these borrow, and what they have now
@@ -179,7 +181,7 @@ private:
     std::vector<int> hopes;
     std::vector<int> usual; // all experts, those with the most uses for their size first
     size_t filled = 0;      // so many of them have been looked at. All: there is no more room
-    bool filling = false;   // one reader takes care of them, so another one is free for the pass
+    bool filling = false;   // one reader takes care of them or of `wanted`, so another one is free for the pass
     mutable std::mutex lock;
     std::condition_variable work, done;
     std::atomic<bool> stop{false};

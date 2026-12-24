@@ -58,7 +58,7 @@ def main():
                     a, b, at = logarithms(whole, best[i:i + 16]), logarithms(whole, h[i:i + 16]), np.arange(len(h[i:i + 16]))
                     known = [(r, ids[BEFORE + WARM + i + r + 1]) for r in at if BEFORE + WARM + i + r + 1 < len(ids)]
                     sums += (np.exp(a) * (a - b)).sum(), -sum(b[r, t] for r, t in known), (a.argmax(1) == b.argmax(1)).sum()
-                n = len(h)
+                n, sums = len(h), sums.tolist()
                 line = dict(about, model=Path(o.model).name, limit_mb=o.memory, text=text.name, tokens=n, margin=margin,
                             divergence=round(sums[0] / n, 5), loss=round(sums[1] / (n - 1), 5), same_first=round(sums[2] / n, 4),
                             token_ms=round(ms, 2), experts_read=round(read, 1), same_bits=bool((h == best).all()))

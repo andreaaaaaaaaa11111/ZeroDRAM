@@ -183,6 +183,7 @@ void Store::clear(int tokens) {
     later.clear();
     hopes.clear();
     for (auto& e : entry) e.wishes = e.hope = 0;
+    next_worst.clear();
     use.fade(tokens);
     breathe();
     busy = true;
@@ -282,14 +283,21 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
     }
 }
 
+// If the file is mapped, the disk can begin to read an expert.
+void Store::order([[maybe_unused]] int id) {
+#ifdef __APPLE__
+    const ExpertFile& f = files[id];
+    radvisory piece{off_t(f.at()), int((f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE))};
+    fcntl(file, F_RDADVISE, &piece);
+#endif
+}
+
 // Reads an expert into its place.
 void Store::bring(int id) {
     const ExpertFile& f = files[id];
     const size_t n = (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE);
 #ifdef __APPLE__
     if (base) {
-        radvisory piece{off_t(f.at()), int(n)};
-        fcntl(file, F_RDADVISE, &piece);
         const uint8_t* const p = where(id);
         for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
         return;
@@ -317,20 +325,41 @@ void Store::sure(bool good) const {
 static int rank(const auto& e) { return e.wishes ? 2 : e.hope ? 1 : 0; }
 
 // The expert that is used least of those that can go, or -1. Those that are foreseen or planned stay as long as possible,
-// the ones whose turn comes last are the first to go.
-int Store::worst() const {
+// the ones whose turn comes last are the first to go. There are thousands, so a search remembers some for the next times in
+// the same pass, those that are used least first.
+int Store::worst() {
+    constexpr size_t SOME = 16;
+    while (!next_worst.empty()) {
+        const auto [then, id] = next_worst.front();
+        next_worst.erase(next_worst.begin());
+        const Entry& x = entry[size_t(id)];
+        if (x.state == IN && !x.pins && !rank(x) && use[id] == then) return id;
+    }
     int worst = -1;
     for (const Frame& f : frame) {
         if (f.expert < 0) continue;
         const Entry& x = entry[size_t(f.expert)];
         if (x.pins || x.state != IN) continue;
-        if (worst >= 0) {
-            const Entry& y = entry[size_t(worst)];
-            const int a = rank(x), b = rank(y);
-            if (a != b ? a > b : a == 2 ? x.turn < y.turn : use[f.expert] >= use[worst]) continue;
+        const int a = rank(x);
+        if (!a) {
+            const std::pair<float, int> one{use[f.expert], f.expert};
+            if (next_worst.size() == SOME) {
+                if (one >= next_worst.back()) continue;
+                next_worst.pop_back();
+            }
+            next_worst.insert(std::upper_bound(next_worst.begin(), next_worst.end(), one), one);
+        } else if (next_worst.empty()) {
+            if (worst >= 0) {
+                const Entry& y = entry[size_t(worst)];
+                const int b = rank(y);
+                if (a != b ? a > b : a == 2 ? x.turn < y.turn : use[f.expert] >= use[worst]) continue;
+            }
+            worst = f.expert;
         }
-        worst = f.expert;
     }
+    if (next_worst.empty()) return worst;
+    worst = next_worst.front().second;
+    next_worst.erase(next_worst.begin());
     return worst;
 }
 
@@ -404,8 +433,16 @@ void Store::map(uint8_t* out) const {
 bool Store::reserve(int id, Claim claim) {
     Entry& e = entry[size_t(id)];
     for (;;) {
-        // The free frame with the most pages, but not with too many, then the pages of the others if there is no room.
-        if (!idle.empty()) {
+        if (base) { // frames have no pages of their own
+            if (!idle.empty() && used + e.size <= all) {
+                used += e.size;
+                top = std::max(top, used);
+                e.frame = idle.back();
+                frame[size_t(e.frame)] = {id, e.size};
+                idle.pop_back();
+                return true;
+            }
+        } else if (!idle.empty()) { // the one with the most pages, but not with too many, then the pages of the others if there is no room
             const auto fits = [&](int f) { return frame[size_t(f)].pages <= e.size ? int64_t(frame[size_t(f)].pages) : -1; };
             const auto best = std::max_element(idle.begin(), idle.end(), [&](int a, int b) { return fits(a) < fits(b); });
             const int f = *best;
@@ -452,11 +489,11 @@ bool Store::next(int& id, bool& extra) {
         if (reserve(id, IDLE)) return true;
         later.clear();
     }
-    while (!wanted.empty()) {
+    while (!filling && !wanted.empty()) {
         id = wanted.back();
         wanted.pop_back();
         if (entry[size_t(id)].state != OUT) continue;
-        if (reserve(id, IDLE)) return true;
+        if (reserve(id, IDLE)) return extra = filling = true;
         wanted.clear();
     }
     while (!filling && filled < usual.size()) {
@@ -482,6 +519,11 @@ void Store::read() {
                 if (!busy) breathe();
                 const bool found = next(id, extra);
                 if (found) entry[size_t(id)].state = COMING;
+                if (found && base) {
+                    g.unlock();
+                    order(id);
+                    g.lock();
+                }
                 leave(g);
                 if (found) break;
                 work.wait_for(g, std::chrono::seconds(1));
