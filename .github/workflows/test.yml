@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, cxx: clang++}
+          - {os: macos-latest, cxx: clang++}
           - {os: macos-15-intel, cxx: clang++}
           - {os: ubuntu-24.04-arm, cxx: clang++}
           - {os: ubuntu-24.04-arm, cxx: g++}
@@ -37,6 +37,28 @@ jobs:
       - run: PYTHONPATH=../python python -m unittest -v
         working-directory: tests
       - run: python -m pip install . && cd / && python -c "import zerodram; print(zerodram.__file__)"
+  linux: # the programs for download, for Linux from 2022 on
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    env:
+      CXX: g++-12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy jinja2
+      - run: ./build.sh made/ZeroDRAM -static-libstdc++ -static-libgcc && ldd made/ZeroDRAM/zerodram
+      - run: ZERODRAM_PROGRAM=$GITHUB_WORKSPACE/made/ZeroDRAM/zerodram ZERODRAM_LIBRARY=$GITHUB_WORKSPACE/made/ZeroDRAM/libzerodram.so PYTHONPATH=../python python -m unittest -v test_program test_library
+        working-directory: tests
+      - run: rm made/ZeroDRAM/libzerodram.so && cp LICENSE NOTICE README.md README.it.md made/ZeroDRAM && tar czf ZeroDRAM-linux-$(uname -m).tar.gz -C made ZeroDRAM
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ZeroDRAM-${{ matrix.os }}
+          path: ZeroDRAM-linux-*.tar.gz
   checked: # address, undefined behaviour and thread checks of the program itself
     runs-on: ${{ matrix.os }}
     strategy:
