@@ -36,7 +36,7 @@ def tokenizer(rng, vocab=1024, missing=5, modern=False, frames=()):
     if modern:
         names = [(vocab + i, x, i < 3) for i, x in enumerate(('<|endoftext|>', '<|im_start|>', '<|im_end|>', '<extra>'))]
         if frames:
-            names += [(vocab + 4 + i, x, False) for i, x in enumerate(('<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
+            names += [(vocab + 4 + i, x, i < 2) for i, x in enumerate(('<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
         return named(texts, merges, names, vocab + 1, vocab + 2, frames=frames), texts, merges
     template = "{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"
     return section(texts, merges, set(range(first)), 1, 2, template), texts, merges

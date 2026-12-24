@@ -6,7 +6,7 @@ window with that page and the program inside.
 ```bash
 zerodram serve --open                                    # the folder of the downloads
 zerodram serve models --open                             # another folder
-zerodram serve qwen3-30b.zdram --memory 4000 --open      # one model at once
+zerodram serve qwen4-35b.zdram --memory 4000 --open      # one model at once
 ```
 
 The page is one file inside of the program. It loads nothing from anywhere, needs no account, and works without a network. Its language is

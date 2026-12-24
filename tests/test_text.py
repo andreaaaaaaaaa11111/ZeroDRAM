@@ -323,7 +323,7 @@ class Tokens(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with open(d + '/tokenizer.json', 'w') as f:
                     json.dump(dict(
-                        added_tokens=[dict(id=n + i, content=s, special=i < 3) for i, s in enumerate(names)], normalizer=None,
+                        added_tokens=[dict(id=n + i, content=s, special=True) for i, s in enumerate(names)], normalizer=None,
                         pre_tokenizer=dict(type='Sequence', pretokenizers=split),
                         model=dict(type='BPE', vocab={t: i for i, t in enumerate(texts)}, merges=merges, ignore_merges=True)), f)
                 with open(d + '/tokenizer_config.json', 'w') as f:
@@ -343,6 +343,8 @@ class Tokens(unittest.TestCase):
                         self.assertEqual(m.decode_bytes(ids), bytes(b for b in s.encode() if bytes([b]) in rank))
                     for word, i in rank.items():
                         self.assertEqual(m.decode_bytes([i]), word)
+                    # The tokens around thoughts belong to the answer, whatever the tokenizer says.
+                    self.assertEqual(m.decode(m.encode('<think>1</think>2<|im_end|>', special=True)), '<think>1</think>2')
                     texts9, system = around(CHATS['effort'][0], {})
                     chat = [('system', 'x'), ('user', 'yes'), ('assistant', 'b'), ('user', 'c')]
                     self.assertEqual(m.chat([dict(role=r, content=c) for r, c in chat]).tolist(),

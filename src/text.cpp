@@ -292,7 +292,8 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     spoken.clear();
     for (int64_t i = 0; i < count; i++) {
         names.push_back(text());
-        spoken.push_back(mark);
+        // The tokenizer of Qwen 4 calls these two special as well, but an answer goes on after its thoughts.
+        spoken.push_back(mark || names.back() == THINK || names.back() == THOUGHT);
         need(!names.back().empty());
     }
     std::string around[10];

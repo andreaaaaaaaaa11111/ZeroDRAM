@@ -1489,14 +1489,16 @@ async function poll() {
     const old = engine, e = await (await call('/engine')).json();
     engine = e;
     if (e.model) {
-      const time = performance.now(), w = e.work;
-      if (mark && w.tokens >= mark.tokens) {
-        const speed = (w.tokens - mark.tokens) / (time - mark.time) * 1000;
-        if (e.sessions.active || speed || rates.at(-1)) rates.push(speed);
-        if (rates.length > 80) rates.shift();
-        if (w.experts > mark.experts) heat.hits = 1 - (w.experts_read - mark.read) / (w.experts - mark.experts);
+      const time = performance.now(), w = e.work, same = mark && w.tokens >= mark.tokens;
+      if (!same || time - mark.time > 100) { // two answers at almost the same time say nothing about the speed
+        if (same) {
+          const speed = (w.tokens - mark.tokens) / (time - mark.time) * 1000;
+          if (e.sessions.active || speed || rates.at(-1)) rates.push(speed);
+          if (rates.length > 80) rates.shift();
+          if (w.experts > mark.experts) heat.hits = 1 - (w.experts_read - mark.read) / (w.experts - mark.experts);
+        }
+        mark = {time, tokens: w.tokens, experts: w.experts, read: w.experts_read};
       }
-      mark = {time, tokens: w.tokens, experts: w.experts, read: w.experts_read};
       if (e.model.experts && open.engine) {
         const map = new Uint8Array(await (await call('/engine/experts')).arrayBuffer());
         if (heat.map?.length !== map.length) heat.warm = new Float32Array(map.length);
@@ -1550,6 +1552,7 @@ function chart() { // the map of the experts, and the speed
   rates.forEach((v, i) => c.fillRect(i * step, H - Math.max(v ? 2 : 0, v / top * H), step - devicePixelRatio, H));
 }
 
+const vast = m => m.kind !== 'exact' && m.kind !== 'compact'; // without a limit it gets half of the memory
 function panel(all) {
   const e = engine, m = e?.model, box = $('engine');
   $('name').textContent = m ? title(m.file) : e?.opening ? t('opening') + '…' : e ? t('menu') : t('offline');
@@ -1560,8 +1563,8 @@ function panel(all) {
     if (m) {
       const most = e.computer.memory, least = Math.max(1e6, e.settings.least), scale = Math.log(most / least), value = e.settings.memory && !e.settings.automatic ? e.settings.memory : 0;
       const slider = h('input', {type: 'range', min: 0, max: 200, step: 1, 'aria-label': t('limit'), id: 'limit'});
-      const size = () => +slider.value === 200 && m.kind !== 'large' ? 0 : Math.ceil(least * Math.exp(scale * slider.value / 200) / 1e6) * 1e6;
-      const wanted = x => x ? bytes(x) : t(m.kind === 'large' ? 'automatic' : 'nolimit');
+      const size = () => +slider.value === 200 && !vast(m) ? 0 : Math.ceil(least * Math.exp(scale * slider.value / 200) / 1e6) * 1e6;
+      const wanted = x => x ? bytes(x) : t(vast(m) ? 'automatic' : 'nolimit');
       slider.value = e.settings.memory ? Math.log(e.settings.memory / least) / scale * 200 : 200;
       slider.oninput = () => $('wanted').textContent = wanted(size());
       slider.onchange = () => change({memory: size()});
@@ -1579,8 +1582,8 @@ function panel(all) {
         h('section', {}, h('h3', {}, t('memory')), h('div', {class: 'big'}, h('span', {id: 'process'}), ' ', h('small', {}, value || e.settings.memory ? t('of', bytes(e.settings.memory)) : '')),
           h('div', {class: 'bar'}, h('i', {id: 'part'}), h('u', {id: 'edge', hidden: !e.settings.memory})), mapped(e) && h('p', {class: 'small'}, t('cached', bytes(mapped(e)))),
           !e.fixed && [h('h3', {}, t('limit'), h('span', {class: 'num', id: 'wanted'}, wanted(value))), slider,
-            h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && m.kind === 'large' ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
-              h('span', {}, m.kind === 'large' ? bytes(most) : t('nolimit')))]),
+            h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && vast(m) ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
+              h('span', {}, vast(m) ? bytes(most) : t('nolimit')))]),
         m.experts && h('section', {}, h('h3', {}, t('experts'), h('span', {class: 'num', id: 'share'})), h('canvas', {id: 'map', role: 'img', 'aria-label': t('maphint')}), h('p', {class: 'small', id: 'about'}, t('maphint')),
           !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast'))), by === 'prefer' && h('p', {class: 'small'}, t('tradehint')),
             e.here && [h('label', {class: 'check'}, h('input', {type: 'checkbox', id: 'local', checked: e.settings.local, onchange: x => change({local: x.target.checked})}), t('local')), h('p', {class: 'small'}, t('localhint', bytes(e.here), bytes(m.bytes)))]]),
@@ -1602,7 +1605,7 @@ function panel(all) {
     buttons();
   }
   if (!m) return;
-  const now = taken(e), top = e.settings.memory || now, whole = Math.max(top, m.kind === 'large' ? e.computer.memory / 2 : 0), w = e.work, active = live.size || e.sessions.active, facts = [];
+  const now = taken(e), top = e.settings.memory || now, whole = Math.max(top, vast(m) ? e.computer.memory / 2 : 0), w = e.work, active = live.size || e.sessions.active, facts = [];
   $('process').textContent = bytes(now);
   $('part').style.width = Math.min(100, now / whole * 100) + '%';
   $('edge').style.left = top / whole * 100 + '%';

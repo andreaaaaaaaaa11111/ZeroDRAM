@@ -5,6 +5,10 @@ format with a message.
 
 ## 3.0.0
 
+* **Qwen4-35B-A3B**, in 17.8 GB instead of 114: 76.9% of 489 questions, 77.7% for the original. With a limit of 8 GB it
+  writes 21 to 25 tokens per second on a MacBook Air, 15 with 4 GB, 11 with 3 GB, 5.5 with 2 GB, and 1.5 with 1 GB.
+* **DeepSeek-V4-Flash, 284 billion parameters**, in 114 GB instead of 167: 83.1% of right answers in an exam of 498 questions, 84.9% for the
+  original. It ran with a limit of 4 GB, at 4.2 seconds for a token from a slow disk, and with the whole file in memory at 0.23 seconds.
 * **An app for the Mac**, for Apple chips and Intel: `ZeroDRAM.app` has the engine, the chat page and a list of models inside. It downloads
   a model, goes on after an interruption, checks the file and opens it. [docs/server.md](docs/server.md) describes it. `zerodram get` does the
   same in a terminal, on Linux too, and `./app.sh` makes the app from the source.
@@ -13,12 +17,8 @@ format with a message.
 * **Files that are longer than the conversation.** With every question go the passages that have most to do with it, and the page shows which
   ones. The model proposes more words to look for, also in the language of the file.
 * **Answers read aloud** with the voices of the computer, and the address for other programs in the panel of the engine.
-* **The models are on [Hugging Face](https://huggingface.co/dgjy)**, ready to use: Qwen3 30B, Qwen4 35B, DeepSeek V4 Flash, DeepSeek R1 8B,
+* **The models are on [Hugging Face](https://huggingface.co/dgjy)**, ready to use: Qwen4 35B, DeepSeek V4 Flash, Qwen3 30B, DeepSeek R1 8B,
   Nemotron Cascade 8B and SmolLM2.
-* **DeepSeek-V4-Flash, 284 billion parameters**, in 114 GB instead of 167: 83.1% of right answers in an exam of 498 questions, 84.9% for the
-  original. It ran with a limit of 4 GB, at 4.2 seconds for a token from a slow disk, and with the whole file in memory at 0.23 seconds.
-* **Qwen4-35B-A3B**, in 17.8 GB instead of 114: 76.9% of 489 questions, 77.7% for the original. With a limit of 8 GB it
-  writes 21 to 25 tokens per second on a MacBook Air, 15 with 4 GB, and 11 with 3 GB.
 * The library knows two more kinds of large files. Format 8 is for the layers of DeepSeek V4: short keys that are values at the same time,
   groups of older tokens, an index that chooses among them, four mixed states, and experts by table. Format 9 is for those of Qwen4:
   recurrences, an attention that chooses 2,048 tokens, and a table for the last two or three tokens. The arithmetic is as strict as everywhere:

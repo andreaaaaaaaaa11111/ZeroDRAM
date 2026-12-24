@@ -2,14 +2,15 @@
 
 Grandi modelli linguistici su computer con poca memoria. *([English](README.md))*
 
-**Qwen3 30B, un modello di chat con 30 miliardi di pesi, in 4 GB di memoria, oppure in 2, o in 1.** Qwen4 35B da 3 GB, e DeepSeek V4
-Flash, che ne ha 284 miliardi, da 4 GB, lentamente. Sul tuo computer, senza scheda grafica e, dopo il download, senza internet.
+**Qwen4 35B, un modello di chat con 35 miliardi di pesi, in 4 GB di memoria, oppure in 2. DeepSeek V4 Flash, che ne ha 284 miliardi, in 4
+GB.** Sul tuo computer, senza scheda grafica e, dopo il download, senza internet. Su un MacBook Air Qwen4 scrive da 21 a 25 token al secondo
+in 8 GB, 15 in 4 GB e 5,5 in 2 GB. DeepSeek V4 in così poca memoria è lento, circa 4 secondi per token, e su un Mac non è ancora stato provato.
 
 **[App per Mac](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip)** ·
 **[Programma per Linux](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest)** ·
 **[Modelli su Hugging Face](https://huggingface.co/dgjy)**
 
-![L'app: una risposta del modello da 30 miliardi, e una mappa che mostra quali esperti sono in memoria](docs/app.jpg)
+![L'app: una risposta di Qwen4 35B, e una mappa che mostra quali esperti sono in memoria](docs/app.jpg)
 
 Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 1 MB di C++ senza dipendenze.
 
@@ -17,9 +18,9 @@ Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. I
 
 | modello | pesi | file | gira con | adatto a |
 | --- | --- | --- | --- | --- |
-| [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Comincia da questo |
-| [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 3 GB, meglio 6 o 8 | ragiona prima o risponde subito; i testi lunghi quasi non lo rallentano |
+| [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 1 GB, meglio 6 o 8 | nuovo: ragiona prima o risponde subito, e i testi lunghi quasi non lo rallentano |
 | [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
+| [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Il più veloce dei grandi e un download più piccolo: buono per cominciare |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
 | [**SmolLM2 360M**](https://huggingface.co/dgjy/SmolLM2-ZeroDRAM) | 362 milioni | 235 MB | 9 MB | provare il programma in un minuto, inglese semplice |
@@ -40,7 +41,7 @@ con AVX2.
 
 ```bash
 git clone https://github.com/andreaaaaaaaaa11111/ZeroDRAM && cd ZeroDRAM && ./build.sh
-python/zerodram/zerodram get qwen3-30b
+python/zerodram/zerodram get qwen4-35b
 python/zerodram/zerodram serve --open
 ```
 
@@ -55,25 +56,7 @@ mostra.
 
 ## Quanta memoria, quanto veloce
 
-Qwen3 30B su un MacBook Air (M4, 16 GB, senza ventola):
-
-| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
-| --- | --- | --- | --- | --- |
-| 8 GB | da 7,3 a 8,0 GB | da 30 a 40 | da 0,2 a 0,4 s | da 10 a 19 MB |
-| 4 GB | 4,0 GB | da 18 a 19 | 1,4 s | 104 MB |
-| 2 GB | 2,0 GB | 6,9 | 1,8 s | 304 MB |
-| 1 GB | 1,0 GB | 2,9 | 1,9 s | 694 MB |
-
-Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il programma finisce, con tutto
-dentro: pesi, conversazioni, tokenizer, programma. Monitoraggio Attività mostra meno, perché macOS non conta per il programma gli esperti
-in memoria: sono pagine del file. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
-Mentre un altro programma leggeva file grandi a 2 GB al secondo, come può fare un backup, ha scritto da 16 a 31 token al secondo con 8 GB.
-
-**Più veloce con poca memoria:** con `--prefer 1`, o con il cursore nell'app, un token prende gli esperti che sono già in memoria, a meno che
-un altro sia chiaramente migliore. Con 4 GB Qwen3 30B scrive così 28 token al secondo invece di 19, e Qwen4 35B 21 invece di 15. Le
-risposte cambiano un po', quindi all'inizio è spento. [Quanto cambiano](docs/large.md#the-group-in-memory) (in inglese).
-
-Qwen4 35B sullo stesso computer:
+Qwen4 35B su un MacBook Air (M4, 16 GB, senza ventola):
 
 | limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
 | --- | --- | --- | --- | --- |
@@ -81,6 +64,27 @@ Qwen4 35B sullo stesso computer:
 | 6 GB | 6,3 GB | 21 | 1,2 s | 59 MB |
 | 4 GB | 4,1 GB | 15 | 1,5 s | 116 MB |
 | 3 GB | 3,3 GB | 11 | 1,6 s | 173 MB |
+| 2 GB | 2,1 GB | 5,5 | 1,7 s | 401 MB |
+| 1 GB | 1,2 GB | 1,5 | 2,3 s | 1405 MB |
+
+Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il programma finisce, con tutto
+dentro: pesi, conversazioni, tokenizer, programma. Monitoraggio Attività mostra meno, perché macOS non conta per il programma gli esperti
+in memoria: sono pagine del file. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
+Mentre un altro programma leggeva file grandi a 2 GB al secondo, come può fare un backup, con 8 GB Qwen4 ha scritto 7 token al secondo, e Qwen3 30B
+da 16 a 31.
+
+**Più veloce con poca memoria:** con `--prefer 1`, o con il cursore nell'app, un token prende gli esperti che sono già in memoria, a meno che
+un altro sia chiaramente migliore. Con 3 GB Qwen4 35B scrive così 19 token al secondo invece di 11, e con 4 GB 21 invece di 15. Le
+risposte cambiano un po', quindi all'inizio è spento. [Quanto cambiano](docs/large.md#the-group-in-memory) (in inglese).
+
+Qwen3 30B sullo stesso computer:
+
+| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| --- | --- | --- | --- | --- |
+| 8 GB | da 7,3 a 8,0 GB | da 30 a 40 | da 0,2 a 0,4 s | da 10 a 19 MB |
+| 4 GB | 4,0 GB | da 18 a 19 | 1,4 s | 104 MB |
+| 2 GB | 2,0 GB | 6,9 | 1,8 s | 304 MB |
+| 1 GB | 1,0 GB | 2,9 | 1,9 s | 694 MB |
 
 DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
 Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
@@ -105,9 +109,9 @@ visto (0: uguali). *Esame* è la quota di risposte giuste a domande di MMLU.
 
 | | file | divergenza | esame | esame dell'originale |
 | --- | --- | --- | --- | --- |
-| **Qwen3 30B** | 10,7 GB invece di 61 | 0,054 | 77,9% | 78,8% |
 | **Qwen4 35B** | 17,8 GB invece di 114 | 0,213 | 76,9% | 77,7% |
 | **DeepSeek V4 Flash** | 114 GB invece di 167 | 0,064 | 83,1% | 84,9% |
+| **Qwen3 30B** | 10,7 GB invece di 61 | 0,054 | 77,9% | 78,8% |
 | **DeepSeek R1 8B** | 3,6 GB invece di 16 | 0,096 | 69,2% | 68,9% |
 | **Nemotron Cascade 8B** | 4,3 GB invece di 16 | 0,169 | 69,7% | 70,8% |
 

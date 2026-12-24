@@ -58,10 +58,11 @@ struct TextFile {
 
 // The same for other models. Token numbers: single bytes, the merges, then from `named` on tokens with a name. The bytes
 // of the single byte tokens and the parts of the merges follow (32 bits, 4-byte aligned), then the names and the
-// default system message. The highest bit of the length of a name: the token is ordinary text. split 1: the text is cut
-// as for Qwen 2, after its characters have been composed. 3: as for Qwen 4, where they stay as they are and marks count as
-// letters. There a merge can use later tokens, and its parts can be -1 and the number of a word that no merge makes: only
-// a whole word becomes this token. Those words come last, after the default system message.
+// default system message. The highest bit of the length of a name: the token is ordinary text, as those around thoughts
+// always are. split 1: the text is cut as for Qwen 2, after its characters have been composed. 3: as for Qwen 4, where
+// they stay as they are and marks count as letters. There a merge can use later tokens, and its parts can be -1 and the
+// number of a word that no merge makes: only a whole word becomes this token. Those words come last, after the default
+// system message.
 // With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
 // the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
 // that choice. Names of tokens in them are these tokens. The default system message comes last. With mark -3 there is a

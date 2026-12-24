@@ -554,7 +554,12 @@ On the MacBook Air a server that stays open answers the eight questions of `benc
 |  | 3 GB | 10.9 (9.2 to 13.3) | 1.6 | 3.3 GB | 3.0 GB | 369 | 132 | 173 |
 | `--prefer 1` | 4 GB | 21.3 (18.1 to 23.2) | 1.5 | 4.3 GB | 4.0 GB | 360 | 75 | 98 |
 | `--prefer 1` | 3 GB | 18.7 (16.7 to 20.6) | 1.6 | 3.3 GB | 3.0 GB | 357 | 94 | 125 |
+| later run | 3 GB | 10.5 (7.4 to 13.1) | 1.6 | 3.1 GB | 3.0 GB | 387 | 164 | 215 |
+| later run | 2 GB | 5.5 (4.6 to 5.9) | 1.7 | 2.1 GB | 2.0 GB | 388 | 247 | 401 |
+| later run | 1 GB | 1.5 (1.3 to 1.8) | 2.3 | 1.2 GB | 1.0 GB | 386 | 289 | 1405 |
 
+* The last three rows come from a later run on battery, with answers of up to 60 tokens instead of 150, and while the system synchronised files
+  with one of the cores. The row with 3 GB shows how much that matters.
 * While another program read a large file at about 2 GB per second, it wrote 6.6 to 6.8 tokens per second with a limit of 8 GB.
 * A text of 4,131 tokens and a question about it: the first token came after 22.0 s, and after 0.7 s if the model had read the text before.
 
