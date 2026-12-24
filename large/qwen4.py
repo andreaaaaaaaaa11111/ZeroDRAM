@@ -16,6 +16,7 @@ import math
 import os
 import pickle
 import time
+import zlib
 
 import numpy as np
 import torch
@@ -111,6 +112,26 @@ class Grams:
                 out[o] = self.files(self.names[i], 'cpu')[flat[o] - i * self.size]
         list(concurrent.futures.ThreadPoolExecutor(12).map(one, range(len(ends))))
         return out.view(*rows.shape, UNIT)
+
+    def texts(self, ids, code, path):
+        """What the table has for texts: numbers [tokens, 16 * 128] in main memory and codes [tokens, 16, 24]. With a path
+        both wait on the disk, also for a later run with the same texts."""
+        rows = self.rows(ids)
+        heads, flat = rows.shape[-1], torch.as_tensor(rows).flatten()
+        path = path and f'{path}.{zlib.crc32(flat.numpy()):08x}'
+        count, one = len(flat) * UNIT, torch.bfloat16
+        if path and os.path.exists(path + '.npy'):
+            x, y = torch.from_file(path, True, count, dtype=one), torch.as_tensor(np.load(path + '.npy'))
+        else:
+            x = self.fetch(flat)
+            _, same = flat.unique(return_inverse=True)  # every row once
+            at = torch.empty(int(same.max()) + 1, dtype=torch.long).scatter_(0, same, torch.arange(len(flat)))
+            log(f'{len(flat)} rows of n-grams, {len(at)} different ones')
+            y = torch.cat([code.encode((x[i].float() / self.scale[i % heads][:, None]).to(dev)).cpu() for i in at.split(1 << 13)])[same]
+            if path:
+                x = torch.from_file(path, True, count, dtype=one).copy_(x.flatten())
+                np.save(path + '.npy', y.numpy())
+        return x.view(-1, heads * UNIT), y.view(-1, heads, y.shape[-1]).to(dev)
 
     def code(self, path):
         """The book that a file keeps, or a new one."""
@@ -610,17 +631,9 @@ def run(files, S, train, test, names, o):
     half = torch.bfloat16
     # the n-grams of the texts, as they are and as the file will have them
     grams = Grams(files)
-    rows = grams.rows(both)
-    et = grams.fetch(rows)
-    log(f'n-grams read after {time.time() - start:.0f} s, sizes {grams.scale.min():.4f} to {grams.scale.max():.4f}')
-    scale = grams.scale.view(-1, 1)
-    code = grams.code(o.book)
-    es = torch.cat([code.encode((x.float() / scale).view(-1, UNIT).to(dev)).view(-1, 16, 24) for x in et.flatten(0, 1).split(1 << 9)])
-    if o.parts:  # they wait on the disk
-        disk = torch.from_file(f'{o.parts}/rows', True, et.numel(), dtype=et.dtype)
-        et = disk.copy_(et.flatten())
-    et = et.view(N, 16 * UNIT)
-    log(f'n-grams rounded after {time.time() - start:.0f} s')
+    scale, code = grams.scale.view(-1, 1), grams.code(o.book)
+    et, es = grams.texts(both, code, o.book)
+    log(f'n-grams rounded after {time.time() - start:.0f} s, sizes {scale.min():.4f} to {scale.max():.4f}')
     size4 = scale.repeat(1, UNIT).flatten().to(dev)
 
     store = lambda: pinned(N, B, D, dtype=half) if o.rows > 640 else torch.empty(N, B, D, dtype=half, device=dev)
@@ -736,8 +749,6 @@ def run(files, S, train, test, names, o):
             q, kind, c, b = saved(fk)
             record.update(gram=(q, kind, c * f(fk.a[0, 0]), b), pg=f(L.pg.flatten()), pc=f((L.pc[:, 0] * L.pn.flatten()[:, None]).T))
             del m, et, es
-            if o.parts:
-                os.remove(f'{o.parts}/rows')
             lap('grams')
         fd, fu, xs, xt, ws, wt = gate(L.first, '1', s)
         lap('gate')
