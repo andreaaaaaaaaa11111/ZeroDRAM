@@ -25,8 +25,15 @@ resid, ids = k['resid'].to(dev), torch.as_tensor(k['test'][pick].astype('i8'), d
 load = lambda i: pickle.load(open(f'{parts}/{i}.pickle', 'rb'))
 whole = load('whole')
 t = lambda x: torch.as_tensor(np.ascontiguousarray(x), device=dev)
-VARIANTS = {'exact': (0, 0, 0, 0), 'half vectors': (1, 0, 0, 0), 'half scales': (0, 1, 0, 0), 'bfloat16 states': (0, 0, 1, 0),
-            'tf32 products': (0, 0, 0, 1), 'like the file': (1, 1, 0, 0), 'like the simulation': (0, 0, 1, 1)}
+VECTORS = ['n1', 'z1', 'ao', 'zo', 'nq', 'nk', 'n2', 'z2', 'zd']
+SCALES = [a + b for a in 'AOMD' for b in 'sb']  # scales and biases of the four products
+# What is rounded to half precision, bfloat16 for the states, products with 11 bits.
+VARIANTS = {'exact': ((), 0, 0), 'like the file': (VECTORS + SCALES, 0, 0)}
+if len(sys.argv) > 5:
+    VARIANTS |= {n: ([n], 0, 0) for n in VECTORS + SCALES}
+else:
+    VARIANTS |= {'half vectors': (VECTORS, 0, 0), 'half scales': (SCALES, 0, 0), 'bfloat16 states': ((), 1, 0),
+                 'tf32 products': ((), 0, 1), 'like the simulation': ((), 1, 1)}
 
 
 def first():
@@ -44,26 +51,26 @@ def rounded(x, yes):
     return half(x / unit, yes) * unit
 
 
-def product(m, x, scales, fast):
+def product(m, x, which, name, fast):
     q, scale, bias = m
     torch.backends.cuda.matmul.allow_tf32 = bool(fast)
     x, unit = codes(x)
-    return x @ q * (unit * rounded(scale, scales)) + rounded(bias, scales)
+    return x @ q * (unit * rounded(scale, name + 's' in which)) + rounded(bias, name + 'b' in which)
 
 
-def layer(l, m, y, vectors, scales, small, fast):
-    v = lambda name: half(l[name], vectors)
+def layer(l, m, y, which, small, fast):
+    v = lambda name: half(l[name], name in which)
     small = (lambda x: x.bfloat16().float()) if small else (lambda x: x)
-    a = product(m[0], y / net.rms(y) * v('n1') - v('z1'), scales, fast)
+    a = product(m[0], y / net.rms(y) * v('n1') - v('z1'), which, 'A', fast)
     a, b, d = a.split(net.cut, -1)
     part = lambda x, n: x.view(-1, T, n, net.HD).transpose(1, 2)
     a, b, d = part(a, net.H), part(b, net.G), part(d, net.G)
     a, b = net.turn(a / net.rms(a) * v('nq').repeat_interleave(net.H // net.G, 0)[:, None]), net.turn(b / net.rms(b) * v('nk')[:, None])
     one, width = torch.ones(net.G, net.HD, device=dev), l['cache'].view(net.G, 2, -1)
     h = net.attend(a, cached(b, one, width[:, 0]), cached(d, one, width[:, 1]))
-    y = small(y + product(m[1], h * v('ao') - v('zo'), scales, fast))
-    h = gated(product(m[2], y / net.rms(y) * v('n2') - v('z2'), scales, fast)) - v('zd')
-    return small(y + product(m[3], h, scales, fast))
+    y = small(y + product(m[1], h * v('ao') - v('zo'), which, 'O', fast))
+    h = gated(product(m[2], y / net.rms(y) * v('n2') - v('z2'), which, 'M', fast)) - v('zd')
+    return small(y + product(m[3], h, which, 'D', fast))
 
 
 states, start = {n: first() for n in VARIANTS}, time.time()
