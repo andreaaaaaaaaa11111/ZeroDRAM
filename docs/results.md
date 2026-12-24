@@ -357,6 +357,34 @@ On each computer all rows except those with `--skip` wrote the same texts. To co
 branches and steps runs on them, and the digest of all states and scores is the same on the M4, on the Xeon and on the A100, with
 and without limits.
 
+### A part of the file
+
+`zerodram get MODEL --disk MB` keeps only a part of a file: what every token needs, and the experts that are used most. The answers are those
+of the whole file, because missing experts come from the network when a token asks for them. This was measured on the MacBook Air with
+Qwen3-30B-A3B, a limit of 4 GB and a simulated network of 50 MB per second that answers after 0.05 seconds. Four questions, one after the other:
+
+| on the disk | seconds to the first token | tokens per second | loaded for a question |
+| --- | --- | --- | --- |
+| 90%, 9.6 GB | 8.4, 7.4, 5.0, 3.7 | 4.0, 1.5, 4.7, 8.3 | 178 to 843 MB |
+| 75%, 8.0 GB | 22.4, 20.4, 13.7 | 1.4, 0.7, 1.5 | 1.2 to 2.6 GB |
+
+With 6 MB per second and 0.3 seconds, a common line, the first token took 51 seconds with 90% of the file, and 0.6 came per second. So this is
+for a disk that lacks the last tenth, and for the time while the file still arrives.
+
+`--local` uses such a part without the network. The best experts that are there take the place of the missing ones, and the answers get worse. The
+divergence from the whole file, for texts of five kinds:
+
+| on the disk |  | chats | English books | other languages | Python | tables | all | same best token |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 90% | 9.6 GB | 0.34 | 0.63 | 0.43 | 0.92 | 0.27 | 0.52 | 74% |
+| 75% | 8.0 GB | 0.89 | 0.73 | 0.81 | 2.09 | 0.54 | 1.01 | 63% |
+| 60% | 6.4 GB | 2.20 | 2.06 | 1.91 | 3.62 | 1.15 | 2.19 | 41% |
+| 50% | 5.4 GB | 3.56 | 2.99 | 2.89 | 4.88 | 2.13 | 3.29 | 30% |
+
+For comparison: the whole file has a divergence of 0.05 from the original. Even with 90%, where only 4% of all requests for an expert miss,
+the model is far from itself: the experts that are rarely asked matter very much when they are. Therefore a file is used from three
+quarters on, and `--local` is for emergencies. Raw results: [large-part-v3.0.0.txt](../results/raw/large-part-v3.0.0.txt).
+
 ## Models with 8 billion parameters that think
 
 DeepSeek-R1-0528-Qwen3-8B and Nemotron-Cascade-8B by NVIDIA write down their thoughts before they answer. They have no experts, so every
