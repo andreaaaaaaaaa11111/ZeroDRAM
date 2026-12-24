@@ -191,7 +191,7 @@ CARDS['Qwen4-35B-A3B-ZeroDRAM'] = dict(
     licence='Licence: Apache-2.0, like the original, see `LICENSE`. Changes: weights rounded and fitted anew; the parts for pictures and for guessing several tokens are left out.',
     body='''# Qwen4 35B A3B for ZeroDRAM
 
-A model with **35 billion weights on a normal computer, from 3 GB of memory**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
+A model with **35 billion weights on a normal computer, in 4 GB of memory, or in 2**, without a graphics card. One file of 17.8 GB instead of 114, for [ZeroDRAM]({github}).
 
 A token needs only 8 of the 256 experts in each of the 40 layers, and a few rows of a table for the last two or three words. The rest stays on the SSD until it is needed. Three of four layers have a memory of fixed size instead of an attention, so long texts hardly make it slower.
 
@@ -207,7 +207,9 @@ On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight que
 | 8 GB | 21 to 25 | 0.8 to 1.2 s |
 | 6 GB | 21 | 1.2 s |
 | 4 GB | 15 | 1.5 s |
-| 3 GB | 11 | 1.7 s |
+| 3 GB | 11 | 1.6 s |
+| 2 GB | 5.5 | 1.7 s |
+| 1 GB | 1.5 | 2.3 s |
 | 4 GB, `--prefer 1` | 21 | 1.5 s |
 | 3 GB, `--prefer 1` | 19 | 1.6 s |
 
