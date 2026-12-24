@@ -259,9 +259,32 @@ agrees with it: at 8,192 places of these texts the divergence is 0.055 for the s
 
 ### Speed and memory
 
-MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. The same eight questions as for the small models, answers of up
-to 150 tokens, a new process for each, the file never in the cache of the system. All limits wrote the same texts. The disk read
-this file at 1.8 GB per second.
+MacBook Air with an M4 and 16 GB, 8 threads chosen by the program. A server that stays open answers the same eight questions as for the
+small models, one after the other, with up to 150 tokens each. All rows wrote the same texts. Just before, the disk read this file at
+1.7 to 1.8 GB per second. `bench/open.py`, raw results in [large-open-v2.1.0.jsonl](../results/raw/large-open-v2.1.0.jsonl):
+
+| version | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2.1 | 8 GB | 26.0 (23.2 to 30.2) | 0.7 | 6.1 GB | 6.9 GB | 345 | 21 | 32 |
+| 2.1 | 8 GB | 28.1 (23.5 to 30.5) | 0.5 | 7.4 GB | 7.7 GB | 343 | 15 | 22 |
+| 2.1 | 4 GB | 15.7 (11.9 to 17.0) | 1.4 | 3.8 GB | 3.8 GB | 344 | 67 | 117 |
+| 2.1 | 2 GB | 6.5 (4.9 to 7.3) | 1.7 | 1.7 GB | 1.8 GB | 343 | 183 | 339 |
+| 2.1 | 1 GB | 2.5 (2.4 to 2.8) | 1.9 | 0.7 GB | 0.8 GB | 347 | 331 | 792 |
+| 2.0 | 8 GB | 24.1 (18.6 to 30.7) | 0.4 | 10.1 GB | 7.8 GB |  |  |  |
+| 2.0 | 4 GB | 12.6 (9.0 to 16.1) | 1.8 | 10.9 GB | 3.8 GB |  |  |  |
+| 2.0 | 2 GB | 6.4 (5.3 to 6.9) | 1.7 | 8.3 GB | 1.8 GB |  |  |  |
+
+* *Memory* is what the computer gets back when the server ends: weights, conversations, tokenizer, program, and whatever the system keeps
+  for the process without saying so. The column after it is the largest memory of the process as macOS counts it.
+* **Version 2.0 took more than its limit on a Mac.** When an expert had to leave the buffer, its memory was given back in a way that macOS
+  accepts, does not count any more, and nevertheless does not carry out. The computer missed up to 11 GB, whatever
+  the limit was. With less free memory than that the system began to compress and swap, and the answers became slower. Linux was not
+  affected. In 2.1 both columns agree.
+* A server starts with the experts that most texts need while nobody asks anything, here for ten seconds before the first question.
+* The two rows with 8 GB are two runs of the same program. How much memory it really takes with such a limit depends on what the other
+  programs of the computer need at that time: when macOS begins to take pages away, the buffer stops growing for a while.
+
+With a new process for every answer, version 2.0. The peaks in this table are those that macOS reported, see above:
 
 |  | limit | tokens per second | first token, s | peak | experts used per token | read per token | read per token, MB | processor cores per token, mJ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -275,7 +298,7 @@ this file at 1.8 GB per second.
 | `--skip 0.1` | 2 GB | 9.6 (8.5 to 11.8) | 1.3 | 1.8 GB | 230 | 112 | 217 | 657 |
 | `--skip 0.1` | 1 GB | 3.8 (3.6 to 4.5) | 1.3 | 812 MB | 231 | 225 | 567 | 777 |
 
-* The peak is what macOS counts for the process: weights, conversation, tokenizer, code. Weights never go through the cache of the system.
+* Weights never go through the cache of the system. The disk read this file at 1.8 GB per second.
 * Every answer starts with an empty buffer. In a longer conversation more of the experts are already there.
 * With 1 GB or less, not even the weights that every token needs fit, and a part of them is read again for every token.
 * The two rows with 400 and 200 MB answered two of the eight questions.

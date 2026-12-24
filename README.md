@@ -3,29 +3,27 @@
 Language models on computers with little memory. *([Italiano](README.it.md))*
 
 ZeroDRAM runs **Qwen3-30B-A3B, a chat model with 30 billion parameters, in 4 GB of memory, or in 2, or in 1**. So a computer with
-8 GB has room left for everything else. On a MacBook Air it writes 15.3 tokens per second with a limit of 4 GB for the whole
-program, 6.9 with 2 GB and 2.8 with 1 GB. The limit changes the speed and never the answer, not by one bit. It does the same for
+8 GB has room left for everything else. On a MacBook Air it writes 15.7 tokens per second with a limit of 4 GB for the whole
+program, 6.5 with 2 GB and 2.5 with 1 GB. The limit changes the speed and never the answer, not by one bit. It does the same for
 small models: SmolLM2-135M chats with a peak of **6.6 MB**.
 
 It is a program of 1 MB without dependencies, in C++, for Apple chips, other arm64 processors, x86-64 processors with AVX2, and
 NVIDIA GPUs. It has a chat page of its own.
 
-![The chat page: the 30B model answers within 1.8 GB, and a map shows which of its experts are in memory](docs/page.png)
+![The chat page: the 30B model answers within 1.8 GB, and a map shows which of its experts are in memory](docs/page.jpg)
 
 ## 30 billion parameters
 
-| limit | peak memory | tokens per second | first token after | read from the SSD per token |
+| limit | memory it takes | tokens per second | first token after | read from the SSD per token |
 | --- | --- | --- | --- | --- |
-| 8 GB | 7.8 GB | 15.8 | 1.8 s | 50 MB |
-| 4 GB | 3.8 GB | 15.3 | 1.7 s | 124 MB |
-| 2 GB | 1.8 GB | 6.9 | 1.7 s | 338 MB |
-| 1 GB | 812 MB | 2.8 | 1.7 s | 776 MB |
-| 400 MB | 285 MB | 1.5 | 2.0 s | 1,369 MB |
-| 200 MB | 142 MB | 1.3 | 2.1 s | 1,535 MB |
+| 8 GB | 6.1 to 7.4 GB | 26 to 28 | 0.5 to 0.7 s | 22 to 32 MB |
+| 4 GB | 3.8 GB | 15.7 | 1.4 s | 117 MB |
+| 2 GB | 1.7 GB | 6.5 | 1.7 s | 339 MB |
+| 1 GB | 0.7 GB | 2.5 | 1.9 s | 792 MB |
 
-MacBook Air with an M4 and 16 GB. Whole answers to eight questions, a new process for each. The peak is the largest memory of the
-process with everything: weights, conversation, tokenizer, program. The program bypasses the cache of the system for the weights, so
-nothing is hidden there.
+MacBook Air with an M4 and 16 GB. A server that stays open answers eight questions. The memory is what the computer gets back when the
+program ends, with everything: weights, conversations, tokenizer, program. The weights do not go through the cache of the system, so no
+copy of them hides there. If other programs need memory, ZeroDRAM gives some of its own back and gets slower.
 
 The file takes 10.7 GB instead of 61. How close is it to the original? Compared with the common files for llama.cpp, on the same
 texts, which neither of them was made with:
@@ -228,11 +226,11 @@ puts tokens of several sessions into one pass. The C interface is [include/zerod
 
 ## Limits
 
-* **Models.** Tried with weights that mean something: SmolLM2 with 135M and 360M parameters, Qwen3-30B-A3B-Instruct-2507 and Qwen3-0.6B.
-  Other models need work.
+* **Models.** Tried with weights that mean something: Qwen3-30B-A3B-Instruct-2507, DeepSeek-R1-0528-Qwen3-8B, Nemotron-Cascade-8B,
+  Qwen3-0.6B, and SmolLM2 with 135M and 360M parameters. Models with other kinds of layers need work.
 * **A compressed model is not the original.** The tables above and in [docs/results.md](docs/results.md) say how far away it is. Small
   models are quick and often wrong, large ones less often.
-* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 776 MB per
+* **With little memory the SSD decides the speed**, and it stays busy: with a limit of 1 GB the 30B model reads about 792 MB per
   token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
 * **Long prompts take time.** The 30B model reads 298 tokens of a prompt per second on the MacBook Air with a limit of 4 GB.
 * **Measured** on one MacBook Air without a fan and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program
@@ -253,4 +251,5 @@ arm64 and x86-64. [docs/results.md](docs/results.md) lists the further checks wi
 
 ## Licence
 
-Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The models keep their own licence; SmolLM2 and Qwen3 have the same one.
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The models keep their own licence: Apache-2.0 for SmolLM2 and
+Qwen3, MIT for DeepSeek-R1-0528-Qwen3-8B, the NVIDIA Open Model License for Nemotron-Cascade-8B.

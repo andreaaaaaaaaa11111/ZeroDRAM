@@ -48,7 +48,7 @@ And there is the engine itself:
 
 | address | meaning |
 | --- | --- |
-| `GET /health` | memory, sessions and work of the engine |
+| `GET /health` | memory, sessions and work of the engine. In `memory`, `process` is what the process takes now, and `returned` what the engine has given back of its buffer because other programs needed it |
 | `GET /engine` | the same, with the model and the settings |
 | `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `skip`, `threads`, `context`. The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |

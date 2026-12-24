@@ -3,29 +3,27 @@
 Modelli linguistici su computer con poca memoria. *([English](README.md))*
 
 ZeroDRAM esegue **Qwen3-30B-A3B, un modello di chat con 30 miliardi di parametri, in 4 GB di memoria, oppure in 2, o in 1**. Su un
-computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 15,3 token al secondo con un limite di 4 GB per
-l'intero programma, 6,9 con 2 GB e 2,8 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
+computer con 8 GB resta quindi posto per tutto il resto. Su un MacBook Air scrive 15,7 token al secondo con un limite di 4 GB per
+l'intero programma, 6,5 con 2 GB e 2,5 con 1 GB. Il limite cambia la velocità e mai la risposta, nemmeno di un bit. Lo stesso vale
 per i modelli piccoli: SmolLM2-135M chatta con un picco di **6,6 MB**.
 
 È un programma di 1 MB senza dipendenze, in C++, per i chip Apple, altri processori arm64, i processori x86-64 con AVX2 e le
 GPU NVIDIA. Ha una sua pagina di chat.
 
-![La pagina di chat: il modello da 30 miliardi risponde in 1,8 GB, e una mappa mostra quali esperti sono in memoria](docs/page.png)
+![La pagina di chat: il modello da 30 miliardi risponde in 1,8 GB, e una mappa mostra quali esperti sono in memoria](docs/page.jpg)
 
 ## 30 miliardi di parametri
 
-| limite | picco di memoria | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
 | --- | --- | --- | --- | --- |
-| 8 GB | 7,8 GB | 15,8 | 1,8 s | 50 MB |
-| 4 GB | 3,8 GB | 15,3 | 1,7 s | 124 MB |
-| 2 GB | 1,8 GB | 6,9 | 1,7 s | 338 MB |
-| 1 GB | 812 MB | 2,8 | 1,7 s | 776 MB |
-| 400 MB | 285 MB | 1,5 | 2,0 s | 1.369 MB |
-| 200 MB | 142 MB | 1,3 | 2,1 s | 1.535 MB |
+| 8 GB | da 6,1 a 7,4 GB | da 26 a 28 | da 0,5 a 0,7 s | da 22 a 32 MB |
+| 4 GB | 3,8 GB | 15,7 | 1,4 s | 117 MB |
+| 2 GB | 1,7 GB | 6,5 | 1,7 s | 339 MB |
+| 1 GB | 0,7 GB | 2,5 | 1,9 s | 792 MB |
 
-MacBook Air con M4 e 16 GB. Risposte intere a otto domande, ognuna in un processo nuovo. Il picco è la memoria massima del
-processo con tutto dentro: pesi, conversazione, tokenizer, programma. Per i pesi il programma non passa dalla cache del
-sistema, quindi lì non c'è niente di nascosto.
+MacBook Air con M4 e 16 GB. Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il
+programma finisce, con tutto dentro: pesi, conversazioni, tokenizer, programma. I pesi non passano dalla cache del sistema, quindi lì non
+se ne nasconde nessuna copia. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
 
 Il file occupa 10,7 GB invece di 61. Quanto è vicino all'originale? Ecco il confronto con i file più usati per llama.cpp, sugli
 stessi testi, che non sono serviti a creare nessuno di loro:
@@ -232,12 +230,12 @@ Dopo `./build.sh` basta `PYTHONPATH=python`, oppure `pip install .` Le sessioni 
 
 ## Limiti
 
-* **Modelli.** Provati con pesi veri: SmolLM2 da 135M e 360M parametri, Qwen3-30B-A3B-Instruct-2507 e Qwen3-0.6B. Per altri modelli serve
-  altro lavoro.
+* **Modelli.** Provati con pesi veri: Qwen3-30B-A3B-Instruct-2507, DeepSeek-R1-0528-Qwen3-8B, Nemotron-Cascade-8B, Qwen3-0.6B, e
+  SmolLM2 da 135M e 360M parametri. Per i modelli fatti di altri tipi di strati serve altro lavoro.
 * **Un modello compresso non è l'originale.** Le tabelle qui sopra e in [docs/results.md](docs/results.md) dicono quanto è lontano. I
   modelli piccoli sono veloci e si sbagliano spesso, quelli grandi meno.
 * **Con poca memoria la velocità la decide l'SSD**, che resta occupato: con un limite di 1 GB il modello da 30 miliardi legge circa
-  776 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
+  792 MB per ogni token. Sono solo letture: si scrivono soltanto le conversazioni. Un disco esterno o vecchio è molto più lento.
 * **I testi lunghi richiedono tempo.** Sul MacBook Air, con un limite di 4 GB, il modello da 30 miliardi legge 298 token
   al secondo di un testo di partenza.
 * **Misurato** su un MacBook Air senza ventola e su macchine virtuali con Linux. Il Mac ha 16 GB. Il limite tiene il programma entro 4 GB o
@@ -259,4 +257,5 @@ un'emulazione di quello che usa. Le prove pubbliche girano su macOS e su Linux, 
 
 ## Licenza
 
-Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza; SmolLM2 e Qwen3 hanno la stessa.
+Apache-2.0, vedi [LICENSE](LICENSE) e [NOTICE](NOTICE). I modelli mantengono la loro licenza: Apache-2.0 per SmolLM2 e
+Qwen3, MIT per DeepSeek-R1-0528-Qwen3-8B, la NVIDIA Open Model License per Nemotron-Cascade-8B.
