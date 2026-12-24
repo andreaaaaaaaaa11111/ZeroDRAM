@@ -427,3 +427,26 @@ What is left:
 * Attention, real texts: of the weights in two digits, 63 % of the groups of 4 positions x 16 rows have no first digit and 6 % none at all. A kernel with a list of groups
   would save a fifth of the products of the attention: 6 % of the time with 4,096 tokens, perhaps 15 % with 16,384.
 * Passes of 4,096 instead of 1,024 rows for the kind of Qwen4: 7 % less time for four times the memory. No.
+
+## Single tokens after long texts (Dec 24)
+
+`step.cpp`: a prompt, then single tokens, also with other settings after the same prompt. The 30B, 8 threads, limit 6 GB, experts of the text in memory, median ms per token:
+
+| | after 4,096 tokens | attention | after 8,192 | attention |
+|---|---|---|---|---|
+| before | 35.0 | 11.7 | 40.4 | 21 |
+| softmax shared by the threads, next records asked for ahead | 33.0 | 9.7 | | |
+| products on the matrix unit | 28.0 | 6.25 | | |
+
+Best tenth: 30.9 -> 28.7 -> 24.2. Parts of a head for 8 threads: 2 26.5, 4 24.1, 6 24.4, 8 23.6 ms (40 repeated steps).
+
+`look.cpp`, one fast core, 128 positions x 128 numbers x 8 queries of two digits, ns: unpack the keys 208 to 330, products 1,309 with sdot and 146 with the matrix
+unit, scores and the largest one 83, powers 255, unpack the values 210, digits 73, 16 rows side by side 24, values 1,264 to 1,345 and 178. smmla (7.5 G per second) is no
+faster than sdot (16 G per second) on an M4.
+
+* A lambda with `__arm_streaming` but nothing about ZA makes the compiler save and restore the unit around every use, in calls: 13.6 ns each, more than the products.
+  A function with `__arm_preserves("za")` does not.
+* Two traps. (1) The unit adds to 16 rows at a time, so the sums of a part need room for a multiple of 8 queries: with 3 or 4 queries per head two threads wrote to the same
+  place. (2) A scale beyond the end of the text can be any bits if the record lies in memory that held an encrypted layer before, also infinite, and 0 times infinite is no
+  number: the mask has to come after the product. Only conversations on the disk showed it; the quick digests now have a run with them.
+* Left: threads share heads only if they do not divide evenly (4 threads: never), kinds 3 and 4 still use sdot for single tokens.
