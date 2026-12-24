@@ -9,8 +9,13 @@
 #include "model.hpp"
 #include <condition_variable>
 #include <deque>
+#include <stdexcept>
 
 namespace zd {
+struct TooLong : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 struct Options {
     double temperature = .2, top_p = .9; // temperature 0: always the best token
     int top_k = 40;

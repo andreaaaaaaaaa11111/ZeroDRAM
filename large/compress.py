@@ -688,14 +688,19 @@ class Matrix:
         del large
         a, c, first = a.expand(len(W), -1).clone(), c.expand(len(W), -1).clone(), W.clone()
         self.q, self.kind = rounded(W, U, a, c, lam)
-        for _ in range(12):  # the feedback of an extreme weight can lead others out of the range
-            bad = (~valid(self.q, self.kind)).nonzero().flatten()
+        for _ in range(12):
+            # The feedback of an extreme weight can lead others out of the range, and the sum of 8-bit inputs times
+            # weights has to stay below 2^31.
+            broken = ~valid(self.q, self.kind)
+            wide = torch.stack([q.abs().sum(0) for q in self.q]) >= 2**31 // 255
+            bad = (broken | wide.any(1)).nonzero().flatten()
             if not len(bad):
                 break
-            log(f'{len(bad)} of {len(W)} matrices need larger steps: weights up to '
+            log(f'{len(bad)} of {len(W)} matrices need larger steps, {int(wide.sum())} columns are too long: weights up to '
                 f'{(first[bad].abs() / a[bad][:, :, None] / c[bad][:, None]).amax():.0f} steps, '
                 f'finite {bool(first[bad].isfinite().all())}, scales {a[bad].amin():.3g} {c[bad].amin():.3g}')
-            (c if fixed else a)[bad] *= 2
+            (c if fixed else a)[broken] *= 2
+            c[wide & ~broken[:, None]] *= 2
             self.q[bad], self.kind[bad] = rounded(first[bad], U[bad].contiguous(), a[bad], c[bad], lam)
         else:
             raise ArithmeticError('a matrix cannot be rounded')

@@ -205,6 +205,8 @@ class Server(unittest.TestCase):
                 got, content = self.call(**args)
                 self.assertEqual(got, status, content[:200])
                 self.assertIn(b'error', content)
+                if name == 'too long':
+                    self.assertEqual(json.loads(content)['error']['code'], 'context_length_exceeded')
 
     def test_refused_http(self):
         get, post = b'GET / HTTP/1.1\r\n', b'POST /v1/completions HTTP/1.1\r\n'
