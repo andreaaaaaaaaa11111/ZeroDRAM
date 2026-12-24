@@ -3,22 +3,54 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
-## 2.2.0
+## 3.0.0
 
-* **DeepSeek-V4-Flash, 284 billion parameters.** @V4CHANGE@
-* The library knows a third kind of large file (format 8), for the layers of DeepSeek V4: short keys that are values at the same time,
-  groups of older tokens, an index that chooses among them, four mixed states, and experts by table. The arithmetic is as strict as
-  everywhere: every processor, thread count and limit gives the same bits.
-* `large/deepseek.py` makes such a file from the published weights.
-* **Qwen3-30B-A3B writes faster**: about 29 tokens per second instead of 22 with a limit of 8 GB, measured in turns, 18 instead of 15.7
-  with 4 GB, 7.2 instead of 6.5 with 2 GB, and 2.9 instead of 2.5 with 1 GB. Three things did this, and none of them changes a bit of
-  the results:
+* **An app for the Mac**, for Apple chips and Intel: `ZeroDRAM.app` has the engine, the chat page and a list of models inside. It downloads
+  a model, goes on after an interruption, checks the file and opens it. [docs/server.md](docs/server.md) describes it. `zerodram get` does the
+  same in a terminal, on Linux too, and `./app.sh` makes the app from the source.
+* **Files.** Drop a PDF, a scan, a picture, or a document from Word, Excel, PowerPoint or LibreOffice on the page. The words are read out of
+  it on this computer, with the text recognition of macOS or with Tesseract, and the page shows what the model gets to read.
+* **Files that are longer than the conversation.** With every question go the passages that have most to do with it, and the page shows which
+  ones. The model proposes more words to look for, also in the language of the file.
+* **Answers read aloud** with the voices of the computer, and the address for other programs in the panel of the engine.
+* **The models are on [Hugging Face](https://huggingface.co/dgjy)**, ready to use: Qwen3 30B, Qwen4 35B, DeepSeek V4 Flash, DeepSeek R1 8B,
+  Nemotron Cascade 8B and SmolLM2.
+* **DeepSeek-V4-Flash, 284 billion parameters**, in 114 GB instead of 167: 83.1% of right answers in an exam of 498 questions, 84.9% for the
+  original. It ran with a limit of 24 GB.
+* **Qwen4-35B-A3B**, in 17.8 GB instead of 114: 76.9% of 489 questions, 77.7% for the original. With a limit of 8 GB it
+  writes 21 to 25 tokens per second on a MacBook Air, 15 with 4 GB, and 11 with 3 GB.
+* The library knows two more kinds of large files. Format 8 is for the layers of DeepSeek V4: short keys that are values at the same time,
+  groups of older tokens, an index that chooses among them, four mixed states, and experts by table. Format 9 is for those of Qwen4:
+  recurrences, an attention that chooses 2,048 tokens, and a table for the last two or three tokens. The arithmetic is as strict as everywhere:
+  every processor, thread count and limit gives the same bits. `large/deepseek.py` and `large/qwen4.py` make such files from the published
+  weights.
+* **A model answers before its file is complete.** What is missing comes from the network when it is needed, and stays. On a disk that is
+  too small for the file, a part of it is enough, slowly.
+* **The first word comes sooner.** The model reads files and the chat while the question is still being written: with a document of 4,116
+  tokens the first word came 0.3 seconds after the question instead of 16.5. And long prompts take less time: if the same document comes
+  together with the question, it takes 13.6 seconds.
+* **Qwen3-30B-A3B writes faster**: 30 to 40 tokens per second instead of 22 to 27 with a limit of 8 GB, measured in turns, 18 to 19 instead
+  of 15 to 16 with 4 GB, 6.9 instead of 6.4 with 2 GB, and 2.9 instead of 2.5 with 1 GB. None of this changes a bit of the results:
   * Weights that stay in memory were multiplied in pieces of 512 KB, as if they came from the disk, and all threads waited for each
     other after every piece. Now neighbours are one piece, and the routers and the last matrix are split better, too.
   * The kernels for packed weights got one instruction in place of three for the bits that a block does not store. Small models profit
     most: with one thread the plain compact files need 21% less time for a token.
   * The part of the limit that long prompts need, up to 180 MB, holds experts as long as there is no long prompt. With 4 GB the disk has
     to read 11% less for a token.
+  * After long texts the matrix unit of Apple chips does the attention of single tokens, too: 28 ms for a token after 4,096 others instead
+    of 35.
+  * On a Mac the experts in memory are pages of the file now, not copies. macOS keeps a third of its memory for such pages and packs the
+    memory of programs instead, so with other programs open the engine often had much less than its limit, and got slower.
+* **Backups, downloads and searches slow it down much less.** They fill the memory of a Mac with pages of files, and these pushed the
+  experts out. Now the system holds the experts while the engine works. Next to a program that reads 2 GB per second, Qwen3-30B-A3B writes
+  16 to 31 tokens per second with a limit of 8 GB, and version 2.1 wrote 2.2 to 2.4. If a program needs the memory itself, it still gets it.
+* **The group in memory**, a new option for computers with little memory (`--prefer 1`, or the slider in the panel of the engine): a token takes
+  the experts that are there already, unless another one is clearly better. With a limit of 4 GB Qwen3-30B-A3B writes 28 tokens per second
+  like that instead of 19, and Qwen4-35B-A3B 21 instead of 15. This changes the answers a bit, so it is off at
+  first. [docs/large.md](docs/large.md#the-group-in-memory)
+* An answer that was cut off can go on (`continue_final_message`), and the page has a button for it. `max_tokens: 0` only reads a prompt.
+* The number `process` contains the pages of the weight file that the engine keeps in memory, which a Mac does not count for a process.
+* **Fixed:** when the model was changed while answers were being written, the server could free the old one a moment too early.
 
 ## 2.1.0
 

@@ -112,6 +112,7 @@ def main():
     for config in o.configs:
         name, rest = config.split('=', 1)
         path, memory, program, *more = fields(rest, '0', '')
+        forget(path)
         speed = disk(path)
         forget(path)
         before = cached(path)

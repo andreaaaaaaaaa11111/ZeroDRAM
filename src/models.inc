@@ -7,7 +7,7 @@ R"JSON({"models": [
  "en": "The best choice for most computers: answers well in many languages, writes code, and stays fast with little memory.",
  "it": "La scelta migliore per quasi tutti i computer: risponde bene in molte lingue, scrive codice e resta veloce con poca memoria."},
 {"id": "qwen4-35b", "file": "qwen4-35b.zdram", "name": "Qwen4 35B", "maker": "Alibaba", "weights": 35056800000, "bytes": 17761206272,
- "experts": 10240, "least": 2000000000, "good": 6000000000, "licence": "Apache-2.0",
+ "experts": 10240, "least": 3000000000, "good": 6000000000, "licence": "Apache-2.0",
  "sha256": "e8234bdca288b2ac2db40c14cab9610dcaf598c1df24474017a9c82a4b3bf266", "origin": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
  "url": "https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM/resolve/main/qwen4-35b.zdram",
  "en": "New and very capable: it can think first or answer at once, and long texts hardly make it slower. It wants a little more memory and disk.",

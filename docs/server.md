@@ -84,13 +84,13 @@ panel of the engine if it fits. All of it happens on the page, without another m
   experts a map: a row for every layer, a cell for every expert. Lit cells are in memory, the bright ones were used a moment ago. Below are
   the tokens per second, how many experts were found in memory, and what was read from the disk.
 * **Limits while it runs.** One slider sets the memory limit, from the smallest that is possible to all of the computer. The answers stay
-  the same, only the speed changes. For models with experts a second one goes from precise to fast (`--skip`). The longest conversation
+  the same, only the speed changes. For models with experts a second one goes from precise to fast (`--prefer`, on a GPU `--skip`). The longest conversation
   can be changed below. The model is opened again for that, which takes a second or two.
 * **Several answers at once.** ×2 to ×4 answers to the same question share every pass over the weights and the memory of the question, so
   they take much less time than one after another. The arrows below an answer show them.
 * **Branches.** Another answer or an edited question starts a new branch, and the old one stays. The engine keeps what both have in common.
 * **Reading ahead.** As soon as a file is there, or somebody begins to write, the model reads the file and the chat. So the answer to a document
-  of ten pages began after 0.3 seconds instead of 10.8 (Qwen3-30B-A3B, MacBook Air M4), because writing the question took longer than reading.
+  of 4,116 tokens began after 0.3 seconds instead of 13.6 (Qwen3-30B-A3B, MacBook Air M4), because writing the question took longer than reading.
 * An answer that was stopped, or that reached its longest length, can go on.
 * Thoughts of models that think are folded above the answer. While a long text is read, a bar shows how far the model is.
 * Tables, lists, code with colours, and formulas. All of it is built as text and plain elements: whatever a model writes, it cannot run
@@ -123,7 +123,7 @@ And there is the engine itself:
 | --- | --- |
 | `GET /health` | memory, sessions and work of the engine. In `memory`, `process` is what the process takes now, and `returned` what the engine has given back of its buffer because other programs needed it |
 | `GET /engine` | the same, with the model and the settings |
-| `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `skip`, `threads`, `context`. The answer is that of `GET /engine` |
+| `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `prefer`, `skip`, `threads`, `context`. The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |
 | `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are |
 | `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, `{"stop": …}` stops it, `{"remove": "qwen3-30b.zdram"}` deletes the file |

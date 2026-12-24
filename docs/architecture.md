@@ -103,6 +103,10 @@ of the cache. When the tokens are chosen, `zd_keep` appends those of the way tha
 number of rows this gives about a tenth more tokens per pass than one line. SpecInfer and Sequoia check trees of guesses from a
 draft model in a similar way. Here no second model is needed, and the results are those of one pass per token, bit for bit.
 
+The recurrences of hybrid models have one memory for the whole text, which cannot show a tree. But what the last tokens add to it
+is kept token by token until 32 of them are complete, so a few can be taken back without computing anything again. There the guesses
+form a line of up to five, which ends where the next 32 tokens are complete. DeepSeek V4 has no guesses.
+
 If there is a memory limit, both models share it. What is left after the smallest needs of both goes to the draft model first,
 because it reads its weights once per guessed token and the large model only once per pass. The draft model writes only where this
 promises more tokens per second than the other guesses. For the 360M model the 135M model never paid in our measurements: it

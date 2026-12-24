@@ -36,8 +36,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   Fewer weights are read, so answers are faster with little memory, but not as good. The file
                   names a share as well, and the larger one counts
 --prefer X        models with experts and --memory: a token takes the group of experts that is in memory, and others
-                  only if they are better by X, from 0 to 3. With 1 answers are nearly twice as fast if there is
-                  little memory, and change a bit, not always in the same way. All other options except --skip
+                  only if they are better by X, from 0 to 3. With 1 answers are 1.4 to 1.7 times as fast if there
+                  is little memory, and change a bit, not always in the same way. All other options except --skip
                   and --local leave them as they are
 --local           models of which only a part was downloaded, see --disk: nothing comes from the network. The experts that
                   are missing are not asked, the best ones of the others take their place. The answers are not those

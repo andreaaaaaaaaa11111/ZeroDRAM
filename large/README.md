@@ -69,7 +69,8 @@ python deepseek.py join model --parts parts --out deepseek-v4-flash.zdram \
 
 **Qwen4-35B-A3B** has one, too. Three of four layers of this model are recurrences, the others choose with an index what they look at, and
 a table with 20 billion numbers belongs to it that is looked up with the last two or three tokens. We used an L4 with 24 GB, 53 GB of main
-memory and 236 GB of disk. After the statistics it needs @Q4HOURS@:
+memory and 236 GB of disk. After the statistics it needs 1.8 hours, and in the same time
+the CPU makes the table:
 
 ```bash
 hf download Qwen/Qwen4-35B-A3B --local-dir model
