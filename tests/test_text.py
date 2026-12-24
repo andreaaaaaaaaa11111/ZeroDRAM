@@ -105,6 +105,19 @@ def ranked(parts, rank):
 
 try:
     import jinja2
+    import jinja2.ext
+
+    class Generation(jinja2.ext.Extension):
+        """{% generation %} marks what the model writes and changes nothing."""
+        tags = {'generation'}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(['name:endgeneration'], drop_needle=True)
+            return jinja2.nodes.CallBlock(self.call_method('same'), [], [], body).set_lineno(line)
+
+        def same(self, caller):
+            return caller()
 except ImportError:
     jinja2 = None
 
@@ -124,7 +137,8 @@ CHATS = dict(
     {{- '<|im_start|>assistant\n' }}
 {%- endif %}""", 'You are kind.', '<|im_end|>\n<|im_start|>assistant\n', ''),
     choice=("""{%- for m in messages %}
-    {{- '<|im_start|>' + m.role + '\n' + m.content.split('</think>')[-1] + '<|im_end|>\n' }}
+    {{- '<|im_start|>' + m.role + '\n' }}
+    {%- generation %}{{- m.content.split('</think>')[-1] + '<|im_end|>\n' }}{%- endgeneration %}
 {%- endfor %}
 {%- if add_generation_prompt %}
     {{- '<|im_start|>assistant\n' }}
@@ -157,7 +171,7 @@ class Tokens(unittest.TestCase):
         for name, (template, system, quick, slow) in CHATS.items():
             texts, found = around(template, names)
             self.assertEqual((found, *texts[7:]), (system, quick, slow), name)
-            page = jinja2.Environment(trim_blocks=True, lstrip_blocks=True).from_string(template)
+            page = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, extensions=[Generation]).from_string(template)
             for chat in long, long[1:], long[:4], long[1:2]:
                 for think in (False, True)[:1 + bool(slow)]:
                     want = page.render(messages=[dict(role=r, content=c) for r, c in chat], add_generation_prompt=True,

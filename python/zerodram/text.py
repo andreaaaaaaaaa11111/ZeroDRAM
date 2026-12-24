@@ -101,6 +101,8 @@ def around(template, names):
     def refuse(message):
         need(False, message)
     world.globals['raise_exception'] = refuse
+    for tag, plain in ('generation', 'if true'), ('endgeneration', 'endif'):  # marks what the model writes, for training
+        template = re.sub(r'(\{%[-+]?\s*)' + tag + r'(\s*[-+]?%\})', rf'\1{plain}\2', template)
     page, words = world.from_string(template), ('-one-', '-two-', '-three-', '-four-')
 
     def show(*chat, think=False):
