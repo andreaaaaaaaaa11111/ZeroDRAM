@@ -95,7 +95,10 @@ class Reader(unittest.TestCase):
     def read(self, name, content):
         status, text = self.call(raw=content, path='/read', head={'X-Name': urllib.parse.quote(name)})
         self.assertEqual(status, 200, text)
-        return [json.loads(line) for line in text.splitlines()]
+        try:
+            return [json.loads(line) for line in text.splitlines()]
+        except ValueError:
+            self.fail(text)
 
     def test_pdf(self):
         self.assertTrue(self.get('/engine')['reader'])

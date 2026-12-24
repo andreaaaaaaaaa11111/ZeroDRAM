@@ -3,8 +3,9 @@
 #include "system.hpp"
 #include <algorithm>
 #include <cstring>
-#include <sys/mman.h>
 #include <numeric>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <utility>
 
 namespace zd {
@@ -281,7 +282,7 @@ void Store::ask([[maybe_unused]] int id) {
         const size_t n = extent(id);
         for (size_t at : {size_t(0), n / size_t(2 * PAGE) * size_t(PAGE), n - size_t(PAGE)}) { // it takes neighbours together
             char there = 1;
-            if (mincore(p + at, size_t(PAGE), &there) || (there & 1)) continue;
+            if (mincore(p + at, 1, &there) || (there & 1)) continue; // one page of the system, which has smaller ones on Intel
             evict(id);
             break;
         }
@@ -359,7 +360,8 @@ bool Store::bring(int id, bool hold) {
         return true;
     }
     if (hold && !mlock(p, n)) return true;
-    for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
+    static const size_t step = size_t(sysconf(_SC_PAGESIZE));
+    for (size_t i = 0; i < n; i += step) *const_cast<const volatile uint8_t*>(p + i);
     return !hold;
 }
 

@@ -20,11 +20,13 @@ namespace {
 constexpr NSUInteger PAGES = 2000;
 constexpr double SIDE = 2600; // longest side in pixels of a page that is recognised
 
+FILE* out; // The frameworks print messages now and then. They go to the errors, not between these lines.
+
 void say(NSDictionary* d) {
     NSData* const j = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingWithoutEscapingSlashes error:nil];
-    fwrite(j.bytes, 1, j.length, stdout);
-    fputc('\n', stdout);
-    if (fflush(stdout)) exit(1); // nobody listens
+    fwrite(j.bytes, 1, j.length, out);
+    fputc('\n', out);
+    if (fflush(out)) exit(1); // nobody listens
 }
 
 int refuse(NSString* why) {
@@ -171,6 +173,8 @@ int main(int n, char** v) {
             fputs("zerodram-reader NAME < FILE\n", stderr);
             return 2;
         }
+        const int own = dup(1);
+        if (own < 0 || dup2(2, 1) < 0 || !(out = fdopen(own, "w"))) return 1;
         // The recognition asks for the working folder. It might be one that macOS lets a program open only with the user's
         // permission (the desktop, the documents), and this one needs none of them.
         chdir("/");
