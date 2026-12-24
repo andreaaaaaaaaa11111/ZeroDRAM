@@ -627,36 +627,36 @@ def run(files, S, train, test, names, o):
         fb = product('b', m, L.B[None], imp[None])
         lap('ab')
         # the way back
-        m, yt = [Sums(*L.OA.shape[1:]) for _ in range(net.groups)], room(L.OB.shape[0])
+        m, zt, size = [Sums(*L.OA.shape[1:]) for _ in range(net.groups)], room(), torch.empty(N, device=dev)
         student = lambda t: net.attention(fa(xs[t].float()), L, fb, rows8)
         for t in CH:
             y = net.back(net.attention(xt[t].float() @ L.A, L, lambda q: q @ L.B), L)
-            yt[t] = y.to(half)
             if t.start < Nt:
                 for g, (x, z) in enumerate(zip(student(t).chunk(net.groups, 1), y.chunk(net.groups, 1))):
                     m[g].add(x, z)
+                del x, z
+            want = net.join(y @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
+            X[t] = want.to(half)
+            zt[t], size[t] = (net.norm(net.mix(want, L.HF)[0]) * L.n2).to(half), want.square().mean((1, 2))
+            del y, want
         fo = product('o', m, L.OA, fisher(s['go'].view(net.groups, -1)))
         lap('o')
         # its last product: towards the states of the teacher
         del xt
-        m, ys, zt = Sums(*L.OB.shape), room(L.OB.shape[0]), room()
-        after2, c2, size = room(4), torch.empty(N, 4, 4, device=dev), torch.empty(N, device=dev)
+        m, ys = Sums(*L.OB.shape), room(L.OB.shape[0])
+        after2, c2 = room(4), torch.empty(N, 4, 4, device=dev)
         for t in CH:
             y = student(t)
             y = torch.cat([fo(x, g) for g, x in enumerate(y.chunk(net.groups, 1))], 1)
             ys[t] = y.to(half)
-            want = net.join(yt[t].float() @ L.OB, up_(X[t]), after[t, 4:].float(), c[t, 1])
-            X[t] = want.to(half)
-            x, w, k = net.mix(want, L.HF)
-            zt[t], size[t] = (net.norm(x) * L.n2).to(half), want.square().mean((1, 2))
             if t.start < Nt:
                 w = after[t, :4].float()
-                left = want - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
+                left = up_(X[t]) - torch.einsum('njk,njd->nkd', c[t, 0], up_(Y[t]))
                 p = w.square().sum(1)
                 left = torch.einsum('nb,nbd->nd', w, left) / (p + 1e-3 * p.mean())[:, None]
                 m.add(y, left, p / p.mean() * (size[t].mean() / size[t]))
         fx = product('x', m, L.OB[None], fisher(s['gx'])[None], o.pull)
-        del xs, yt
+        del xs
         zs = room()
         for t in CH:
             h = net.join(fx(ys[t].float()), up_(Y[t]), after[t, :4].float(), c[t, 0])
