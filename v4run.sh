@@ -1,5 +1,6 @@
 # DeepSeek V4 Flash, the whole model. v4run.sh [ROWS STEP DENSE]. Finished layers go to Drive one by one.
 D=/content/drive/MyDrive/ZeroDRAM; W=$D/work/v4; R=/mnt/local-scratch; P=/content/partsV; export PYTHONPATH=/content/zd6/python PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+[ -e /content/speed.txt ] || bash /content/lab/speed.sh > /dev/null 2>&1  # before, because nothing else may use the GPU meanwhile
 mkdir -p $P $W/parts; cd /content/zd6/large
 cp /content/zd7/large/deepseek.py .
 cp -n /content/v4.npz $W/
