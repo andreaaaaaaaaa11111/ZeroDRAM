@@ -12,7 +12,7 @@ from transformers import AutoTokenizer
 
 import synthetic
 import zerodram as zd
-from zerodram.text import QWEN4, from_json
+from zerodram.text import QWEN4, around, filled, from_json
 
 model, data, rows = sys.argv[1], np.load(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 300
 section = from_json(model + '/tokenizer-compat/tokenizer.json')
@@ -43,6 +43,13 @@ with zd.Model('/content/words.zdram', 1) as m:
     print(f'{len(texts)} texts, {count} tokens, {wrong} different, {count / spent / 1e6:.2f} million tokens per second', flush=True)
     bad = sum(m.decode_bytes([i]) != t for t, i in ranks.items())
     print(f'{bad} tokens with another text')
+    nine, system = around(open(model + '/tokenizer-compat/chat_template.jinja').read(), {})
+    print('texts around the messages:', nine, repr(system))
+
+    def ours(chat, think):
+        if not think:
+            return m.chat(chat).tolist()
+        return m.encode(filled(nine, system, [(c['role'], c['content']) for c in chat], True), special=True).tolist()
     tok = AutoTokenizer.from_pretrained(model, trust_remote_code=True)
     U, A, Y = (lambda r: lambda c: dict(role=r, content=c))('user'), (lambda c: dict(role='assistant', content=c)), \
         (lambda c: dict(role='system', content=c))
@@ -52,7 +59,7 @@ with zd.Model('/content/words.zdram', 1) as m:
             x = tok.apply_chat_template(chat, tokenize=True, add_generation_prompt=True, return_dict=False, **more)
             x = x['input_ids'] if hasattr(x, 'keys') else x
             x = x[0] if x and isinstance(x[0], list) else x
-            same = [think for think in (False, True) if m.chat(chat, think=think).tolist() == list(x)]
+            same = [think for think in (False, True) if ours(chat, think) == list(x)]
             print(f'{name:6s} {same} {tok.decode(list(x))!r}')
     for think in (False, True):
-        print('ours', think, repr(m.decode_bytes(m.chat(chat, think=think)).decode()), m.chat(chat, think=think).tolist()[-6:])
+        print('ours', think, repr(tok.decode(ours(chat, think))), ours(chat, think)[-6:])
