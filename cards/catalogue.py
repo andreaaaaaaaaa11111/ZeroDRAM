@@ -9,7 +9,7 @@ MODELS = [
          licence='Apache-2.0', origin='Qwen/Qwen3-30B-A3B-Instruct-2507', repo='Qwen3-30B-A3B-Instruct-2507-ZeroDRAM',
          en='The best choice for most computers: answers well in many languages, writes code, and stays fast with little memory.',
          it='La scelta migliore per quasi tutti i computer: risponde bene in molte lingue, scrive codice e resta veloce con poca memoria.'),
-    dict(id='qwen4-35b', file='qwen4-35b.zdram', name='Qwen4 35B', maker='Alibaba', weights=35056.8e6, bytes=17761206272, experts=10240, least=2e9, good=6e9,
+    dict(id='qwen4-35b', file='qwen4-35b.zdram', name='Qwen4 35B', maker='Alibaba', weights=35056.8e6, bytes=17761206272, experts=10240, least=3e9, good=6e9,
          licence='Apache-2.0', origin='Qwen/Qwen4-35B-A3B', repo='Qwen4-35B-A3B-ZeroDRAM',
          en='New and very capable: it can think first or answer at once, and long texts hardly make it slower. It wants a little more memory and disk.',
          it='Nuovo e molto capace: può ragionare prima o rispondere subito, e i testi lunghi quasi non lo rallentano. Vuole un po\' più di memoria e di disco.'),
@@ -30,7 +30,7 @@ MODELS = [
          en='The smallest, for very small devices: short answers in English. It is wrong even more often.',
          it='Il più piccolo, per dispositivi molto piccoli: risposte brevi in inglese. Sbaglia ancora più spesso.'),
     dict(id='deepseek-v4-flash', file='deepseek-v4-flash.zdram', name='DeepSeek V4 Flash', maker='DeepSeek', weights=284e9, bytes=114057232384,
-         experts=11008, least=24e9, good=64e9, licence='MIT', origin='deepseek-ai/DeepSeek-V4-Flash-0731', repo='DeepSeek-V4-Flash-0731-ZeroDRAM',
+         experts=11008, least=4e9, good=64e9, licence='MIT', origin='deepseek-ai/DeepSeek-V4-Flash-0731', repo='DeepSeek-V4-Flash-0731-ZeroDRAM',
          en='The strongest one, with 284 billion weights. For computers with a lot of memory, or for a lot of patience.',
          it='Il più forte, con 284 miliardi di pesi. Per computer con molta memoria, o per chi ha molta pazienza.'),
 ]

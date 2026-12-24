@@ -526,3 +526,13 @@ One English text (`walk`) had made the engine look better than it was: a server 
 | LightOnOCR-2-1B | 1 B | Apache-2.0 | 83.2 on olmOCR-Bench |
 
 The decoder of DeepSeek-OCR has experts and a plain attention, so it is near to kind 2. The two parts that see are new work for the engine: windows of attention, two-dimensional positions, convolutions.
+
+## V4 with little memory, on Linux (Dec 24, 21:37 to 22:13 UTC)
+
+* Colab machine without a GPU, 8 threads of an EPYC 7B12, 55 GB, disk 230 to 250 MB/s for one reader at random places. `bits` with 24 GB: fe868e8b1a454c4d, 434
+  tokens in 938 s. `open.py`, 2 questions, 32 tokens each: 24 / 16 / 8 / 4 GB: 3.9 / 3.2 / 3.6 / 4.2 s per token, first token 69 / 55 / 53 / 46 s. More memory does
+  not help within two short answers: opening leaves the buffer empty, and the answers end before the experts repeat.
+* **4 GB work**: VmHWM 3.997 GB, all of it anonymous. Always needed are 3.3 GB, so .7 GB are left for experts: about 70 of 11,008.
+* On Linux there is more than the limit: after 16 tokens 2.2 GB of the file are in the cache of the system, after 64 tokens 2.6 GB. Probably read-ahead past the
+  end of an expert, which `POSIX_FADV_DONTNEED` for the range does not reach. The system takes it back when it needs it. To try for 3.1: `POSIX_FADV_RANDOM` for
+  the descriptor that reads experts, or `O_DIRECT` (frames begin at multiples of 16 KB already). Measure the speed with a fast disk, too.
