@@ -548,7 +548,9 @@ def statistics(files, ids, out, layers=0, batch=8):
         for s in parts:
             h, keep = before[s].float().requires_grad_(), {}
             with torch.enable_grad():
-                h1, x, v = net.before(L, h, grams(L, s), lambda k, x: x if k[0] == 'x' else keep.setdefault(k, x))
+                # the result of the n-grams does not depend on h
+                h1, x, v = net.before(L, h, grams(L, s), lambda k, x: x if k[0] == 'x' else keep.setdefault(
+                    k, x if x.requires_grad else x.requires_grad_()))
                 logits = x @ L.R
                 shares = net.weights(logits, idx[s])
                 h2 = h1 + f[s][:, None] * v[..., None]
