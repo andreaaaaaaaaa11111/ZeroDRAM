@@ -340,6 +340,7 @@ struct Scratch {
 
 struct zd_model {
     zd::Map file;                  // the whole file, or with a memory limit its last part
+    zd::Map distant;               // then on a Mac the whole file for the experts, see Store
     zd::Map held, hints;           // with a memory limit: pieces and the table of guesses, if they stay in memory
     const uint8_t* base = nullptr; // where offset 0 of the file would be
     zd::Header h{};

@@ -170,6 +170,7 @@ private:
         int most;  // so many are allowed
         int deep;  // so many behind each other
         int write; // so many come from the draft model
+        bool line; // every guess must follow the one before
         std::vector<Guess> guess;
 
         // Each follows the one before, so the session can take them as they are.

@@ -145,6 +145,11 @@ struct Flow : History {
         block.resize(size_t((done + R - 1) / R));
     }
 
+    // The state after the next token must be the last one that the pass makes.
+    int back() const override {
+        return int(token.size()) > done ? 0 : std::min(Shape::RING - Shape::KEEP, R - (done + 1) % R);
+    }
+
     // The last two stay.
     void add(const State& s) {
         if (!mark.empty() && mark.back().at >= s.at) return;

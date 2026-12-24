@@ -597,27 +597,32 @@ struct Hybrid : Branched {
     }
 
     // ------------------------------------------------------------------------------------------------ experts
-    std::vector<int> guess;          // of all rows, for some layers
+    std::vector<int> guess;          // of all rows
     std::vector<float> sure, chance; // their shares, and the largest one of every expert
+    std::vector<float> told;         // the forecast for the last row
+    bool foretold = false;
 
-    float* through(int l) const { return reinterpret_cast<float*>(m.ways.p) + size_t(l) * size_t(BRANCHES * D); }
+    // What foresee() knows of a layer: how much every number of the branches counts, and what it has missed on average.
+    float* through(int l) const { return reinterpret_cast<float*>(m.ways.p) + size_t(l) * size_t((BRANCHES + 1) * D); }
 
-    // Asks for the experts that this layer and the next ones will probably take. The gate before them would take too long:
-    // here every number of a branch counts as much as in the last tokens. This decides only what is read first.
+    // Asks for the experts that this layer will probably take, before it looks at the older tokens. The gate in between would
+    // take too long: here every number of a branch counts as much as in the last tokens, and what the last forecasts
+    // have missed is added. All this decides only what is read first. The layers after this one are not worth it:
+    // more would be read in vain than in time.
     void foresee(int l) {
-        if (!m.store || !m.ways.n || !m.store->scarce()) return;
-        const int E = int(m.h.experts), N = E + 1, T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
-                  many = (n + FEW - 1) / FEW;
-        guess.resize(size_t(layers * n * T));
+        foretold = m.store && m.ways.n && m.store->scarce();
+        if (!foretold) return;
+        const int E = int(m.h.experts), N = E + 1, T = slots, many = (n + FEW - 1) / FEW;
+        const HybridLayer& f = m.hybrid[size_t(l)];
+        guess.resize(size_t(n * T));
         sure.resize(guess.size());
-        z.pool.run(layers * many, [&](int task, int id) {
-            Arena& s = z.arena[size_t(id)];
-            const int i = task / many, from = task % many * FEW, c = std::min(FEW, n - from);
-            const HybridLayer& f = m.hybrid[size_t(l + i)];
-            const float* w = through(l + i);
-            float score[FEW][1024 + R], unit[FEW];
-            Row in[FEW];
-            const int32_t no[FEW] = {};
+        told.resize(size_t(D));
+        struct Input {
+            Row row[FEW];
+            float unit[FEW], score[FEW][1024 + R];
+        };
+        const auto input = [&](int from, int c, Arena& s, Input& o) {
+            const float *w = through(l), *missed = w + BRANCHES * D;
             for (int r = 0; r < c; r++) {
                 const float* u = state(from + r);
                 float *v = s.row + size_t(r) * size_t(D), by[BRANCHES];
@@ -628,55 +633,76 @@ struct Hybrid : Branched {
                         t = vfmaq_f32(t, vmulq_n_f32(vld1q_f32(u + k * D + d), by[k]), vld1q_f32(w + k * D + d));
                     vst1q_f32(v + d, t);
                 }
+                if (from + r == n - 1) std::copy_n(v, D, told.data());
+                for (int d = 0; d < D; d += 4) vst1q_f32(v + d, vaddq_f32(vld1q_f32(v + d), vld1q_f32(missed + d)));
                 const Quant q = quant(span(v, D));
                 uint8_t* code = s.codes + r * D;
                 zd::encode<false>(v, code, size_t(D), q);
-                in[r] = halve(code, D, q.zero, code, s.rest + r * D, s.xs + r * (D / 4));
-                unit[r] = q.scale;
+                o.row[r] = halve(code, D, q.zero, code, s.rest + r * D, s.xs + r * (D / 4));
+                o.unit[r] = q.scale;
             }
+        };
+        const auto scores = [&](int first, int last, int c, Arena& s, Input& o) {
+            const int32_t no[FEW] = {};
             Matrix router = f.m[7];
-            for (const zd::Part& o : router.part) {
-                router.t.base = m.feed->kept(o.piece);
-                for (int p = o.first; p < o.last; p++) {
-                    tree_dot(router.t, p, c, in, s.acc);
-                    neon_floats(s.acc, c, router.columns(p, nullptr), no, unit, 1, 1, score[0] + p * R, 1024 + R, false);
+            for (const zd::Part& i : router.part) {
+                router.t.base = m.feed->kept(i.piece);
+                for (int p = std::max(i.first, first); p < std::min(i.last, last); p++) {
+                    tree_dot(router.t, p, c, o.row, s.acc);
+                    neon_floats(s.acc, c, router.columns(p, nullptr), no, o.unit, 1, 1, o.score[0] + p * R, 1024 + R, false);
                 }
             }
+        };
+        const auto best = [&](int from, int c, const Input& o) {
             for (int r = 0; r < c; r++) {
-                const size_t to = size_t((i * n + from + r) * T);
-                choose(score[r], 1, m.without(l + i), &guess[to], &sure[to]);
+                const size_t to = size_t((from + r) * T);
+                choose(o.score[r], 1, m.without(l), &guess[to], &sure[to]);
                 guess[to + size_t(T) - 1] = -1;
             }
-        });
-        order.clear();
-        for (int i = 0; i < layers; i++) {
-            // A share that is just large enough may be too small in the end, more so in a later layer.
-            const float least = m.skip * (1.25f + .25f * float(i));
-            chance.assign(size_t(E), 0);
-            for (int j = i * n * T; j < (i + 1) * n * T; j++)
-                if (const int e = guess[size_t(j)]; e >= 0 && sure[size_t(j)] >= least)
-                    chance[size_t(e)] = std::max(chance[size_t(e)], sure[size_t(j)] + 1e-9f);
-            order.push_back((l + i) * N + E);
-            const size_t start = order.size();
-            for (int e = 0; e < E; e++)
-                if (chance[size_t(e)] > 0) order.push_back((l + i) * N + e);
-            std::sort(order.begin() + ptrdiff_t(start), order.end(), [&](int u, int v) {
-                const float s = chance[size_t(u % N)], t = chance[size_t(v % N)];
-                return s != t ? s > t : u < v;
+        };
+        const int panels = f.m[7].t.panels;
+        if (direct) {
+            Input o;
+            input(0, n, z.arena[0], o);
+            z.pool.run(panels, [&](int p, int id) { scores(p, p + 1, n, z.arena[size_t(id)], o); });
+            best(0, n, o);
+        } else {
+            z.pool.run(many, [&](int i, int id) {
+                Input o;
+                const int from = i * FEW, c = std::min(FEW, n - from);
+                input(from, c, z.arena[size_t(id)], o);
+                scores(0, panels, c, z.arena[size_t(id)], o);
+                best(from, c, o);
             });
         }
+        // A share that is just large enough may be too small in the end.
+        const float least = 1.25f * m.skip;
+        chance.assign(size_t(E), 0);
+        for (size_t j = 0; j < guess.size(); j++)
+            if (const int e = guess[j]; e >= 0 && sure[j] >= least) chance[size_t(e)] = std::max(chance[size_t(e)], sure[j] + 1e-9f);
+        order.assign(1, l * N + E);
+        for (int e = 0; e < E; e++)
+            if (chance[size_t(e)] > 0) order.push_back(l * N + e);
+        std::sort(order.begin() + 1, order.end(), [&](int u, int v) {
+            const float s = chance[size_t(u % N)], t = chance[size_t(v % N)];
+            return s != t ? s > t : u < v;
+        });
         m.store->foresee(order.data(), int(order.size()));
     }
 
-    // What the gate before the experts has let through for the last row, for foresee().
+    // What the gate before the experts has let through for the last row, and what has come out, for foresee().
     void notice(int l) {
         if (!m.ways.n) return;
-        const float* u = first(n - 1);
+        const float *u = first(n - 1), *now = y + size_t(n - 1) * size_t(D);
         const float16_t* w = m.hybrid[size_t(l)].gate[1].w;
-        float* o = through(l);
+        float *o = through(l), *missed = o + BRANCHES * D;
         for (int d = 0; d < BRANCHES * D; d += 4) {
             const F v = vld1q_f32(o + d);
             vst1q_f32(o + d, vfmaq_n_f32(v, vsubq_f32(vmulq_f32(sigmoid(vld1q_f32(u + d)), load(w + d)), v), 1.f / 16));
+        }
+        for (int d = 0; d < D && foretold; d += 4) {
+            const F v = vld1q_f32(missed + d);
+            vst1q_f32(missed + d, vfmaq_n_f32(v, vsubq_f32(vsubq_f32(vld1q_f32(now + d), vld1q_f32(&told[size_t(d)])), v), 1.f / 8));
         }
     }
 
@@ -774,12 +800,13 @@ struct Hybrid : Branched {
             past.ready(end, lender);
             Part p{s, r, count, {past.state}, 0};
             // The states that this pass makes. A text keeps one that is some tokens before its end: later ones often
-            // differ there.
-            if (goal > past.done + 1 || count > 1) p.keep = std::max(0, std::max(goal, end) - RING) / R * R;
+            // differ there. Guesses, which want the results of all rows, keep none.
+            const bool tries = count > 1 && line[size_t(r)].hidden;
+            if (goal > past.done + 1 || (count > 1 && !tries)) p.keep = std::max(0, std::max(goal, end) - RING) / R * R;
             if (p.keep > past.state.at && p.keep < end) past.shrink();
             Shared to;
             for (int f = past.state.at + R; f < end; f += R) {
-                if (count == 1 && past.state.data.use_count() == 2) // only the session and p have it
+                if ((count == 1 || (tries && f <= past.done + 1)) && past.state.data.use_count() == 2) // only the session and p have it
                     to = past.state.data;
                 else if (!to || p.state.back().at == p.keep)
                     to = block();

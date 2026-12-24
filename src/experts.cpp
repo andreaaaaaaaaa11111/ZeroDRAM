@@ -3,6 +3,7 @@
 #include "system.hpp"
 #include <algorithm>
 #include <cstring>
+#include <sys/mman.h>
 #include <numeric>
 #include <utility>
 
@@ -31,9 +32,9 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     need(most >= 1, "the memory limit is too small for the experts");
     // Twice as many frames as experts of the usual size fit.
     frame.resize(std::min(size_t(count), 2 * all * size_t(count) / sum + 1));
-    buffer = Map(frame.size() * width * size_t(PAGE));
+    buffer = Map(base ? 1 : frame.size() * width * size_t(PAGE));
     for (size_t i = frame.size(); i--;) {
-        Map::renew(place(int(i)), width * size_t(PAGE));
+        if (!base) Map::renew(place(int(i)), width * size_t(PAGE));
         idle.push_back(int(i));
     }
     std::vector<float> worth(entry.size());
@@ -76,6 +77,7 @@ void Store::plan(const int* expert, const int* rows, int count) {
         std::erase_if(later, [&](int e) { return e / layer <= l; });
         for (int i = 0; i < count; i++) {
             Entry& e = entry[size_t(expert[i])];
+            ask(expert[i]);
             use.add(expert[i], rows ? float(rows[i]) : 1.f);
             e.wishes++;
             e.count++;
@@ -100,6 +102,7 @@ void Store::foresee(const int* expert, int count) {
         later.clear();
         for (int e : hopes) {
             entry[size_t(e)].hope = true;
+            ask(e);
             if (entry[size_t(e)].state != OUT) continue;
             if (source && !source->has(e))
                 absent.push_back(e); // a reader would have to wait for the network
@@ -140,7 +143,7 @@ const uint8_t* Store::take(int id, bool more) {
             fail("cannot read the experts from the weight file");
         }
     }
-    return place(e.frame);
+    return where(id);
 }
 
 void Store::drop(int id, bool more) {
@@ -163,7 +166,10 @@ void Store::clear(int tokens) {
         failed = false;
         trouble.clear();
     }
-    for (int id : first) entry[size_t(id)].state = OUT;
+    for (int id : first) {
+        entry[size_t(id)].state = OUT;
+        if (base) gone.push_back(id); // perhaps it had to leave a moment ago, see leave()
+    }
     first.clear();
     later.clear();
     hopes.clear();
@@ -234,6 +240,54 @@ void Store::breathe() {
     }
 }
 
+static uint32_t milliseconds() {
+    using namespace std::chrono;
+    return uint32_t(duration_cast<std::chrono::milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+// An expert is needed. If the file is mapped, the system may have dropped those that were not used for a while: then
+// it has to be read again. Called with the lock.
+void Store::ask(int id) {
+    if (!base) return;
+    Entry& e = entry[size_t(id)];
+    const uint32_t now = milliseconds();
+    if (e.state == IN && !e.pins && now - e.seen > 1000) {
+        char there = 1;
+        if (!mincore(const_cast<uint8_t*>(where(id)), size_t(PAGE), &there) && !(there & 1)) evict(id);
+    }
+    e.seen = now;
+}
+
+// The pages of those that were replaced leave the memory.
+void Store::leave(std::unique_lock<std::mutex>& g) {
+    while (!gone.empty()) {
+        const int id = gone.back();
+        gone.pop_back();
+        const Entry& e = entry[size_t(id)];
+        if (e.state != OUT) continue; // it is back already
+        const size_t n = e.size * size_t(PAGE);
+        g.unlock();
+        msync(const_cast<uint8_t*>(base) + files[id].at(), n, MS_INVALIDATE);
+        g.lock();
+    }
+}
+
+// Reads an expert into its place.
+void Store::bring(int id) {
+    const ExpertFile& f = files[id];
+    const size_t n = (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE);
+#ifdef __APPLE__
+    if (base) {
+        radvisory wanted{off_t(f.at()), int(n)};
+        fcntl(file, F_RDADVISE, &wanted);
+        const uint8_t* const p = where(id);
+        for (size_t i = 0; i < n; i += size_t(PAGE)) *const_cast<const volatile uint8_t*>(p + i);
+        return;
+    }
+#endif
+    transfer(file, false, place(entry[size_t(id)].frame), n, f.at(), "cannot read the weight file");
+}
+
 // Gives back the memory of a free frame.
 void Store::empty(int i) {
     Frame& f = frame[size_t(i)];
@@ -274,7 +328,12 @@ void Store::evict(int id) {
     Entry& w = entry[size_t(id)];
     w.state = OUT;
     here--;
-    frame[size_t(w.frame)].expert = -1;
+    Frame& f = frame[size_t(w.frame)];
+    f.expert = -1;
+    if (base) {
+        used -= std::exchange(f.pages, 0);
+        gone.push_back(id);
+    }
     idle.push_back(w.frame);
     w.frame = -1;
 }
@@ -310,6 +369,7 @@ bool Store::lend(size_t bytes, Who who) {
             done.wait(g);
         }
     }
+    leave(g);
     return true;
 }
 
@@ -402,7 +462,10 @@ void Store::read() {
         try {
             while (!stop) {
                 if (!busy) breathe();
-                if (next(id, extra)) break;
+                const bool found = next(id, extra);
+                if (found) entry[size_t(id)].state = COMING;
+                leave(g);
+                if (found) break;
                 work.wait_for(g, std::chrono::seconds(1));
             }
         } catch (...) { // no memory
@@ -412,8 +475,7 @@ void Store::read() {
         }
         if (stop) return;
         Entry& e = entry[size_t(id)];
-        e.state = COMING;
-        uint8_t* p = place(e.frame);
+        const uint8_t* const p = where(id);
         const ExpertFile& f = files[id];
         const bool known = e.good;
         g.unlock();
@@ -427,8 +489,7 @@ void Store::read() {
                 break;
             }
             try {
-                transfer(file, false, p, (f.bytes + size_t(PAGE) - 1) / size_t(PAGE) * size_t(PAGE), f.at(),
-                         "cannot read the weight file");
+                bring(id);
                 ok = (known && !source) || check(id, p);
             } catch (...) {}
             if (!source) break;

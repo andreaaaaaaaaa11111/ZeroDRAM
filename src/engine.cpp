@@ -479,6 +479,14 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         file = Map(room({h.small, stop}));
         base = load(f.n, rest, file.p);
         front = Map(vectors);
+#if defined(__APPLE__)
+        if (E && !source) { // the buffer for experts consists of pages of the file, see Store
+            void* p = mmap(nullptr, size_t(h.bytes), PROT_READ, MAP_SHARED, f.n, 0);
+            need(p != MAP_FAILED, "cannot map the weight file");
+            distant.p = static_cast<uint8_t*>(p);
+            distant.n = size_t(h.bytes);
+        }
+#endif
     }
     // Every offset, count and group number is checked here once, so the kernels never leave the file.
     auto inside = [&](int64_t o, int64_t n, int64_t align) {
@@ -823,10 +831,10 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                     keep[size_t(c.piece)] = true;
                     kept += room(piece[size_t(c.piece)]);
                 }
-        if (E && (!shape || mixed)) ways = Map(size_t(h.layers * h.dim * (mixed ? 16 : 4)));
+        if (E && (!shape || mixed)) ways = Map(size_t(h.layers * h.dim * (mixed ? 20 : 4)));
         for (size_t i = 0; i < hybrid.size() && ways.n; i++) // gates that are half open
             for (size_t c = size_t(4 * h.dim), k = 0; k < c; k++)
-                reinterpret_cast<float*>(ways.p)[i * c + k] = .5f * float(hybrid[i].gate[1].w[k]);
+                reinterpret_cast<float*>(ways.p)[i * (c + size_t(h.dim)) + k] = .5f * float(hybrid[i].gate[1].w[k]);
         least += int64_t(kept + ways.n);
         const size_t routers = kept;
         double sum = 0, seen = 0;
@@ -981,7 +989,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     if (E) {
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
-        store.reset(new Store(copy, base, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
+        store.reset(new Store(copy, whole ? base : distant.p, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
                               Store::least(size_t(largest), threads), windows, rows,
                               [this](int e, const uint8_t* p) { return sound(e, p); }, std::move(source)));
     }

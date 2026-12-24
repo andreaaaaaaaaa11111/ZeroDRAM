@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+import hybrids
 import synthetic
 import zerodram as zd
 from zerodram import guesses
@@ -172,6 +173,32 @@ class Program(unittest.TestCase):
                         passes[name] += r['passes']
         self.assertLess(passes['good'], passes['bad'] * .75)
         self.assertLess(passes['second'], passes['bad'] * .9)
+
+    def test_guesses_in_a_line(self):
+        """Hybrid models can take only a few tokens back, and none from before a state that they have just made. So their
+        guesses follow each other, and the answers are those without any."""
+        path, other = str(self.dir / 'hybrid'), str(self.dir / 'other')
+        text = synthetic.tokenizer(np.random.default_rng(3))[0]
+        hybrids.hybrid(path, 2, calm=True, text=text)
+        hybrids.hybrid(other, 3, calm=True, text=text)
+        want = []
+        with zd.Model(path) as m:
+            for q, o in self.questions:
+                ids = write(m, q, float(o[1]), int(o[3]), 100)
+                want.append(m.decode(ids[len(m.chat([dict(role='user', content=q)])):]))
+        # A model that knows as much as the large one is right except where chance chooses.
+        for draft, *limit in ((None,), (path,), (path, '--memory', '3'), (path, '--memory', '3', '--threads', '5'), (other,)):
+            tokens = passes = guessed = right = 0
+            for (q, options), text in zip(self.questions, want):
+                with self.subTest(q, limit=limit, draft=draft and Path(draft).name):
+                    r = json.loads(call('run', path, '--json', '--max-tokens', '100', '--context', '300', *options, *limit,
+                                        *(['--draft', draft] if draft else []), q).stdout)
+                    self.assertEqual(r['text'], text)
+                    tokens, passes = tokens + r['tokens'], passes + r['passes']
+                    guessed, right = guessed + r['guessed'], right + r['right']
+            if draft == path and limit:
+                self.assertLess(right, guessed)
+                self.assertLess(passes, tokens - 40)
 
 
 if __name__ == '__main__':

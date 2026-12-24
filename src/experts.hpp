@@ -3,6 +3,10 @@
 // pages that an expert needs take memory: nothing has to move, and a frame that gets a larger expert keeps its pages.
 // While there is room and no pass waits for the disk, the experts come that are used most in all kinds of texts. If the
 // system runs out of memory, the buffer gives a part back.
+//
+// On a Mac the experts are not copied: the buffer decides which parts of the mapped file are in memory. To the system these
+// are pages of a file, which it can drop. It keeps a third of its memory for those, more than for its programs, and the pages
+// of a program would be packed, although experts do not get smaller.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
@@ -18,9 +22,10 @@ uint32_t checksum(const uint8_t* p, size_t n);
 
 class Store {
 public:
-    // layer: experts of a layer. size: bytes of the buffer. 0: the file is mapped, and offset 0 is at `mapped`. least,
-    // views, rows: bytes of it that must stay, and those that only these may borrow. test: is this expert undamaged? origin:
-    // of a file that is not complete, else null. Then there must be a buffer.
+    // layer: experts of a layer. size: bytes of the buffer. 0: all experts may be in memory. mapped: offset 0 of the file, if
+    // it is mapped. Else the buffer has copies. least, views, rows: bytes of it that must stay, and those that only
+    // these may borrow. test: is this expert undamaged? origin: of a file that is not complete, else null. Then there must be
+    // a buffer with copies.
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
           size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin);
     ~Store();
@@ -89,6 +94,7 @@ private:
     struct Entry {
         std::atomic<State> state{OUT};
         std::atomic<bool> good{false}; // its checksum was right
+        uint32_t seen = 0;  // the last use, in milliseconds
         bool hope = false;  // foreseen, and its layer has not come yet
         uint8_t count = 0;  // of the passes that used it
         uint16_t pins = 0, wishes = 0;
@@ -112,11 +118,16 @@ private:
     static size_t pages(size_t bytes) { return (bytes + size_t(SPARE) + size_t(PAGE) - 1) / size_t(PAGE); }
 
     uint8_t* place(int f) const { return buffer.p + size_t(f) * width * size_t(PAGE); }
+    // Where the weights of an expert that has a frame are.
+    const uint8_t* where(int id) const { return base ? base + files[id].at() : place(entry[size_t(id)].frame); }
 
     // Whom a new expert may replace: nobody, those that the pass does not need, or everybody who is not in use.
     enum Claim { NOBODY, IDLE, ANYBODY };
 
     void empty(int f);
+    void leave(std::unique_lock<std::mutex>&);
+    void ask(int id);
+    void bring(int id);
     int worst() const;
     void evict(int id);
     bool reserve(int id, Claim);
@@ -134,6 +145,7 @@ private:
     Map buffer;
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
+    std::vector<int> gone; // experts whose pages must leave the memory, if the file is mapped
     size_t width = 0, all = 0, used = 0; // pages of a frame, of the buffer, and those that take memory
     size_t floor = 0;                    // of `all`, never lent
     size_t part[3]{}, lent[3]{};         // pages that only these borrow, and what they have now

@@ -385,6 +385,7 @@ void Scheduler::foresee(Plan& p) const {
         std::pop_heap(next.begin(), next.end(), later);
         const Next x = next.back();
         next.pop_back();
+        if (p.line && x.g.after + 1 != int(p.guess.size())) continue;
         p.guess.push_back(x.g);
         const int last = int(p.guess.size());
         if (x.depth < p.deep && last < p.most) follow(last - 1, x.g.all, x.at, x.match, x.depth);
@@ -579,11 +580,12 @@ void Scheduler::pass() {
         for (Seat* s : writers) {
             // A guess needs a row and, if it is right, a place in the answer.
             const int deep = std::min(DEEP, s->answer->o.limit - s->answer->numbers.written - 1),
-                      most = !s->answer->o.guess || deep < 1 || m->shape // files of kinds 3 and 4 cannot take rows back
+                      back = m->shape ? s->session->past->back() : TREE, // some conversations cannot take many rows back
+                      most = !s->answer->o.guess || deep < 1
                                  ? 0
-                                 : std::max(0, std::min({TREE, wide, room / int(writers.size()) - 1,
+                                 : std::max(0, std::min({back, wide, room / int(writers.size()) - 1,
                                                          limits.context - int(s->tokens.size())}));
-            Plan p{s, most, deep, 0, {}};
+            Plan p{s, most, deep, 0, m->shape != nullptr, {}};
             if (most) foresee(p);
             if (draft && (p.guess.empty() || p.guess[0].right < s->chance(1, .7) - .1))
                 p.write = std::min({most, deep, AHEAD});
