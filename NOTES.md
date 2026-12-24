@@ -311,3 +311,23 @@ parts.sh FILE FOLDER: parts for a download through the browser, with their SHA-2
 * laps.py puts stop watches into a layer. Real layer 0 on the Xeon (8 threads): 5.7 ms per token, 3.5 of them for the 7 experts, .4 b, .6 o, .4 x, .3 attention, .3 mixing
   of the branches. Synthetic layers of the real size on the M4 (4 threads): 3.7 ms per layer. So 43 layers take about 160 ms per token on the M4: with little
   memory the disk decides (about 1.5 GB per token).
+
+## Dec 24, morning: speed of the engine (2.2, branch deep)
+
+### Where the time goes, 30B on the M4, everything in memory, 8 threads
+
+* 2.1: 31.2 ms per token. Stop watches in a copy of the tree (`$S/big/try/prof.sh`), kernels alone (`micro.cpp`), instructions of the loops (`count.py`).
+* With a memory limit every matrix was split into pieces of 512 KB, also those that stay: 1,800 jobs per token, the threads waited for each other. Neighbours
+  that stay are one piece now. Also saves the padding between them.
+* Routers of the next three layers: layers x panels tasks instead of 3. Head: 8 parts per thread instead of 4.
+* clang turns `vbslq_u8` with a constant mask into and/and/orr (3 instructions instead of 1) inside of loops, also with an opaque mask, because it moves the NOT
+  out of the loop. Inline assembly `bif`: 25 % less time for all blocks with 3 bits or more (3.85 to 2.87 ns per block).
+* Result, bench with 9,000 MB: 8 threads 29.0 to 20.6 ms, 4 threads 34.5 to 27.2, 1 thread 100 to 79. The memory traffic is 60 to 80 GB/s now, near the limit
+  of the M4. What is left: experts 8.6 ms, attention in 3.9, head 2.8, attention out 2.5, serial 1.3, attention 1.3, foresee .8, routers .25.
+* No gain: prefetch instructions, four 2-bit numbers per lookup for B = 2 (1.5 % with one thread, nothing with four).
+
+### Memory that waits for long prompts
+
+* A pass with many rows needs up to 176 MB (4,096 rows, 8 threads) of the limit, and one with a few rows nothing of it. It was reserved all the time.
+  Now the experts have it, and a long pass borrows it back (`borrow`, `loan`, Store::ROWS). Three kinds of borrowers, each leaves the parts of the later ones,
+  so a long pass can never fail because of a conversation.
