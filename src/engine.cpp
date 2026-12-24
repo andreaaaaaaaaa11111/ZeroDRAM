@@ -557,16 +557,16 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         o.m[3 + d.parts] = matrix(y.m[3 + d.parts], D, E, 0, lead);
         int64_t spot = y.half;
         const auto half = [&](int64_t n) {
-            const int64_t o = std::exchange(spot, spot + 2 * n);
-            inside(o, 2 * n, 2);
-            numbers(at<float16_t>(o), n);
-            return at<float16_t>(o);
+            const int64_t p = std::exchange(spot, spot + 2 * n);
+            inside(p, 2 * n, 2);
+            numbers(at<float16_t>(p), n);
+            return at<float16_t>(p);
         };
         const auto full = [&](int64_t n) {
-            const int64_t o = std::exchange(spot, spot + 4 * n);
-            inside(o, 4 * n, 4);
-            numbers(at<float>(o), n);
-            return at<float>(o);
+            const int64_t p = std::exchange(spot, spot + 4 * n);
+            inside(p, 4 * n, 4);
+            numbers(at<float>(p), n);
+            return at<float>(p);
         };
         for (auto& v : o.mix) v = half(Deep::BRANCHES * D * Deep::MIX);
         for (auto* v : {&o.n1, &o.z1, &o.n2, &o.z2}) *v = half(D);
