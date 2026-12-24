@@ -2,6 +2,7 @@
 #include "session.hpp"
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 
 namespace zd {
 namespace {
@@ -263,6 +264,7 @@ void Scheduler::admit() {
         a->numbers.reused = int(same);
         a->fed.store(int(same), std::memory_order_relaxed);
         s->answer = a;
+        s->waits = std::any_of(seat.begin(), seat.end(), [&](auto& o) { return o->answer && o->waits; });
         if (!ok) finish(*s, Answer::FAILED, zd_error());
         // Idle conversations are forgotten, the oldest first, when all together are too large.
         for (;;) {
@@ -276,6 +278,23 @@ void Scheduler::admit() {
             seat.erase(seat.begin() + int64_t(oldest));
         }
     }
+}
+
+// If a pass had no room for its conversations, those that are idle go, and it can start again. If there are none, the
+// answer that began last waits until the others have finished.
+bool Scheduler::less() {
+    if (std::strcmp(zd_error(), NO_ROOM)) return false;
+    if (std::erase_if(seat, [](auto& s) { return !s->answer; })) return true;
+    Seat* last = nullptr;
+    int active = 0;
+    for (auto& s : seat)
+        if (!s->waits) {
+            active++;
+            if (!last || s->answer->start > last->answer->start) last = s.get();
+        }
+    if (active < 2 || zd_truncate(last->session, 0)) return false;
+    last->fed = 0;
+    return last->waits = true;
 }
 
 // A size without a measurement is judged by the nearest one that has one. If weights come from the disk, more rows are
@@ -495,6 +514,14 @@ void Scheduler::pass() {
         std::vector<int> spot{};     // where the best tokens after a row are in `found`, -1: they were not looked up
     };
 
+    Seat* turn = nullptr;
+    bool busy = false;
+    for (auto& s : seat)
+        if (s->answer) {
+            busy |= !s->waits;
+            if (s->waits && (!turn || s->answer->start < turn->answer->start)) turn = s.get();
+        }
+    if (turn && !busy) turn->waits = false;
     std::vector<Seat*> writers, readers;
     for (auto& s : seat)
         if (s->answer) {
@@ -502,6 +529,7 @@ void Scheduler::pass() {
                 finish(*s, Answer::CANCELLED);
                 continue;
             }
+            if (s->waits) continue;
             (s->tokens.size() - s->fed == 1 ? writers : readers).push_back(s.get());
         }
     if (writers.empty() && readers.empty()) return;
@@ -531,12 +559,13 @@ void Scheduler::pass() {
         const int n = int(std::min<size_t>(s.tokens.size() - s.fed, LONG));
         piece.push_back({&s, 0, n, n, nullptr});
         arrange();
-        s.answer->numbers.passes++;
         if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit)) {
+            if (less()) return;
             const bool quit = __atomic_load_n(&s.answer->quit, __ATOMIC_RELAXED);
             finish(s, quit ? Answer::CANCELLED : Answer::FAILED, zd_error());
             return;
         }
+        s.answer->numbers.passes++;
         s.fed += size_t(n);
         s.answer->fed.store(int(s.fed), std::memory_order_relaxed);
     } else {
@@ -590,7 +619,6 @@ void Scheduler::pass() {
         arrange();
         for (auto& p : piece) {
             p.tree = p.plan && !p.plan->chain();
-            p.s->answer->numbers.passes++;
             for (int i = 0; i < p.count; i++) {
                 const size_t j = size_t(p.first + i);
                 const int row = i - (p.count - p.rows);
@@ -602,12 +630,14 @@ void Scheduler::pass() {
         }
         const double start = now();
         if (zd_run_tree(lane.data(), parent.data(), int(lane.size()))) {
+            if (less()) return;
             const std::string e = zd_error();
             for (auto& p : piece) finish(*p.s, Answer::FAILED, e.c_str());
             return;
         }
         spent = now() - start;
         for (auto& p : piece) {
+            p.s->answer->numbers.passes++;
             p.s->fed += size_t(p.given);
             if (p.s->answer) p.s->answer->fed.store(int(p.s->fed), std::memory_order_relaxed);
         }
@@ -777,6 +807,7 @@ void Scheduler::restart(Seat& s) {
 void Scheduler::finish(Seat& s, Answer::State state, const char* error) {
     std::shared_ptr<Answer> a = std::move(s.answer);
     s.answer = nullptr;
+    s.waits = false;
     s.tokens.resize(std::min(s.fed, s.tokens.size()));
     s.keep(s.tokens.size());
     s.used = ++clock;

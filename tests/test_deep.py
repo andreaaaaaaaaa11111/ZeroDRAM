@@ -1,6 +1,8 @@
 """Models with the layers of DeepSeek V4 (files of kind 3): four branches, older vectors for 4 or 128 tokens."""
+import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +10,8 @@ import numpy as np
 import synthetic
 import zerodram as zd
 from test_engine import WAYS, largest_error, opened, same, tokens
+from test_server import Server
+from zerodram.text import deepseek, named
 
 
 class Deep(unittest.TestCase):
@@ -103,6 +107,32 @@ class Deep(unittest.TestCase):
             self.assertEqual(len(s), 40)
             s.rewind(39)
             self.assertTrue(same(s.append(ids[39:40]), want))
+
+    def test_server(self):
+        """Conversations that are idle give their memory to others. The answers are those without a limit."""
+        rng = np.random.default_rng(6)
+        _, texts, merges = synthetic.tokenizer(rng, vocab=1024, missing=0, modern=True)
+        names = [(len(texts) + i, s, i < 3) for i, s in enumerate((
+            '<｜begin▁of▁sentence｜>', '<｜end▁of▁sentence｜>', '<｜▁pad▁｜>', '<think>', '</think>', '<｜User｜>', '<｜Assistant｜>'))]
+        text = named(texts, merges, names, frames=deepseek(names[0][1], names[1][1]), rules=2)
+        path = str(self.model(seed=6, positions=4096, text=text))
+        with zd.Model(path, 1, 0, 1) as m:
+            least, one = m.stats()['least'] // 1_000_000 + 1, len(m.encode('Tell me more. '))
+        ask = [Server.ask(f'{i} ' + 'Tell me more. ' * ((2500 + 400 * (i % 4)) // one), temperature=0, max_tokens=20) for i in range(8)]
+        got = []
+        for options in ((), ('--memory', str(least), '--sessions', '3')):
+            Server.model = path
+            process = Server.start(*options)
+            try:
+                answers = [Server.call(a) for a in ask]
+                with ThreadPoolExecutor(2) as pool:
+                    answers += pool.map(Server.call, ask[:4])
+            finally:
+                process.terminate()
+                log = process.communicate(timeout=20)[1]
+            self.assertEqual([s for s, _ in answers], [200] * len(answers), (answers, log))
+            got.append([json.loads(a)['choices'][0]['message']['content'] for _, a in answers])
+        self.assertEqual(*got)
 
 
 if __name__ == '__main__':

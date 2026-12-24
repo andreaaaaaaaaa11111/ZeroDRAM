@@ -68,7 +68,7 @@ struct Past {
         Store* store;
 
         Block(size_t bytes, Store* from) : store(from) {
-            need(!store || store->lend(bytes), "the conversation does not fit into the memory limit");
+            need(!store || store->lend(bytes), NO_ROOM);
             try {
                 data = Map(bytes);
             } catch (...) {

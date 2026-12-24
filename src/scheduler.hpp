@@ -124,6 +124,7 @@ private:
         size_t fed = 0;                 // so many tokens are in the cache
         uint64_t used = 0;              // when it was used
         std::shared_ptr<Answer> answer; // the one that is being written, if any
+        bool waits = false;             // until the others have finished, as there is no room beside them
         zd_session* aid = nullptr;      // the session of the draft model
         size_t aided = 0;               // and its tokens
         // Guesses are copies from the conversation (kind 0), tokens of the draft model (1) or of the table (2). ease:
@@ -195,6 +196,7 @@ private:
     Limits limits;
     int64_t unit = 0;
     std::vector<std::unique_ptr<Seat>> seat;
+    bool less();
     uint64_t clock = 0;
     zd_model* draft;
     // Seconds of a pass with 1, 2, 3, 4, up to 6, 8, 12, 16, .. 256 rows, of a pass of the draft model, and for the choice

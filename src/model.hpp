@@ -372,6 +372,7 @@ struct zd_model {
 };
 
 // zd_open_gpu is this for one conversation at a time. gpu -1: none.
+inline constexpr const char* NO_ROOM = "the conversation does not fit into the memory limit";
 zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks, int gpu = -1,
                      int64_t gpu_memory = 0);
 // The smallest possible limit, without reading the weights.
