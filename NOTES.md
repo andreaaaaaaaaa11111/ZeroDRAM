@@ -556,3 +556,16 @@ older pass makes the reader ask again. Way to look for such things: 404 instead 
 Qwen4 also runs with less than the 3 GB that the texts named as the least: 5.5 tokens per second with 2 GB, 1.5 with 1 GB. Below about 1.3 GB the weights that
 every token needs do not fit: 1.4 GB are read for every token. The engine accepts limits from 384 MB (1.2 tokens per second for a short answer).
 Idea for 3.1: at 1 GB the attention, the recurrence and the routers could get the memory first, the experts only what remains, or fewer rows per pass.
+
+## 3.0.1: tables, and what a real conversation showed (Dec 25, 00:30)
+
+* The first long conversation of a user in the app (a spreadsheet with a quiz, Qwen4) showed three faults of tables: no blank line between a line of text and the
+  table (Qwen4 writes that often) left it as text; `overflow-wrap: anywhere` of the text is inherited by the cells, and an automatic table layout then makes
+  columns one letter wide; the last row's line and `---` right below looked like an empty row. The page had tests for tables, but only with blank lines, and
+  nobody had looked at a table with nine columns. The check that finds it: one `Range` per word of every cell, more than one line box means broken (24 before, 0 after).
+* The README's example for curl had no `Content-Type` and got HTTP 415. Idea for 3.1: a test that takes the examples out of both READMEs and runs them.
+* `test_pressure` failed once on GitHub's Intel Mac (6,804,480 held, less than 5,783,859 wanted), and passed twice with the same code. `zd_press` moves the clock of
+  the store by itself, but the real watcher goes on next to it; on a machine that needs 936 s for the tests it may report "no pressure" in between. For 3.1:
+  the watcher should rest after the first call of `zd_press`.
+* GitHub had no Mac with an Apple chip for two hours ("not acquired by Runner"): such a job counts as cancelled, and the whole run as failed.
+* Not cleaned up on the Mac: `ZeroDRAM-v0.9.2-Quantum.zip` cannot be made online-only while iCloud is busy.
