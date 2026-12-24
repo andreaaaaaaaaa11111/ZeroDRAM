@@ -26,8 +26,8 @@ with zd.Model('/content/words.zdram', 1) as m:
     known = [i for i in range(0x110000) if unicodedata.category(chr(i)) not in ('Cn', 'Cs', 'Co')]
     everything = ''.join(map(chr, rng.permutation(known)))
     texts += [everything[i:i + 1000] for i in range(0, len(everything), 1000)]
-    texts += [t.decode(errors='ignore') for t in ranks]
-    texts += [''.join(rng.choice(texts[-248044:], 3)) for _ in range(20000)]
+    words = [t.decode(errors='ignore') for t in ranks]
+    texts += words + [''.join(words[i] for i in some) for some in rng.integers(0, len(words), (20000, 3))]
     count, wrong, start, spent = 0, 0, time.time(), 0
     for s in texts:
         a = tik.encode(s, disallowed_special=())
