@@ -882,7 +882,7 @@ def against(files, o):
     T, new, names = k['length'], torch.as_tensor(new.astype('i8'), device=dev), k['names'][:o.most or None]
     ids, order = k['ids'][:len(names) * T].to(dev), k['order'].to(dev)
     first = files('head.weight')[:, order], files('norm.weight')[order]
-    scores = compress.engine(o.file, new[ids].view(-1, T).cpu().numpy(), 0)
+    scores = compress.engine(o.file, new[ids].view(-1, T).cpu().numpy(), o.skip)
     compress.compare(first, lambda r: scores(r)[:, new], Net(files.config, T), k['original'].to(dev), None, ids, names)
 
 
@@ -917,6 +917,7 @@ def main():
     p.add_argument('--keep', help='the last states of the test texts, written by run and read by compare')
     p.add_argument('--file', help='compare: the file')
     p.add_argument('--most', type=int, default=0, help='compare: only so many texts')
+    p.add_argument('--skip', type=float, default=0, help='compare: the engine leaves out experts with a smaller part')
     p.add_argument('--out', help='the file')
     p.add_argument('--share', type=float, default=0, help='experts with a smaller part in a result are left out')
     p.add_argument('--positions', type=int, default=65536, help='longest conversation')
