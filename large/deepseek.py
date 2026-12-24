@@ -4,6 +4,7 @@
     deepseek.py statistics MODEL --data TEXTS.npz --statistics FILE.pt
     deepseek.py run MODEL --data TEXTS.npz --statistics FILE.pt --parts FOLDER
     deepseek.py join MODEL --parts FOLDER --out FILE.zdram
+    deepseek.py compare MODEL --keep FILE.pt --file FILE.zdram            the engine against the original, --keep: from run
 
 The states of all texts are in main memory (100 GB), the weights of two layers and what the experts of a layer need are on
 the GPU (70 GB). Finished layers stay in the folder: a run that has ended early goes on after the last one of them."""
@@ -822,6 +823,9 @@ def run(files, S, train, test, names, o):
         f'{time.time() - start:.0f} s')
     if count == net.count:
         a, b = (torch.cat([ends(up_(Z[t])) for t in CH if t.start >= Nt]) for Z in (X, Y))
+        if o.keep:
+            torch.save(dict(ids=ids[Nt:].cpu(), names=list(names), length=T, order=resid.cpu(), original=a.cpu(),
+                            file=b.cpu()), o.keep)
         compress.compare(*[[x.to(dev) for x in y] for y in tables], net, a, b, ids[Nt:], names)
     if out:
         out.last.result()
@@ -864,15 +868,28 @@ def join(o):
     log(f'{o.out}: {size / 1e9:.2f} GB, {time.time() - start:.0f} s')
 
 
+def against(files, o):
+    """What the engine answers with the finished file, against the original."""
+    from zerodram.text import from_deepseek
+    k, (_, new) = torch.load(o.keep), from_deepseek(f'{o.model}/tokenizer.json')
+    T, new, names = k['length'], torch.as_tensor(new.astype('i8'), device=dev), k['names'][:o.most or None]
+    ids, order = k['ids'][:len(names) * T].to(dev), k['order'].to(dev)
+    first = files('head.weight')[:, order], files('norm.weight')[order]
+    scores = compress.engine(o.file, new[ids].view(-1, T).cpu().numpy(), 0)
+    compress.compare(first, lambda r: scores(r)[:, new], Net(files.config, T), k['original'].to(dev), None, ids, names)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0],
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    p.add_argument('what', choices=['check', 'statistics', 'run', 'join'])
+    p.add_argument('what', choices=['check', 'statistics', 'run', 'join', 'compare'])
     p.add_argument('model', help='folder of the original')
     p.add_argument('--data', help='texts of texts.py')
     p.add_argument('--length', type=int, default=1024, help='tokens of a text')
     p.add_argument('--tests', type=int, default=2, help='texts of every kind for the test')
     p.add_argument('--exam', type=int, default=24, help='texts with exam questions for the test')
+    p.add_argument('--after', type=int, default=0, help='the test takes other texts than the first ones of every kind, and '
+                                                        'leaves out six times as many exam texts')
     p.add_argument('--layers', type=int, default=0, help='stop after so many layers')
     p.add_argument('--statistics', help='file of the statistics')
     p.add_argument('--rows', type=int, default=1024, help='sample texts, a multiple of 16. 64 are enough for the '
@@ -890,6 +907,9 @@ def main():
     p.add_argument('--correct', type=float, default=1, help='share of the earlier errors that a layer corrects')
     p.add_argument('--group', type=int, default=16, help='experts at the same time')
     p.add_argument('--every', type=int, default=1, help='layers between tests')
+    p.add_argument('--keep', help='the last states of the test texts, written by run and read by compare')
+    p.add_argument('--file', help='compare: the file')
+    p.add_argument('--most', type=int, default=0, help='compare: only so many texts')
     p.add_argument('--out', help='the file')
     p.add_argument('--share', type=float, default=0, help='experts with a smaller part in a result are left out')
     p.add_argument('--positions', type=int, default=65536, help='longest conversation')
@@ -900,10 +920,14 @@ def main():
     if o.what == 'join':
         return join(o)
     torch.backends.cuda.matmul.allow_tf32 = True
-    files, data = Files(o.model), np.load(o.data)
+    files = Files(o.model)
     answers(files)
+    if o.what == 'compare':
+        return against(files, o)
+    data = np.load(o.data)
     names = data['names']
-    pick = [i for i, x in enumerate(names) if list(names[:i]).count(x) < (o.exam if x == 'mmlu' else o.tests)]
+    place = [list(names[:i]).count(x) - (6 * o.after if x == 'mmlu' else o.after) for i, x in enumerate(names)]
+    pick = [i for i, x in enumerate(names) if 0 <= place[i] < (o.exam if x == 'mmlu' else o.tests)]
     test, names = data['test'][pick, :o.length], names[pick]
     if o.what == 'check':
         return check(files, test, names, o.layers)
