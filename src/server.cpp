@@ -487,10 +487,11 @@ private:
         if (at == "/library" && post) fetch(body(r));
         if (at == "/library" && (get || post)) return json(house.library.describe());
         if (at == "/read" && post) return read(r);
+        const bool tokens = at == "/engine/tokens";
         if (at == "/" || at == "/engine" || at == "/engine/models" || at == "/library" || at == "/read" ||
-            (at == "/health" || at == "/v1/models" || at == "/engine/experts" ? !get : (chat || text) && !post))
+            (at == "/health" || at == "/v1/models" || at == "/engine/experts" ? !get : (chat || text || tokens) && !post))
             throw Refusal{405, get ? "use POST" : "use GET"};
-        if (!chat && !text && at != "/health" && at != "/v1/models" && at != "/engine/experts")
+        if (!chat && !text && !tokens && at != "/health" && at != "/v1/models" && at != "/engine/experts")
             throw Refusal{404, "unknown address"};
         const Json j = post ? body(r) : Json();
         const std::shared_ptr<Host> h = house.get();
@@ -505,7 +506,45 @@ private:
             if (h->model->store) h->model->store->map(reinterpret_cast<uint8_t*>(o.data()));
             return line.reply(200, "application/octet-stream", o, keep);
         }
+        if (tokens) return json(count(*h, j));
         return answer(*h, j, chat, keep);
+    }
+
+    // The messages of a request.
+    static std::vector<Message> conversation(const Json& j) {
+        const Json* v = j.get("messages");
+        if (!v || v->type != Json::LIST || v->list.empty()) throw Refusal{400, "messages must be a list"};
+        std::vector<Message> talk;
+        for (auto& x : v->list) {
+            const Json* r = x.get("role");
+            talk.push_back({r ? r->text == "developer" ? "system" : r->text : "", content(x.get("content"))});
+        }
+        return talk;
+    }
+
+    static bool thinks(const Json& j) {
+        const Json* effort = j.get("reasoning_effort");
+        return effort && effort->type == Json::TEXT && effort->text != "none";
+    }
+
+    // How many tokens some texts have, and a conversation as the model gets it before it answers.
+    std::string count(Host& host, const Json& j) {
+        const Text& t = host.model->text;
+        std::string o = "{";
+        if (j.get("messages"))
+            o += "\"prompt_tokens\":" + std::to_string(t.prompt(conversation(j), thinks(j), false).size()) + ",";
+        o += "\"tokens\":[";
+        if (const Json* v = j.get("texts")) {
+            if (v->type != Json::LIST) throw Refusal{400, "texts must be a list"};
+            std::vector<int64_t> ids;
+            for (auto& x : v->list) {
+                if (x.type != Json::TEXT) throw Refusal{400, "texts must be a list of texts"};
+                ids.clear();
+                t.encode(x.text, false, ids);
+                o += (o.back() == '[' ? "" : ",") + std::to_string(ids.size());
+            }
+        }
+        return o + "]}";
     }
 
     std::string engine() {
@@ -523,7 +562,8 @@ private:
                yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
                yes(h ? h->chosen : !s.memory) + trade + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
-               "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
+               "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," +
+               n("longest", h ? h->scheduler->longest() : 0) + "," + n("sessions", s.limits.sessions) +
                ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
                quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
                (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";
@@ -644,21 +684,14 @@ private:
             if (const Json* v = j.get(k);
                 v && !(v->type == Json::BOOL && !v->yes) && !(v->type == Json::LIST && v->list.empty()))
                 throw Refusal{400, std::string(k) + " is not supported"};
-        const Json *so = j.get("stream_options"), *user = j.get("user"), *effort = j.get("reasoning_effort");
+        const Json *so = j.get("stream_options"), *user = j.get("user");
         const auto yes = [](const Json* v) { return v && v->yes; };
         const bool stream = yes(j.get("stream")), usage = so && yes(so->get("include_usage")),
-                   progress = so && yes(so->get("include_progress")),
-                   think = effort && effort->type == Json::TEXT && effort->text != "none";
+                   progress = so && yes(so->get("include_progress")), think = thinks(j);
         bool more = chat && yes(j.get("continue_final_message"));
         std::vector<int64_t> prompt;
         if (chat) {
-            const Json* v = j.get("messages");
-            if (!v || v->type != Json::LIST || v->list.empty()) throw Refusal{400, "messages must be a list"};
-            std::vector<Message> talk;
-            for (auto& x : v->list) {
-                const Json* r = x.get("role");
-                talk.push_back({r ? r->text == "developer" ? "system" : r->text : "", content(x.get("content"))});
-            }
+            const std::vector<Message> talk = conversation(j);
             more = more && talk.back().role == "assistant";
             prompt = m->text.prompt(talk, think, more);
         } else {

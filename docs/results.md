@@ -563,6 +563,21 @@ On the MacBook Air a server that stays open answers the eight questions of `benc
 * While another program read a large file at about 2 GB per second, it wrote 6.6 to 6.8 tokens per second with a limit of 8 GB.
 * A text of 4,131 tokens and a question about it: the first token came after 22.0 s, and after 0.7 s if the model had read the text before.
 
+Version 3.1 reads long texts faster. The same text on one night, 3.0.1 and 3.1 with the same file
+([large-document-v3.1.0.jsonl](../results/raw/large-document-v3.1.0.jsonl), `bench/document.py`):
+
+| version | limit | first token, text and question at once | the text alone | first token, text read before | tokens per second then |
+| --- | --- | --- | --- | --- | --- |
+| 3.1 | 8 GB | 15.8 s | 15.9 s | 0.6 s | 24.2 |
+| 3.0.1 | 8 GB | 21.1 s | 20.6 s | 0.5 s | 24.6 |
+| 3.1 | 4 GB | 20.6 s | 20.6 s | 1.4 s | 11.7 |
+| 3.0.1 | 4 GB | 23.2 s | 23.2 s | 1.4 s | 12.5 |
+| 3.1 | 2 GB | 24.4 s | 24.3 s | 2.1 s | 5.1 |
+| 3.0.1 | 2 GB | 24.7 s | 24.0 s | 2.1 s | 5.1 |
+
+The speed of writing is the same: with the eight questions of `bench/open.py` 26.8 tokens per second with 8 GB and 15.1 with 4 GB, and 27.0 and
+14.9 with 3.0.1 ([large-open-v3.1.0.jsonl](../results/raw/large-open-v3.1.0.jsonl)).
+
 ## Linux
 
 The workflow `.github/workflows/weights.yml` makes the exact 135M files on new virtual machines of GitHub

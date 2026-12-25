@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 import hybrids
+import test_server
 import zerodram as zd
 from test_deep import crowd, history, numbers, text
 from test_engine import WAYS, largest_error, opened, prefers, same, tokens
@@ -140,6 +141,60 @@ class Hybrid(unittest.TestCase):
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))
+
+    def test_where_a_text_goes_on(self):
+        """Many texts begin alike. The conversation that can go back there is used, not the one that has most in common."""
+        path, Server = self.model(seed=6, positions=4096, text=text(6)), test_server.Server
+        with zd.Model(path, 1) as m:
+            one = len(m.encode('Tell me more. '))
+        begin, more, long = ('Tell me more. ' * (n // one) for n in (600, 100, 500))
+        Server.model = str(path)
+        process = Server.start()
+        try:
+            def ask(end, **k):
+                r = Server.json(dict(prompt=begin + end, max_tokens=5, temperature=0, **k), '/v1/completions')
+                return r['choices'][0]['text'], r['usage']['prompt_tokens'], r['usage']['prompt_tokens_details']['cached_tokens']
+            length = ask('')[1]
+            for i in 1, 2:
+                ask('?' + long * i)  # after that, this one has only the states of its last two ends
+            self.assertEqual(ask('?' + more * 2 + '!')[2], 0)
+            self.assertEqual(ask('')[2], 0)
+            got, _, cached = ask('?' + more + '.')
+            self.assertGreater(cached, length - 64)
+            self.assertLessEqual(cached, length)
+            self.assertEqual(ask('?' + more + '.', user='new')[::2], (got, 0))
+        finally:
+            process.terminate()
+            process.communicate(timeout=20)
+
+    def test_memory_decides_the_length(self):
+        """These conversations are never in a temporary file. The server says how long one can be, and that much does fit."""
+        path, Server = self.model(seed=6, positions=32768, text=text(6)), test_server.Server
+        with zd.Model(path, 1) as m:
+            one = len(m.encode('Tell me more. ' * 9)) - len(m.encode('Tell me more. ' * 8))
+        Server.model, lengths = str(path), []
+        for more in None, 0, 2, 4:
+            process = Server.start(*[] if more is None else ['--memory', f'{least + more:.3f}'])
+            try:
+                now = Server.json(None, '/engine', 'GET')['settings']
+                self.assertEqual(now['context'], now['longest'])
+                least = now['least'] / 1e6 + .001
+                lengths.append(now['longest'])
+                many = now['longest'] // one
+                self.assertEqual(Server.call(dict(prompt='Tell me more. ' * (many + 1), max_tokens=1), '/v1/completions')[0], 400)
+                if more is None:
+                    continue
+                for i in 3, 2:  # with the states of two ends
+                    usage = Server.json(dict(prompt='Tell me more. ' * (many - i), max_tokens=9999, temperature=0), '/v1/completions')['usage']
+                    self.assertGreater(usage['total_tokens'], (many - i) * one)
+                    self.assertLessEqual(usage['total_tokens'], now['longest'])
+            finally:
+                process.terminate()
+                process.communicate(timeout=20)
+        self.assertEqual(lengths[0], 32768)
+        self.assertGreaterEqual(lengths[1], 8192)
+        self.assertEqual(sorted(lengths[1:]), lengths[1:])
+        self.assertLess(lengths[2], 32768)
 
 
 if __name__ == '__main__':

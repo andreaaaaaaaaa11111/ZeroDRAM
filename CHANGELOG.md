@@ -3,6 +3,28 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 3.1.0
+
+* **Chats never get full.** When a chat has used 70% of its room, the model writes notes about the old messages, by itself and while nobody
+  waits. Then it goes on with the notes and the last messages. What a question needs of the old messages, or of the files among them, comes
+  back word for word. You still see everything, can read the notes, and can undo it. In a chat that was not used to tune this, Qwen4 35B
+  then answered 27 of 28 questions about names, numbers and decisions right, and 28 with the whole chat, see
+  [server.md](docs/server.md#long-chats).
+* **What takes the room.** A ring below the text shows how full the chat is. Behind it are the tokens of the instructions, the notes, the
+  files, your messages and the answers, a button to compress at once, and at how much the page does it by itself, or never.
+* **Messages wait in line.** What you send while an answer is being written goes to the model afterwards.
+* **Qwen4 reads long texts faster:** 4,131 tokens in 15.8 instead of 21.1 seconds with 8 GB, and in 20.6 instead of 23.2 with 4 GB. With 2 GB
+  the disk decides, and little changes. The answers are the same, bit for bit. Experts are read two layers ahead, those
+  that a text uses most stay in the buffer from one part of it to the next, and the rows of the table for word sequences are fetched before
+  their turn. The attention scores four tokens at once, and on Apple chips from the M4 on the matrix unit also computes the recurrences.
+* **Corrected:** Qwen4 sometimes read a whole chat again from the beginning, 7 to 17 seconds instead of 1 to 2. It happened after edited
+  questions and other branches: of several conversations that begin alike the engine took the one with most in common, although that one
+  could not go back to the place. `cached_tokens` now counts only what is really used again.
+* **Corrected:** With a limit below 3 GB a long conversation of Qwen4 ended with an error after it had been read for minutes, because its
+  states did not fit. Now the server knows how long one can be (12,384 tokens with 2 GB), says so at once, and the page compresses before.
+* `POST /engine/tokens` counts the tokens of texts and conversations, for programs. `longest` in `GET /engine`: the longest conversation that
+  the model and the memory allow.
+
 ## 3.0.1
 
 * **Tables in the chat page.** A table right below a line of text, a list or a quote is a table now, no longer the text with its bars. Words and numbers in

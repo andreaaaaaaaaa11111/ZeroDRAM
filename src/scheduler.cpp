@@ -105,15 +105,19 @@ Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), lim
     int64_t v[13];
     zd_info(m, v);
     unit = v[9];
-    limits.context = l.context > 0 ? int(std::min<int64_t>(l.context, v[6])) : int(v[6]);
-    need(limits.sessions > 0 && limits.sessions <= ROWS / 2 && limits.context >= 16 && limits.queue > 0,
+    fits = int(v[6]);
+    need(limits.sessions > 0 && limits.sessions <= ROWS / 2 && (!l.context || l.context >= 16) && limits.queue > 0,
          "invalid limits");
     if (draft) {
         zd_info(draft, v);
         unit += v[9];
         need(draft->h.vocab == m->h.vocab && m->text.same(draft->text), "the draft model has other tokens");
-        limits.context = int(std::min<int64_t>(limits.context, v[6]));
+        fits = int(std::min<int64_t>(fits, v[6]));
     }
+    // Conversations of files of kinds 3 and 4 never go to a temporary file. So the memory decides how long one can be.
+    if (m->shape && m->feed)
+        for (const size_t all = m->store->spare(); fits > R && m->shape->room(fits) > all;) fits = (fits - 1) / R * R;
+    limits.context = l.context ? std::min(l.context, fits) : fits;
     thread = std::thread([this] { work(); });
 }
 
@@ -206,17 +210,18 @@ void Scheduler::admit() {
             if (queue.empty()) return;
             a = queue.front();
         }
-        // The longest common beginning, and the seat that was idle for the longest time.
+        // The longest common beginning that need not be read again, and the seat that was idle for the longest time.
         Seat *best = nullptr, *old = nullptr;
         size_t same = 0;
         for (auto& s : seat) {
             if (!s->answer && (!old || s->used < old->used)) old = s.get();
             if (s->owner != a->owner) continue;
-            const size_t n = size_t(std::mismatch(s->tokens.begin(),
+            size_t n = size_t(std::mismatch(s->tokens.begin(),
                                                   s->tokens.begin() + int64_t(std::min(s->fed, a->tokens.size() - 1)),
                                                   a->tokens.begin())
                                         .first -
                                     s->tokens.begin());
+            if (s->session && s->session->past) n = size_t(s->session->past->left(int(n)));
             if (n > same || (n == same && n && best->answer && !s->answer)) {
                 same = n;
                 best = s.get();
@@ -568,10 +573,20 @@ void Scheduler::pass() {
     // A long prompt that is alone.
     if (writers.empty() && readers.size() == 1 && readers[0]->due() > ROWS / 4) {
         Seat& s = *readers[0];
-        const int n = int(std::min<size_t>(s.due(), LONG));
+        // Passes of the same size. All but the last one end where the memory of a conversation has a new block.
+        // Its passes have the same size. All but the last one end where the memory of a conversation has a new block.
+        const auto part = [](int fed, int due) {
+            const int parts = (due + fed % R + LONG - 1) / LONG;
+            return parts < 2 ? due : std::min((fed + due / parts + R - 1) / R * R, fed / R * R + LONG) - fed;
+        };
+        const int due = int(s.due()), n = part(int(s.fed), due);
         piece.push_back({&s, 0, n, n, nullptr});
         arrange();
-        if (zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit)) {
+        const auto from = s.tokens.begin() + ptrdiff_t(s.fed) + n;
+        s.session->soon.assign(from, from + part(int(s.fed) + n, due - n));
+        const int wrong = zd_append(s.session, s.tokens.data() + s.fed, n, ZD_ROW, states.data(), &s.answer->quit);
+        s.session->soon.clear();
+        if (wrong) {
             if (less()) return;
             const bool quit = __atomic_load_n(&s.answer->quit, __ATOMIC_RELAXED);
             finish(s, quit ? Answer::CANCELLED : Answer::FAILED, zd_error());

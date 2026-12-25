@@ -8,6 +8,7 @@
 #pragma once
 #include "branched.hpp"
 #include "flow.hpp"
+#include "quads.hpp"
 #include <numeric>
 #ifdef __APPLE__
 #include <fcntl.h>
@@ -174,17 +175,40 @@ struct Hybrid : Branched {
     std::vector<int64_t> page;  // of the mapped file that rows of the table keep in memory. 0: none
     static constexpr int PAGES = 1024;
 
-    // Few tokens: asks for their rows when the pass begins, so they come during the first layers. Only where the file is
-    // mapped although there is a memory limit, see zd_model::distant.
+    // Bytes of a row, and how many of them a page has.
+    int packed() const { return m.hy.size / m.hy.count * m.hy.step / 8; }
+    int rows4() const { return (SHEET - 4) / packed(); }
+
+    // The rows for `count` tokens of a conversation from a place on. `then` follows the tokens that it has.
+    void list(const Flow& past, int from, int count, const std::vector<int64_t>& then, std::vector<int64_t>& o) {
+        o.resize(size_t(count * m.hy.grams));
+        z.pool.run((count + R - 1) / R, [&](int i, int) {
+            for (int r = i * R; r < std::min((i + 1) * R, count); r++) words(past, from + r, then, &o[size_t(r * m.hy.grams)]);
+        });
+    }
+
+    // Many tokens: their rows come while the layer before is computed. Few tokens: asks for them when the pass begins, too, but
+    // only where the file is mapped although there is a memory limit, see zd_model::distant.
     void announce() {
         early = false;
+        if (!m.hy.grams) return;
+        if (!direct && m.feed && part.size() == 1) {
+            const Part& p = part[0];
+            list(flow(p.s), line[size_t(p.first)].pos, p.count, p.s->soon, entry);
+            if (!z.errands)
+                z.errands = std::make_unique<Errands>(size_t(packed()), [this_ = &m, bytes = packed(), each = rows4()](int64_t row, uint8_t* to) {
+                    copy(*this_, row, bytes, each, to);
+                });
+            if (!z.errands->wanted(entry)) z.errands->want(entry);
+            return;
+        }
 #ifdef __APPLE__
-        if (!m.distant.n || !direct || !m.hy.grams) return;
+        if (!m.distant.n || !direct) return;
         const HybridFile& f = m.hy;
-        const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes;
+        const int each = rows4();
         page.resize(PAGES);
         entry.resize(size_t(n * f.grams));
-        single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * f.grams)]); });
+        single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, {}, &entry[size_t(r * f.grams)]); });
         for (int64_t row : entry) {
             const int64_t p = (f.gram + row / each * SHEET) / PAGE;
             int64_t& old = page[size_t(uint64_t(p) * 0x9e3779b97f4a7c15u >> 54)];
@@ -199,9 +223,11 @@ struct Hybrid : Branched {
     }
 
     // The rows of the table for a token, from the last two or three tokens.
-    void words(const Flow& past, int pos, int64_t* o) const {
+    void words(const Flow& past, int pos, const std::vector<int64_t>& then, int64_t* o) const {
         const HybridFile& f = m.hy;
-        const auto token = [&](int t) { return t < 0 ? f.stop : int64_t(past.token[size_t(t)]); };
+        const auto token = [&, n = int(past.token.size())](int t) {
+            return t < 0 ? f.stop : t < n ? int64_t(past.token[size_t(t)]) : then[size_t(t - n)];
+        };
         const int64_t one = token(pos - 1), two = one == f.stop ? f.stop : token(pos - 2);
         uint64_t mixed = uint64_t(token(pos)) * uint64_t(f.factor[0]) ^ uint64_t(one) * uint64_t(f.factor[1]);
         const int64_t* prime = m.at<int64_t>(f.prime);
@@ -211,19 +237,23 @@ struct Hybrid : Branched {
         }
     }
 
-    // The numbers of a row.
-    void read(int64_t row, float* o) const {
-        const HybridFile& f = m.hy;
-        const int bytes = f.size / f.count * f.step / 8, each = (SHEET - 4) / bytes;
+    // The bytes of a row. known: its page is in memory.
+    static void copy(const zd_model& m, int64_t row, int bytes, int each, uint8_t* to, bool known = false) {
         alignas(64) uint8_t room[SHEET];
-        const int64_t at = f.gram + row / each * SHEET;
-        const uint8_t* p = early ? m.distant.p + at : m.sheet(at, room);
+        const int64_t at = m.hy.gram + row / each * SHEET;
+        const uint8_t* p = known ? m.distant.p + at : m.sheet(at, room);
         uint32_t sum;
         std::memcpy(&sum, p + SHEET - 4, 4);
         need(crc32c(p, SHEET - 4) == sum, "the table of the weight file is damaged");
-        // A ring of bits. After it its beginning once more.
+        std::memcpy(to, p + row % each * bytes, size_t(bytes));
+    }
+
+    // The numbers of a row, a ring of bits. After it its beginning once more.
+    void read(const uint8_t* row, float* o) const {
+        const HybridFile& f = m.hy;
+        const int bytes = packed();
         uint8_t ring[1024 + 4];
-        std::memcpy(ring, p + row % each * bytes, size_t(bytes));
+        std::memcpy(ring, row, size_t(bytes));
         for (int i = 0; i < 4; i++) ring[bytes + i] = ring[i];
         const float* book = m.at<float>(f.book);
         for (int i = 0; i < f.size / f.count; i++) {
@@ -237,17 +267,35 @@ struct Hybrid : Branched {
     // Adds to the branches what the table knows.
     void lexical(HybridLayer& f) {
         const int many = m.hy.grams;
-        if (!early) {
-            entry.resize(size_t(n * many));
-            single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, &entry[size_t(r * many)]); });
+        if (!direct && m.feed && part.size() == 1) {
+            z.pool.run(z.pool.size(), [&](int, int) {
+                while (z.errands->help()) {}
+            });
+            need(z.errands->wait(), "the weight file is damaged or cannot be read");
+            single([&](int r, Arena&) {
+                for (int i = 0; i < many; i++) read(z.errands->at(size_t(r * many + i)), second(r) + i * m.hy.size);
+            });
+            // Those of the next pass can come during this one.
+            const Part& p = part[0];
+            if (const int next = std::min(follow(p), m.batch); next >= R) {
+                list(flow(p.s), flow(p.s).done + p.count, next, p.s->soon, entry);
+                z.errands->want(entry);
+            }
+        } else {
+            if (!early) {
+                entry.resize(size_t(n * many));
+                single([&](int r, Arena&) { words(flow(line[size_t(r)].s), line[size_t(r)].pos, {}, &entry[size_t(r * many)]); });
+            }
+            // A disk answers many small questions at the same time nearly as fast as one.
+            z.pool.run(n * many, [&, bytes = packed(), each = rows4()](int i, int) {
+                uint8_t row[1024];
+                try {
+                    copy(m, entry[size_t(i)], bytes, each, row, early);
+                    read(row, second(i / many) + i % many * m.hy.size);
+                } catch (...) { broken = true; }
+            });
+            need(!broken, "the weight file is damaged or cannot be read");
         }
-        // A disk answers many small questions at the same time nearly as fast as one.
-        z.pool.run(n * many, [&](int i, int) {
-            try {
-                read(entry[size_t(i)], second(i / many) + i % many * m.hy.size);
-            } catch (...) { broken = true; }
-        });
-        need(!broken, "the weight file is damaged or cannot be read");
         const int size4 = m.hy.grams * m.hy.size;
         encode(size4, int(wb), [&](int r, int c, Arena&, Range* v) {
             for (int i = 0; i < c; i++) v[i] = span(second(r + i), size4);
@@ -373,71 +421,135 @@ struct Hybrid : Branched {
 
     static float exponential(float v) { return vgetq_lane_f32(power(vdupq_n_f32(v * LOG2E)), 0); }
 
-    // The state 32 tokens later: what is left of it, and the products of their keys and new values.
-    static void fold(const float16_t* s, const float16_t* near, const float16_t* news, const float* sum, float16_t* to) {
-        float left[R], x[R][UNIT], key[UNIT][R];
-        fading(sum, sum[R - 1], R, left);
-        const float all = exponential(sum[R - 1]);
-        for (int p = 0; p < R; p++)
-            for (int d = 0; d < UNIT; d += 4) {
-                vst1q_f32(x[p] + d, vmulq_n_f32(load(news + p * UNIT + d), left[p]));
-                float k[4];
-                vst1q_f32(k, load(near + p * UNIT + d));
-                for (int i = 0; i < 4; i++) key[d + i][p] = k[i];
-            }
-        for (int i = 0; i < UNIT; i++, s += UNIT, to += UNIT)
-            for (int d = 0; d < UNIT; d += 32) {
-                F v[8];
-                for (int j = 0; j < 8; j++) v[j] = vmulq_n_f32(load(s + d + 4 * j), all);
-                for (int p = 0; p < R; p++) {
-                    const F k = vdupq_n_f32(key[i][p]);
+    // Single precision for a few vectors.
+    static void wider(const float16_t* v, int count, float* o) {
+        for (int d = 0; d < count; d += 16)
+            for (int j = 0; j < 4; j++) vst1q_f32(o + d + 4 * j, load(v + d + 4 * j));
+    }
+
+    // See Isa::state and Isa::renew.
+    static void state4(const float* s, const float* x, int columns, float* o) {
+        for (int from = 0; from < columns; from += 4)
+            for (int d = 0; d < UNIT; d += 16) {
+                F v[4][4];
+                for (auto& u : v)
+                    for (F& w : u) w = vdupq_n_f32(0);
+                for (int i = 0; i < UNIT; i++) {
+                    const float *a = s + i * UNIT + d, *b = x + i * 2 * R + from;
                     UNROLL
-                    for (int j = 0; j < 8; j++) v[j] = vfmaq_f32(v[j], vld1q_f32(x[p] + d + 4 * j), k);
+                    for (int j = 0; j < 4; j++) {
+                        const F w = vld1q_f32(a + 4 * j);
+                        UNROLL
+                        for (int c = 0; c < 4; c++) v[c][j] = vfmaq_n_f32(v[c][j], w, b[c]);
+                    }
                 }
-                for (int j = 0; j < 8; j++) save(to + d + 4 * j, v[j]);
+                for (int c = 0; c < std::min(4, columns - from); c++)
+                    for (int j = 0; j < 4; j++) vst1q_f32(o + (from + c) * UNIT + d + 4 * j, v[c][j]);
             }
     }
 
-    // A key head with its value heads, for all rows of a session, one after the other.
+    static void renew4(float* v, const float* key, const float* x) {
+        for (int i = 0; i < UNIT; i++, v += UNIT)
+            for (int d = 0; d < UNIT; d += 32) {
+                F s[8];
+                for (int j = 0; j < 8; j++) s[j] = vld1q_f32(v + d + 4 * j);
+                for (int p = 0; p < R; p++) {
+                    const F k = vdupq_n_f32(key[p * UNIT + i]);
+                    UNROLL
+                    for (int j = 0; j < 8; j++) s[j] = vfmaq_f32(s[j], vld1q_f32(x + p * UNIT + d + 4 * j), k);
+                }
+                for (int j = 0; j < 8; j++) vst1q_f32(v + d + 4 * j, s[j]);
+            }
+    }
+
+    // Working space for the states of a key head.
+    struct Book {
+        float state[UNIT * UNIT];      // of a value head
+        float turned[UNIT * 2 * R];    // the keys and queries of some rows, side by side
+        float found[2 * R * UNIT];     // what the state has for them
+        float key[R * UNIT], news[R * UNIT];
+    };
+
+    // The state 32 tokens later: what is left of it, and the products of their keys and new values.
+    void fold(const float16_t* s, const float16_t* near, const float16_t* news, const float* sum, float16_t* to, Book& o) const {
+        float left[R];
+        fading(sum, sum[R - 1], R, left);
+        const float all = exponential(sum[R - 1]);
+        wider(near, R * UNIT, o.key);
+        for (int p = 0; p < R; p++)
+            for (int d = 0; d < UNIT; d += 4) vst1q_f32(o.news + p * UNIT + d, vmulq_n_f32(load(news + p * UNIT + d), left[p]));
+        for (int d = 0; d < UNIT * UNIT; d += 4) vst1q_f32(o.state + d, vmulq_n_f32(load(s + d), all));
+        (m.isa->renew ? m.isa->renew : renew4)(o.state, o.key, o.news);
+        for (int d = 0; d < UNIT * UNIT; d += 4) save(to + d, vld1q_f32(o.state + d));
+    }
+
+    // A key head with its value heads, for all rows of a session. Those between two states ask the same one, together, and then
+    // look one after the other at what the tokens since then have added.
     void recur(const HybridLayer& f, const FlowPlace& p, const Part& q, int j) {
+        thread_local std::unique_ptr<Book> own;
+        if (!own) own = std::make_unique<Book>();
+        Book& o = *own;
         const Flow& past = flow(q.s);
         const int twins = m.hy.twins;
         float16_t* near = past.near(p, j);
         size_t now = 0; // the state in use
-        for (int r = q.first; r < q.first + q.count; r++) {
-            const int pos = line[size_t(r)].pos, u = pos % R;
+        for (int r = q.first, next; r < q.first + q.count; r = next) {
+            const int pos = line[size_t(r)].pos;
             if (pos == q.state[now].at + R) {
                 for (int h = j * twins; h < (j + 1) * twins; h++)
                     fold(Flow::matrix(p, q.state[now].p(), h), near, past.news(p, h), past.sums(p, h),
-                         Flow::matrix(p, q.state[now + 1].p(), h));
+                         Flow::matrix(p, q.state[now + 1].p(), h), o);
                 now++;
             }
-            const float *in = first(r), *ask = in + j * UNIT, *key = in + (K + j) * UNIT, *step = in + wide + V * UNIT,
-                        *decay = step + (V + R - 1) / R * R;
-            for (int d = 0; d < UNIT; d += 4) save(near + u * UNIT + d, vld1q_f32(key + d));
-            float kk[R], qk[R];
-            for (int i = 0; i <= u; i++) both(key, ask, near + i * UNIT, kk[i], qk[i]);
-            for (int h = j * twins; h < (j + 1) * twins; h++) {
-                float *sum = past.sums(p, h), left[R], more[R], out[UNIT];
-                const float g = float(f.rate[h]) * vgetq_lane_f32(softplus(vdupq_n_f32(decay[h])), 0),
-                            beta = vgetq_lane_f32(sigmoid(vdupq_n_f32(step[h])), 0);
-                sum[u] = u ? sum[u - 1] + g : g;
-                const float all = exponential(sum[u]);
-                fading(sum, sum[u], u, left);
-                for (int i = 0; i < u; i++) {
-                    more[i] = qk[i] * left[i];
-                    left[i] *= kk[i];
+            const int from = pos % R, count = std::min(R - from, q.first + q.count - r);
+            next = r + count;
+            const auto ask = [&](int i) { return first(r + i) + j * UNIT; };
+            const auto key = [&](int i) { return first(r + i) + (K + j) * UNIT; };
+            for (int i = 0; i < count; i++)
+                for (int d = 0; d < UNIT; d += 4) save(near + (from + i) * UNIT + d, vld1q_f32(key(i) + d));
+            float kk[R][R], qk[R][R];
+            for (int i = 0; i < count; i++)
+                for (int t = 0; t <= from + i; t++) both(key(i), ask(i), near + t * UNIT, kk[i][t], qk[i][t]);
+            const bool old = q.state[now].at;
+            if (old)
+                for (int i = 0; i < count; i++) {
+                    const float *k = key(i), *v = ask(i);
+                    for (int d = 0; d < UNIT; d++) {
+                        o.turned[d * 2 * R + 2 * i] = k[d];
+                        o.turned[d * 2 * R + 2 * i + 1] = v[d];
+                    }
                 }
-                const float16_t* s = q.state[now].at ? Flow::matrix(p, q.state[now].p(), h) : nullptr;
+            for (int h = j * twins; h < (j + 1) * twins; h++) {
+                if (old) {
+                    wider(Flow::matrix(p, q.state[now].p(), h), UNIT * UNIT, o.state);
+                    (m.isa->state && count > 3 ? m.isa->state : state4)(o.state, o.turned, 2 * count, o.found);
+                }
+                float* sum = past.sums(p, h);
                 float16_t* news = past.news(p, h);
-                const float *value = in + (2 * K + h) * UNIT;
-                for (int d = 0; d < UNIT; d += 32) {
-                    F x[8], v[8]; // what the state has for the key and the query
-                    for (int i = 0; i < 8; i++) x[i] = v[i] = vdupq_n_f32(0);
-                    if (s)
-                        for (int i = 0; i < UNIT; i++) {
-                            const float16_t* e = s + i * UNIT + d;
-                            const F k = vdupq_n_f32(key[i]), a1 = vdupq_n_f32(ask[i]);
+                for (int i = 0; i < count; i++) {
+                    const int u = from + i;
+                    const float *in = first(r + i), *step = in + wide + V * UNIT, *decay = step + (V + R - 1) / R * R,
+                                *value = in + (2 * K + h) * UNIT;
+                    float left[R], more[R], out[UNIT];
+                    const float g = float(f.rate[h]) * vgetq_lane_f32(softplus(vdupq_n_f32(decay[h])), 0),
+                                beta = vgetq_lane_f32(sigmoid(vdupq_n_f32(step[h])), 0);
+                    sum[u] = u ? sum[u - 1] + g : g;
+                    const float all = exponential(sum[u]);
+                    fading(sum, sum[u], u, left);
+                    for (int t = 0; t < u; t++) {
+                        more[t] = qk[i][t] * left[t];
+                        left[t] *= kk[i][t];
+                    }
+                    const float *had = o.found + 2 * i * UNIT, *gave = had + UNIT; // what the state has for the key and the query
+                    for (int d = 0; d < UNIT; d += 32) {
+                        F x[8], v[8];
+                        for (int c = 0; c < 8; c++) {
+                            x[c] = old ? vmulq_n_f32(vld1q_f32(had + d + 4 * c), all) : vdupq_n_f32(0);
+                            v[c] = old ? vmulq_n_f32(vld1q_f32(gave + d + 4 * c), all) : vdupq_n_f32(0);
+                        }
+                        for (int t = 0; t < u; t++) {
+                            const float16_t* e = news + t * UNIT + d;
+                            const F k = vdupq_n_f32(left[t]), a1 = vdupq_n_f32(more[t]);
                             UNROLL
                             for (int c = 0; c < 8; c++) {
                                 const F w = load(e + 4 * c);
@@ -445,27 +557,15 @@ struct Hybrid : Branched {
                                 v[c] = vfmaq_f32(v[c], w, a1);
                             }
                         }
-                    for (int c = 0; c < 8; c++) {
-                        x[c] = vmulq_n_f32(x[c], all);
-                        v[c] = vmulq_n_f32(v[c], all);
-                    }
-                    for (int i = 0; i < u; i++) {
-                        const float16_t* e = news + i * UNIT + d;
-                        const F k = vdupq_n_f32(left[i]), a1 = vdupq_n_f32(more[i]);
-                        UNROLL
                         for (int c = 0; c < 8; c++) {
-                            const F w = load(e + 4 * c);
-                            x[c] = vfmaq_f32(x[c], w, k);
-                            v[c] = vfmaq_f32(v[c], w, a1);
+                            const F w = rounded(vmulq_n_f32(vsubq_f32(vld1q_f32(value + d + 4 * c), x[c]), beta));
+                            save(news + u * UNIT + d + 4 * c, w);
+                            vst1q_f32(out + d + 4 * c, vfmaq_n_f32(v[c], w, qk[i][u]));
                         }
                     }
-                    for (int c = 0; c < 8; c++) {
-                        const F w = rounded(vmulq_n_f32(vsubq_f32(vld1q_f32(value + d + 4 * c), x[c]), beta));
-                        save(news + u * UNIT + d + 4 * c, w);
-                        vst1q_f32(out + d + 4 * c, vfmaq_n_f32(v[c], w, qk[u]));
-                    }
+                    gated(out, in + wide + h * UNIT, f, h * UNIT, UNIT, inverse(out, UNIT, 1.f / float(UNIT)),
+                          second(r + i) + h * UNIT);
                 }
-                gated(out, in + wide + h * UNIT, f, h * UNIT, UNIT, inverse(out, UNIT, 1.f / float(UNIT)), second(r) + h * UNIT);
             }
         }
     }
@@ -489,11 +589,11 @@ struct Hybrid : Branched {
     // ------------------------------------------------------------------------------------------------ attention
     // Columns of a row of a: queries [H][hd], keys and values [G][hd], gates [H][hd], queries of the index [asks][128] and its
     // key. A vector for the records: x/rms(x)*w, whose first 64 numbers are turned.
-    void vector(const float* x, const float16_t* w, const float* t, const Bytes& to, int row) const {
+    float vector(const float* x, const float16_t* w, const float* t, int size4, int8_t* to) const {
         float o[512];
-        unit(x, w, o, to.size, m.h.eps);
+        unit(x, w, o, size4, m.h.eps);
         rope(o, o, t, t + PAIRS, 16, 2 * PAIRS);
-        to.scale[row] = narrow(o, to.size, to.row(row));
+        return narrow(o, size4, to);
     }
 
     // Keys and values of the new tokens, and the keys of the groups that they complete.
@@ -504,13 +604,16 @@ struct Hybrid : Branched {
         for (const Part& q : part) {
             const Flow& past = flow(q.s);
             const int at = line[size_t(q.first)].pos, end = at + q.count;
-            z.pool.run(q.count, [&](int i, int) {
-                const int pos = at + i, r = q.first + i;
+            const auto token = [&](int pos) {
+                const int r = q.first + pos - at, i = pos % R;
                 const float* x = first(r) + A;
+                int8_t code[512];
                 for (int g = 0; g < G; g++) {
-                    vector(x + g * hd, f.nk + g * hd, turn(r), past.keys(p, pos / R, g), pos % R);
-                    const Bytes v = past.values(p, pos / R, g);
-                    v.scale[pos % R] = narrow(x + (G + g) * hd, hd, v.row(pos % R));
+                    const Bytes k = past.keys(p, pos / R, g), v = past.values(p, pos / R, g);
+                    k.scale[i] = vector(x + g * hd, f.nk + g * hd, turn(r), hd, code);
+                    place_key(code, hd, k.row(i / GROUP * GROUP), i % GROUP);
+                    v.scale[i] = narrow(x + (G + g) * hd, hd, code);
+                    place_value(code, hd, v.row(i / GROUP * GROUP), i % GROUP);
                 }
                 if (pos % GROUP != GROUP - 1) return;
                 float mean[UNIT], t[3 * PAIRS];
@@ -521,7 +624,11 @@ struct Hybrid : Branched {
                     vst1q_f32(mean + d, vmulq_n_f32(v, 1.f / float(GROUP)));
                 }
                 turned(m.at<float>(m.h.cos), m.at<float>(m.h.sin), pos - GROUP + 1, t);
-                vector(mean, f.ik, t, past.index(p, pos / R), pos % R / GROUP);
+                const Bytes k = past.index(p, pos / R);
+                k.scale[i / GROUP] = vector(mean, f.ik, t, UNIT, k.row(i / GROUP));
+            };
+            z.pool.run((end + GROUP - 1) / GROUP - at / GROUP, [&](int i, int) {
+                for (int j = at / GROUP + i, pos = std::max(at, j * GROUP); pos < std::min(end, (j + 1) * GROUP); pos++) token(pos);
             });
             for (int t = std::max(at, end - RING); t < end; t++)
                 for (int d = 0; d < UNIT; d += 4) save(past.raw(p, t) + d, vld1q_f32(first(q.first + t - at) + index + d));
@@ -583,51 +690,98 @@ struct Hybrid : Branched {
         });
     }
 
-    void head(const HybridLayer& f, const FlowPlace& p, int r, int j) {
+    // Some heads of a row that have the same keys and values.
+    void heads(const HybridLayer& f, const FlowPlace& p, int r, int from, int to) {
+        struct Room {
+            std::vector<const int8_t*> key, value, some;
+            std::vector<float> unit, scale, score;
+            std::vector<int32_t> w;
+            std::vector<QuadWeights> weight;
+        };
+        thread_local Room o;
         const Flow& past = flow(line[size_t(r)].s);
-        const std::vector<Run>& runs = view[size_t(r)];
-        const int g = j / group;
-        const size_t count = size_t(seen4[size_t(r)]), four = (count + 3) / 4 * 4;
-        float q[512];
-        int8_t code[512];
-        unit(first(r) + j * hd, f.nq + g * hd, q, hd, m.h.eps);
-        rope(q, q, turn(r), turn(r) + PAIRS, 16, 2 * PAIRS);
-        const float own = narrow(q, hd, code) * root;
-        thread_local std::vector<float> score, scale4;
-        thread_local std::vector<int32_t> w;
-        score.assign(four, 0.f);
-        scale4.assign(four, 0.f);
-        w.resize(four);
-        float top = -std::numeric_limits<float>::infinity();
+        const int g = from / group, many = to - from;
+        const size_t count = size_t(seen4[size_t(r)]), groups = (count + GROUP - 1) / GROUP, four = groups * GROUP;
+        o.key.resize(groups);
+        o.value.resize(groups);
+        o.unit.resize(four);
+        o.scale.resize(four);
         size_t i = 0;
-        for (const Run& o : runs) {
-            const Bytes k = past.keys(p, o.first / R, g), v = past.values(p, o.first / R, g);
-            for (int t = o.first % R, e = t + o.count; t < e; t++, i++) {
-                score[i] = float(dot(code, k.row(t), hd)) * (own * k.scale[t]);
-                scale4[i] = v.scale[t];
-                top = std::max(top, score[i]);
+        for (const Run& u : view[size_t(r)]) {
+            const Bytes k = past.keys(p, u.first / R, g), v = past.values(p, u.first / R, g);
+            for (int t = u.first % R, e = t + u.count; t < e; t += GROUP, i++) {
+                o.key[i] = k.row(t);
+                o.value[i] = v.row(t);
+                std::copy_n(k.scale + t, GROUP, &o.unit[i * GROUP]);
+                std::copy_n(v.scale + t, GROUP, &o.scale[i * GROUP]);
             }
         }
-        const float by = shares(score.data(), scale4.data(), count, top, 0, w.data());
-        int32_t sum[512] = {};
-        i = 0;
-        for (const Run& o : runs) {
-            const Bytes v = past.values(p, o.first / R, g);
-            for (int t = o.first % R, e = t + o.count; t < e; t++, i++)
-                if (const int32_t u = w[i]) {
-                    const int8_t* x = v.row(t);
-                    for (int d = 0; d < hd; d++) sum[d] += u * x[d];
-                }
+        std::fill(o.scale.begin() + ptrdiff_t(count), o.scale.end(), 0.f);
+        float q[512], own[8];
+        int8_t code[8 * 512];
+        for (int j = 0; j < many; j++) {
+            unit(first(r) + (from + j) * hd, f.nq + g * hd, q, hd, m.h.eps);
+            rope(q, q, turn(r), turn(r) + PAIRS, 16, 2 * PAIRS);
+            own[j] = narrow(q, hd, code + j * hd) * root;
         }
-        for (int d = 0; d < hd; d += 4) vst1q_f32(q + d, vcvtq_f32_s32(vld1q_s32(sum + d)));
-        gated(q, first(r) + A + 2 * G * hd + j * hd, f, j * hd, hd, by, second(r) + j * hd);
+        o.score.resize(size_t(many) * four);
+        F top[8];
+        for (F& v : top) v = vdupq_n_f32(-std::numeric_limits<float>::infinity());
+        for (i = 0; i < groups; i++) {
+            int32_t sum[8 * GROUP];
+            quad_scores(o.key[i], code, many, hd, sum);
+            const F u = vld1q_f32(&o.unit[i * GROUP]);
+            for (int j = 0; j < many; j++) {
+                const F v = vmulq_f32(vcvtq_f32_s32(vld1q_s32(sum + j * GROUP)), vmulq_n_f32(u, own[j]));
+                vst1q_f32(&o.score[size_t(j) * four + i * GROUP], v);
+                if (i + 1 < groups || count == four) top[j] = vmaxq_f32(top[j], v);
+            }
+        }
+        o.w.resize(four);
+        o.weight.clear();
+        o.some.clear();
+        int32_t sum[8 * 512];
+        size_t part4[9] = {};
+        float by[8];
+        std::fill_n(sum, many * hd, 0);
+        for (int j = 0; j < many; j++) {
+            float* v = &o.score[size_t(j) * four];
+            float most = vmaxvq_f32(top[j]);
+            for (size_t t = count / GROUP * GROUP; t < count; t++) most = std::max(most, v[t]);
+            by[j] = shares(v, o.scale.data(), count, most, 0, o.w.data());
+            for (i = 0; i < groups; i++) {
+                const int32_t* w = &o.w[i * GROUP];
+                if (!(w[0] | w[1] | w[2] | w[3])) continue;
+                o.weight.emplace_back(w);
+                o.some.push_back(o.value[i]);
+                for (int t = 0; t < GROUP; t++)
+                    if (const int32_t more = QuadWeights::rest(w[t]))
+                        for (int d = 0; d < hd; d++) sum[j * hd + d] += more * o.value[i][value_place(d, t)];
+            }
+            part4[j + 1] = o.some.size();
+        }
+        // The same numbers of all heads one after the other: their values are in the fastest memory then.
+        for (int d = 0; d < hd; d += 32)
+            for (int j = 0; j < many; j++) {
+                int32_t some[32];
+                quad_sums(o.some.data() + part4[j], o.weight.data() + part4[j], int(part4[j + 1] - part4[j]), d, some);
+                for (int k = 0; k < 32; k++) sum[j * hd + d + k] += some[k];
+            }
+        for (int j = 0; j < many; j++) {
+            const int h4 = from + j;
+            for (int d = 0; d < hd; d += 4) vst1q_f32(q + d, vcvtq_f32_s32(vld1q_s32(sum + j * hd + d)));
+            gated(q, first(r) + A + 2 * G * hd + h4 * hd, f, h4 * hd, hd, by[j], second(r) + h4 * hd);
+        }
     }
 
     void attend(int l) {
         const HybridLayer& f = m.hybrid[size_t(l)];
         const FlowPlace& p = place(l);
         choose_groups(l);
-        z.pool.run(n * H, [&](int i, int) { head(f, p, i / H, i % H); });
+        int most = 8; // heads with the same keys
+        while (group % most) most /= 2;
+        const int step = n < 4 && most > 4 ? 4 : most, parts = H / step;
+        z.pool.run(n * parts, [&](int i, int) { heads(f, p, i / parts, i % parts * step, (i % parts + 1) * step); });
     }
 
     // ------------------------------------------------------------------------------------------------ experts
@@ -646,7 +800,7 @@ struct Hybrid : Branched {
     void foresee(int l) {
         foretold = m.store && m.ways.n && m.store->scarce();
         if (!foretold) return;
-        const int E = int(m.h.experts), N = E + 1, T = slots, many = (n + FEW - 1) / FEW;
+        const int E = int(m.h.experts), N = E + 1, T = slots;
         const HybridLayer& f = m.hybrid[size_t(l)];
         guess.resize(size_t(n * T));
         sure.resize(guess.size());
@@ -655,60 +809,66 @@ struct Hybrid : Branched {
             Row row[FEW];
             float unit[FEW], score[FEW][1024 + R];
         };
-        const auto input = [&](int from, int c, Arena& s, Input& o) {
-            const float *w = through(l), *missed = w + BRANCHES * D;
-            for (int r = 0; r < c; r++) {
-                const float* u = state(from + r);
-                float *v = s.row + size_t(r) * size_t(D), by[BRANCHES];
-                for (int k = 0; k < BRANCHES; k++) by[k] = inverse(u + k * D, D, 1.f / float(D));
-                for (int d = 0; d < D; d += 4) {
-                    F t = vnegq_f32(load(f.gate[1].s + d));
-                    for (int k = 0; k < BRANCHES; k++)
-                        t = vfmaq_f32(t, vmulq_n_f32(vld1q_f32(u + k * D + d), by[k]), vld1q_f32(w + k * D + d));
-                    vst1q_f32(v + d, t);
-                }
-                if (from + r == n - 1) std::copy_n(v, D, told.data());
-                for (int d = 0; d < D; d += 4) vst1q_f32(v + d, vaddq_f32(vld1q_f32(v + d), vld1q_f32(missed + d)));
-                const Quant q = quant(span(v, D));
-                uint8_t* code = s.codes + r * D;
-                zd::encode<false>(v, code, size_t(D), q);
-                o.row[r] = halve(code, D, q.zero, code, s.rest + r * D, s.xs + r * (D / 4));
-                o.unit[r] = q.scale;
+        // The input of the router as far as it is known.
+        const auto near4 = [&](int r, float* v) {
+            const float *w = through(l), *missed = w + BRANCHES * D, *u = state(r);
+            float by[BRANCHES];
+            for (int k = 0; k < BRANCHES; k++) by[k] = inverse(u + k * D, D, 1.f / float(D));
+            for (int d = 0; d < D; d += 4) {
+                F t = vnegq_f32(load(f.gate[1].s + d));
+                for (int k = 0; k < BRANCHES; k++)
+                    t = vfmaq_f32(t, vmulq_n_f32(vld1q_f32(u + k * D + d), by[k]), vld1q_f32(w + k * D + d));
+                vst1q_f32(v + d, t);
             }
+            if (r == n - 1) std::copy_n(v, D, told.data());
+            for (int d = 0; d < D; d += 4) vst1q_f32(v + d, vaddq_f32(vld1q_f32(v + d), vld1q_f32(missed + d)));
         };
-        const auto scores = [&](int first, int last, int c, Arena& s, Input& o) {
-            const int32_t no[FEW] = {};
-            Matrix router = f.m[7];
+        const auto best = [&](int row, const float* score) {
+            const size_t to = size_t(row * T);
+            choose(score, 1, m.without(l), &guess[to], &sure[to]);
+            if (loose) prefer(score, m.without(l), l * N, &guess[to], &sure[to], false);
+            guess[to + size_t(T) - 1] = -1;
+        };
+        Matrix router = f.m[7];
+        // f(panel, scratch), these weights stay in memory.
+        const auto panels = [&](auto&& g) {
             for (const zd::Part& i : router.part) {
                 router.t.base = m.feed->kept(i.piece);
-                for (int p = std::max(i.first, first); p < std::min(i.last, last); p++) {
-                    tree_dot(router.t, p, c, o.row, s.acc);
-                    neon_floats(s.acc, c, router.columns(p, nullptr), no, o.unit, 1, 1, o.score[0] + p * R, 1024 + R, false);
-                }
+                z.pool.run(i.last - i.first, [&](int p, int id) { g(i.first + p, z.arena[size_t(id)]); });
             }
         };
-        const auto best = [&](int from, int c, const Input& o) {
-            for (int r = 0; r < c; r++) {
-                const size_t to = size_t((from + r) * T);
-                choose(o.score[r], 1, m.without(l), &guess[to], &sure[to]);
-                if (loose) prefer(o.score[r], m.without(l), l * N, &guess[to], &sure[to], false);
-                guess[to + size_t(T) - 1] = -1;
-            }
-        };
-        const int panels = f.m[7].t.panels;
         if (direct) {
             Input o;
-            input(0, n, z.arena[0], o);
-            z.pool.run(panels, [&](int p, int id) { scores(p, p + 1, n, z.arena[size_t(id)], o); });
-            best(0, n, o);
-        } else {
-            z.pool.run(many, [&](int i, int id) {
-                Input o;
-                const int from = i * FEW, c = std::min(FEW, n - from);
-                input(from, c, z.arena[size_t(id)], o);
-                scores(0, panels, c, z.arena[size_t(id)], o);
-                best(from, c, o);
+            for (int j = 0; j < n; j++) {
+                Arena& s = z.arena[0];
+                float* v = s.row + size_t(j) * size_t(D);
+                near4(j, v);
+                const Quant q = quant(span(v, D));
+                uint8_t* code = s.codes + j * D;
+                zd::encode<false>(v, code, size_t(D), q);
+                o.row[j] = halve(code, D, q.zero, code, s.rest + j * D, s.xs + j * (D / 4));
+                o.unit[j] = q.scale;
+            }
+            panels([&](int p, Arena& s) {
+                const int32_t no[FEW] = {};
+                tree_dot(router.t, p, n, o.row, s.acc);
+                neon_floats(s.acc, n, router.columns(p, nullptr), no, o.unit, 1, 1, o.score[0] + p * R, 1024 + R, false);
             });
+            for (int j = 0; j < n; j++) best(j, o.score[j]);
+        } else {
+            encode(D, D, [&](int first4, int c, Arena&, Range* v) {
+                for (int i = 0; i < c; i++) {
+                    float* o = y + size_t(first4 + i) * size_t(D);
+                    near4(first4 + i, o);
+                    v[i] = span(o, D);
+                }
+                return y + size_t(first4) * size_t(D);
+            });
+            panels([&](int p, Arena& s) {
+                s.unfold(router.t, p);
+                for (int j = 0; j < n; j += CHUNKS) times(router, p, s, j, std::min(CHUNKS, n - j), 1, 1, second(j) + p * R, int(wb), false);
+            });
+            single([&](int j, Arena&) { best(j, second(j)); });
         }
         // A share that is just large enough may be too small in the end.
         const float least = 1.25f * m.skip;
@@ -825,6 +985,12 @@ struct Hybrid : Branched {
         single([&](int r, Arena&) { mix(r, m.at<float>(m.h.norm), nullptr, line[size_t(r)].hidden); });
     }
 
+    // So many tokens are known that follow after this pass.
+    int follow(const Part& p) const {
+        const Flow& past = flow(p.s);
+        return int(past.token.size()) - past.done - p.count + int(p.s->soon.size());
+    }
+
     void go(const int32_t* cancel) override {
         part.clear();
         Store* const lender = m.feed ? m.store.get() : nullptr;
@@ -876,7 +1042,7 @@ struct Hybrid : Branched {
         shelf = b;
         shelves = N * wb / size_t(D);
         angle.resize(N * 3 * PAIRS);
-        const Turn turn(m.store.get(), n);
+        const Turn turn(m.store.get(), n, part.size() == 1 && follow(part[0]) > 0);
         for (const Part& p : part) {
             Flow& past = flow(p.s);
             // What cannot be used any more if this pass fails.

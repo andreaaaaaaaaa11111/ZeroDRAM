@@ -116,6 +116,19 @@ class Server(unittest.TestCase):
             self.assertEqual(out, self.single)
         self.assertNotEqual(self.single[:8], self.single[8:])
 
+    def test_tokens(self):
+        """The number of tokens of texts, and of a conversation before the answer."""
+        for more in {}, dict(reasoning_effort='high'):
+            talk = [dict(role='system', content='Be kind.'), dict(role='user', content=TEXT[0]), dict(role='assistant', content='x'), dict(role='user', content='And?')]
+            out = self.json(dict(messages=talk, texts=TEXT[:3] + ['', 'a\0b']) | more, '/engine/tokens')
+            with zd.Model(self.model) as m:
+                self.assertEqual(out['tokens'], [len(m.encode(x)) for x in TEXT[:3] + ['', 'a\0b']])
+            self.assertEqual(out['prompt_tokens'], self.json(dict(messages=talk, max_tokens=1) | more)['usage']['prompt_tokens'])
+        self.assertEqual(self.json(dict(texts=[]), '/engine/tokens'), dict(tokens=[]))
+        for bad in dict(texts='a'), dict(texts=[1]), dict(messages=[]), dict(messages=[dict(role='x', content='y')]):
+            self.assertEqual(self.call(bad, '/engine/tokens')[0], 400, bad)
+        self.assertEqual(self.call(None, '/engine/tokens', 'GET')[0], 405)
+
     def test_prompt_is_understood(self):
         with zd.Model(self.model) as m:
             for sent, seen in [(q, q) for q in TEXT + ['x' * 300]] + [('\ud83e', '\ufffd'), ('a\0b', None)]:

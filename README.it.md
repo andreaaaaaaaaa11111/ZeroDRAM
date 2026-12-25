@@ -54,6 +54,12 @@ succede sul tuo computer. Il modello non vede l'immagine: conosce le parole che 
 Legge il file mentre scrivi la domanda. Di un file troppo lungo, come un libro, riceve i passi che c'entrano con la domanda, e la pagina li
 mostra.
 
+**Chat lunghe.** Una chat non si riempie mai. Quando ha usato il 70% del suo spazio, il modello scrive da solo un riassunto dei messaggi
+vecchi, mentre nessuno aspetta. Poi continua con il riassunto e gli ultimi messaggi, e ciò che serve di quelli vecchi per una domanda torna
+parola per parola. Tu vedi ancora tutto, puoi leggere il riassunto e puoi annullare. L'anello sotto il testo mostra quanto è piena la chat.
+Dietro c'è che cosa occupa lo spazio, e un pulsante per comprimere subito.
+[Quanto ricorda il modello](docs/server.md#long-chats) (in inglese).
+
 ## Quanta memoria, quanto veloce
 
 Qwen4 35B su un MacBook Air (M4, 16 GB, senza ventola):
@@ -197,8 +203,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 ```
 
 **La pagina.** `zerodram serve` la mostra su `http://localhost:8080`. È la stessa dell'app: chat che si ramificano, fino a quattro risposte
-insieme, ragionamenti, codice, tabelle, formule, file, e un pannello che mostra il motore al lavoro. Il limite di memoria e il modello si
-possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
+insieme, messaggi in coda, ragionamenti, codice, tabelle, formule, file, e un pannello che mostra il motore al lavoro. Il limite di memoria e
+il modello si possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
 [docs/server.md](docs/server.md) (in inglese).
 
 **Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta solo
@@ -233,9 +239,9 @@ L'interfaccia C è [include/zerodram.h](include/zerodram.h).
 * **Un modello compresso non è l'originale**, e nessun modello ha sempre ragione.
 * **Con poca memoria è l'SSD a decidere la velocità**, e lavora di continuo: con un limite di 2 GB Qwen4 35B legge circa 400 MB
   per ogni token. Legge soltanto; le conversazioni sono l'unica cosa che viene scritta. Un disco esterno o vecchio è molto più lento.
-* **I file lunghi richiedono tempo.** Sul MacBook Air Qwen4 35B legge circa 190 token al secondo e Qwen3 30B 300,
-  quindi dieci pagine richiedono circa 27 o 17 secondi. La pagina comincia mentre scrivi. Una conversazione può avere 65.536 token con Qwen4,
-  circa 120 pagine, e 32.768 con Qwen3.
+* **I file lunghi richiedono tempo.** Sul MacBook Air Qwen4 35B legge circa 240 token al secondo e Qwen3 30B 300,
+  quindi dieci pagine richiedono circa 21 o 17 secondi. La pagina comincia mentre scrivi. Una conversazione può avere 65.536 token con Qwen4,
+  circa 120 pagine, e 32.768 con Qwen3. Con un limite di 2 GB sono 12.384 con Qwen4. La pagina comprime la chat prima.
 * **Misurato** su un MacBook Air e su macchine virtuali con Linux. Il Mac ha 16 GB. Lì il limite tiene il programma entro 4 GB o meno, ma
   un computer che ha solo 8 GB non era disponibile. La parte per GPU funziona solo sulle GPU NVIDIA, non su quella di un Mac. Non c'è una
   versione per Windows. In WSL 2 il programma per Linux dovrebbe funzionare, ma non è stato provato.

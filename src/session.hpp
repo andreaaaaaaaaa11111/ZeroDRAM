@@ -25,6 +25,7 @@ struct zd_session {
     int held = 0;
     size_t lent = 0; // bytes
     std::unique_ptr<zd::History> past; // files of kinds 3 and 4: the cache is there
+    std::vector<int64_t> soon;         // a hint for zd_append: tokens that will follow after it
     // During a pass: the records of even and odd layers. The first `sealed` are still encrypted.
     uint8_t* view[2] = {};
     int sealed = 0;

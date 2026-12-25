@@ -106,6 +106,11 @@ struct Isa {
     // acc [8][stride]. values: `halves` panels, an even count, `half` bytes apart, are added to acc [16][32*halves].
     void (*keys)(const uint8_t* x, size_t groups, const int8_t* w, size_t panels, int32_t* acc, size_t stride) = nullptr;
     void (*values)(const uint8_t* x, size_t groups, const int8_t* w, size_t half, int halves, int32_t* acc) = nullptr;
+    // For the states of a recurrence, see hybrid.hpp, or null. All sums add one product after the other to what was there,
+    // each rounded once. o [columns][128] = the sums of s [128][128] times x [128][64], up to 64 columns of it.
+    void (*state)(const float* s, const float* x, int columns, float* o) = nullptr;
+    // v [128][128] += the sums of key [32][128] times x [32][128].
+    void (*renew)(float* v, const float* key, const float* x) = nullptr;
 };
 
 // The numbers of one panel. sum null: zeros. scale null: the rows have two scales.
