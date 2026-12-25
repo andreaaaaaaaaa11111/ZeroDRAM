@@ -116,6 +116,8 @@ gets long is compressed.
 * The ring below the text shows how much of the room is used. A click on it shows by what: instructions, notes, files, your messages, answers.
   There is also a button to compress at once, and at how much the page does it by itself, or never.
 
+![A compressed chat, and the panel behind the ring](room.jpg)
+
 How much does the model remember after that? Qwen4 35B, invented conversations with 14 questions each, then questions about names, numbers and
 decisions in them:
 

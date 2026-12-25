@@ -2135,7 +2135,7 @@ function space() { // the panel behind the ring
     meter();
   }}, ...[.3, .5, .7, .85, 0].map(x => h('option', {value: x}, x ? t('at', number(x * 100)) : t('never'))));
   when.value = settings.press;
-  return h('div', {class: 'space'}, h('header', {}, h('b', {}, t('space')), h('span', {class: 'small num'}, `${number(used)} / ${number(all)} token`)), h('div', {class: 'stack'}, ...fill, settings.press > 0 && edge),
+  return h('div', {class: 'space'}, h('header', {}, h('b', {}, t('space')), h('span', {class: 'small num'}, t('tokens', `${number(used)} / ${number(all)}`))), h('div', {class: 'stack'}, ...fill, settings.press > 0 && edge),
     h('dl', {}, ...Object.entries(parts).filter(([k, n]) => n || k !== 'thoughts').flatMap(([k, n]) => row(k, n)), ...row('free', Math.max(0, all - used))), h('p', {class: 'small'}, t('loose')),
     h('label', {}, h('span', {}, t('selfpress')), when), h('button', {type: 'button', class: 'main', disabled: busy || !pressable(talk), onclick: () => {
       delete talk.unpressed;
