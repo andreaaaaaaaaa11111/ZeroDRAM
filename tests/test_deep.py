@@ -166,7 +166,7 @@ class Deep(unittest.TestCase):
             self.assertTrue(same(s.append(ids[39:40]), want))
 
     def test_prefer(self):
-        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256))
+        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256), prompts=True)
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))

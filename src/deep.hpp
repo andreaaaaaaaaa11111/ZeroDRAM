@@ -518,15 +518,61 @@ struct Deep : Branched {
                 prefer(s, l * (E + 1), pick + r * T, true, [&](const float* v) { decide(v, s); });
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
-        if (thrifty && !f.hash)
-            spare(l * (E + 1), T, pick, share, m.without(l), [&](int r, const uint8_t* gone) {
-                choose(f, gone, line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
+        if (thrifty && !f.hash && thin(l * (E + 1), T, pick, share, m.without(l)))
+            single([&](int r, Arena&) {
+                if (std::any_of(pick + r * T, pick + r * T + T, [&](int e) { return dropped(e); }))
+                    choose(f, drop.data(), line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
             });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
         m.store->sure(!broken);
         join();
     }
+
+    // zd_prefer in a pass with many rows, for example a prompt: experts that are not in memory and count little for all rows
+    // together are not read, up to a tenth of all shares for a margin of 1. The rows that wanted them take the best ones of
+    // the others. pick, given: [rows][T], the experts of the rows and their shares. drop: receives those that nobody takes, with those that
+    // are `gone` anyway. False: there are no others.
+    bool thrifty = false;
+    std::vector<uint8_t> drop;
+
+    bool thin(int first, int T, const int* pick, const float* given, const uint8_t* gone) {
+        const int E = int(m.h.experts), K = int(m.h.top);
+        std::vector<float> sum(size_t(E), 0);
+        std::vector<uint8_t> must(size_t(E), 0); // a row with a result gets its experts, as the answer begins after it
+        double all = 0;
+        for (int r = 0; r < n; r++)
+            for (int i = r * T; i < r * T + K; i++)
+                if (const size_t e = size_t(pick[i]); pick[i] >= 0) {
+                    sum[e] += given[i];
+                    all += double(given[i]);
+                    must[e] |= line[size_t(r)].hidden != nullptr;
+                }
+        std::vector<int> far;
+        drop.assign(size_t(E), 0);
+        for (int e = 0; e < E; e++) {
+            const bool near = m.store->near(first + e), used = sum[size_t(e)] > 0;
+            if (used && !near && !must[size_t(e)]) far.push_back(e);
+            drop[size_t(e)] = (gone && gone[e]) || !(near || used);
+        }
+        std::sort(far.begin(), far.end(), [&](int a, int b) {
+            const float u = sum[size_t(a)], v = sum[size_t(b)];
+            return u != v ? u < v : a < b;
+        });
+        double left = .1 * double(m.prefer) * all;
+        int64_t others = std::count(drop.begin(), drop.end(), 0);
+        int last = -1;
+        for (int e : far) {
+            if (others == K || (left -= double(sum[size_t(e)])) < 0) break;
+            drop[size_t(e)] = 1;
+            others--;
+            last = e;
+        }
+        if (last >= 0) m.store->spare(float(double(sum[size_t(last)]) / all) * float(n * K));
+        return last >= 0;
+    }
+
+    bool dropped(int e) const { return e >= 0 && e < int(m.h.experts) && drop[size_t(e)]; }
 
     std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
 
@@ -579,7 +625,8 @@ struct Deep : Branched {
             }
         });
         const int N = E + 1;
-        if (thrifty && !m.deep[size_t(l)].hash) spare(l * N, T, pick.data(), much.data(), m.without(l), nullptr); // then it is one layer
+        if (thrifty && !m.deep[size_t(l)].hash && thin(l * N, T, pick.data(), much.data(), m.without(l))) // then it is one layer
+            std::replace_if(pick.begin(), pick.end(), [&](int e) { return dropped(e); }, -1);
         order.clear();
         vague.clear();
         for (int i = 0; i < layers; i++) {

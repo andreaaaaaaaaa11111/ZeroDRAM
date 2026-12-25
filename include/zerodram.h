@@ -48,10 +48,10 @@ int zd_skip(zd_model*, float least);
 /* For models with experts and a memory limit: a token takes the group of experts that is in memory already. Another one is
    read only if its score is higher by more than `margin`, for example 1, times the standard deviation of the scores. The
    better ones that a token went without are read when the disk has nothing else to do, so the group follows the subject.
-   A pass with more than eight tokens, for example a prompt, does not read those experts that count least for all its tokens
-   together, up to a tenth of all shares for a margin of 1, and the best ones of the others take their place. Tokens with a
-   result get theirs. The results depend on what is in memory at the moment: the same text can give others the next time.
-   0: always the best experts. This, zd_skip and zd_rough are the only options that change results. */
+   Passes with more than eight tokens, as for a prompt, always have the best experts, but not with DeepSeek V4: there those that
+   count least for all tokens of a pass together are not read, up to a tenth of all shares for a margin of 1, and the best
+   ones of the others take their place. The results depend on what is in memory at the moment: the same text can give others
+   the next time. 0: always the best experts. This, zd_skip and zd_rough are the only options that change results. */
 int zd_prefer(zd_model*, float margin);
 
 /* For models whose experts are packed (storage 1), with a memory limit: an expert with a smaller share in the result for a token
