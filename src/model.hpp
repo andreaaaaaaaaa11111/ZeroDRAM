@@ -143,12 +143,15 @@ struct Likely {
     float chance;
 };
 
-// An expert in the file. check: CRC-32C of its bytes.
+// An expert in the file. check: CRC-32C of its bytes. With storage 1 these are packed, see tight.hpp.
 struct ExpertFile {
     int64_t place; // a multiple of 16384, plus how often the expert is used (version 7)
     uint32_t bytes, check;
 
-    int64_t at() const { return place & -PAGE; }
+    static constexpr int FAR = 46; // bits of a place. Above them, with storage 1: units of 16384 bytes for the unpacked expert
+    int64_t at() const { return place & ((int64_t(1) << FAR) - PAGE); }
+    int64_t room() const { return units() ? units() * PAGE : bytes; } // of the expert in memory
+    int64_t units() const { return int64_t(uint64_t(place) >> FAR); }
     // n for a share of 2^((n - 16383) / 1024) of all tokens. 0: this is not known, or nearly never.
     int often() const { return int(place & (PAGE - 1)); }
 };
@@ -435,7 +438,7 @@ struct zd_model {
     // The weights of the token at a place of a table. Returns its scale.
     float column(const zd::Matrix& w, int spot, int16_t* row) const;
     // Is this expert undamaged?
-    bool sound(int expert, const uint8_t* p) const;
+    bool sound(int expert, const uint8_t* p, int64_t bytes) const;
     // Guesses for the token after `count` tokens that end here. Chances up to `lowest` need not be right.
     int likely(const int64_t* end, int count, zd::Likely* out, int room, float lowest = 0) const;
     // Makes the vectors of a layer available.

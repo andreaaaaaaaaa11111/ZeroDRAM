@@ -6,9 +6,10 @@
 // below them are nearly random and stay as they are, like the blocks with one or two bits per weight and those with two
 // digits. The kinds of the blocks are written with a code that knows the kind of the same inputs in the panel before.
 //
-// An expert consists of a head, what lies before its panels, the lengths of the codes, and parts with some panels each. The
-// parts can be unpacked at the same time, and each one as soon as it has arrived.
+// An expert consists of a head, what lies before its panels, the lengths of the codes, parts with some panels each, and SPARE
+// zeros. The parts can be unpacked at the same time, and each one as soon as it has arrived.
 #pragma once
+#include "feed.hpp"
 #include "grid.hpp"
 #include "model.hpp"
 #include <vector>
@@ -25,25 +26,21 @@ public:
         }
     };
 
-    // Of the whole expert. The head has them, too: this is the first number.
-    static size_t plain(const uint8_t* p) {
-        uint32_t n;
-        std::memcpy(&n, p, 4);
-        return n;
-    }
-
-    // Reads the head of an expert with so many bytes, of which the first ones up to `begin` must be there. False: it is damaged.
-    // The bytes must stay where they are, with SPARE more after the last one.
+    // Reads the head of an expert with so many bytes, of which the first ones up to `begin` must be there, and stay where they
+    // are. False: it is damaged.
     bool open(const Form& f, const uint8_t* p, size_t bytes);
     // So many bytes are enough for open().
     static size_t begin(const Form& f) { return f.front() + LEAD; }
 
+    // Bytes of the expert when it is unpacked.
+    size_t plain() const { return total; }
     int parts() const { return count; }
-    // A part lies before this place.
-    size_t end(int part) const { return size_t(at[part + 1]); }
+    // So many bytes are enough to unpack a part.
+    size_t end(int part) const { return size_t(at[part + 1]) + SPARE; }
     // Writes the head and the vectors, or the panels of a part, into the expert with plain() bytes. False: it is damaged.
-    bool head(uint8_t* out) const;
-    bool unpack(int part, uint8_t* out) const;
+    // test: look at the checksum. Without it a damaged part gives wrong weights, but it is not written to other places.
+    void head(uint8_t* out) const { std::memcpy(out, vectors, form.front()); }
+    bool unpack(int part, uint8_t* out, bool test) const;
 
     // The packed form of an expert with these bytes.
     static std::vector<uint8_t> pack(const Form& f, const uint8_t* p, size_t bytes);
@@ -60,7 +57,7 @@ private:
 
     Form form{};
     const uint8_t* from = nullptr;
-    size_t size = 0;
+    size_t total = 0;
     int count = 0;
     uint32_t at[MOST + 1]{}, check[MOST]{};
     uint16_t coded[2]{};                // bit k: blocks of kind k have a code

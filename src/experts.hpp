@@ -7,10 +7,14 @@
 // On a Mac the experts are not copied: the buffer decides which parts of the mapped file are in memory. To the system these
 // are pages of a file, which it can drop. It keeps a third of its memory for those, more than for its programs, and the pages
 // of a program would be packed, although experts do not get smaller.
+//
+// The experts of files with storage 1 are packed. They always get copies: who reads one unpacks its first parts while the
+// others are on their way.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
 #include "source.hpp"
+#include "tight.hpp"
 #include "uses.hpp"
 #include <chrono>
 #include <deque>
@@ -24,10 +28,11 @@ class Store {
 public:
     // layer: experts of a layer. size: bytes of the buffer. 0: all experts may be in memory. mapped: offset 0 of the file, if
     // it is mapped. Else the buffer has copies. least, views, rows: bytes of it that must stay, and those that only
-    // these may borrow. test: is this expert undamaged? origin: of a file that is not complete, else null. Then there must be
-    // a buffer with copies.
+    // these may borrow. test: is this expert with so many bytes undamaged? origin: of a file that is not complete, else null.
+    // Then there must be a buffer with copies. packed: the shape of packed experts, else null. They need a buffer, too.
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
-          size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin);
+          size_t views, size_t rows, std::function<bool(int, const uint8_t*, size_t)> test, std::shared_ptr<Source> origin,
+          const Tight::Form* packed);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -73,7 +78,7 @@ public:
     // the process with these pages, the largest sum so far, or 0 if there are none.
     size_t outside() const {
         std::lock_guard<std::mutex> g(lock);
-        return base && buffer.n ? used * size_t(PAGE) : 0;
+        return base && buffer.n ? used * size_t(PAGE) : view ? READERS * widest : 0;
     }
     int64_t mostly() {
         std::lock_guard<std::mutex> g(lock);
@@ -101,8 +106,10 @@ public:
     // One read at a time nearly reaches the full speed of a disk, as experts are large. More would only delay the one that
     // is needed first.
     static constexpr int READERS = 2;
-    // The smallest useful buffer.
-    static size_t least(size_t largest, int inUse) { return size_t(inUse + READERS) * pages(largest) * size_t(PAGE); }
+    // The smallest useful buffer. packed: bytes of the largest packed expert, or 0.
+    static size_t least(size_t largest, int inUse, size_t packed) {
+        return (size_t(inUse + READERS) * pages(largest) + READERS * pages(packed)) * size_t(PAGE);
+    }
 
 private:
     enum State : uint8_t { OUT, QUEUED, COMING, IN };
@@ -153,6 +160,8 @@ private:
     void loosen(std::unique_lock<std::mutex>&);
     void order(int id);
     bool bring(int id, bool hold);
+    struct Desk;
+    size_t expand(int id, bool test, Desk&);
     bool likely(int id) const;
     int distance(int id) const;
     float worth(int id) const;
@@ -161,15 +170,17 @@ private:
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
     bool ahead(int& id);
-    void read();
+    void read(Desk&);
 
     const std::shared_ptr<Source> source;
     int file;
-    const uint8_t* base;
+    const uint8_t *base, *view; // the mapped file, if the frames are its pages, or if packed experts are read from there
     const ExpertFile* files;
+    std::unique_ptr<const Tight::Form> form; // of packed experts
+    size_t widest = 0;                       // bytes of whole pages for the largest one of them
     const int layer;
     std::vector<Entry> entry;
-    std::function<bool(int, const uint8_t*)> check;
+    std::function<bool(int, const uint8_t*, size_t)> check;
     Uses use;
     Map buffer;
     std::vector<Frame> frame;
@@ -196,6 +207,7 @@ private:
     static constexpr int QUIET = 10;
     static constexpr std::chrono::minutes PAUSE{5};
     static constexpr uint32_t RECENT = 250; // ms: the system does not take pages that were used just now
+    static constexpr size_t STRIDE = 1 << 20; // so much of a packed expert is read at once
     static constexpr std::chrono::milliseconds STEP{100};
     std::atomic<int> most{1 << 20}, here{0}; // here: experts in the buffer
     uint32_t turns = 0;
@@ -219,6 +231,7 @@ private:
     uint64_t passes = 0; // that have begun
     bool failed = false;
     std::string trouble; // the reason if it is the network: the next pass may try again
+    std::vector<std::unique_ptr<Desk>> desk;
     std::vector<std::thread> reader;
 };
 } // namespace zd

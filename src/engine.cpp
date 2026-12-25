@@ -365,7 +365,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
               : deep4 ? h.version == 8
               : large ? h.version == 6 || h.version == 7
                       : h.version == 5) &&
-             h.storage >= 0 && h.storage <= (large ? 0 : 1),
+             h.storage >= 0 && h.storage <= (large && !h.experts ? 0 : 1),
          "not a ZeroDRAM weight file of this version");
     compact = h.kind != 0;
     // The part of the file that opening reads.
@@ -464,6 +464,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         need(E, "the download of this model has only begun");
         if (!memory) memory = h.bytes + h.bytes / 4 + 2 * least; // room for everything, but not as a mapping
     }
+    // Packed experts cannot be used where they lie in the file.
+    if (h.storage && large && !memory) {
+        const int64_t all = int64_t(sysconf(_SC_PHYS_PAGES)) * sysconf(_SC_PAGESIZE);
+        memory = std::min(2 * h.bytes, all / 4 * 3) + 2 * least;
+    }
     const bool whole = !memory || (memory >= 2 * (h.bytes + least) && !large);
     if (whole) batch = SEGMENT;
     if (whole) {
@@ -499,7 +504,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         inside(o, n * 4, 64);
         numbers(at<float>(o), n);
     };
-    if (h.storage) {
+    if (h.storage && !large) {
         inside(h.codes, SHAPES * 256 + 16, 64);
         codes.reset(new Codes);
         need(tree_codes(at<uint8_t>(h.codes), at<uint8_t>(h.codes) + SHAPES * 256, compact, *codes), DAMAGED);
@@ -555,15 +560,17 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         where = {base + h.place, wide};
     }
     const ExpertFile* expert = nullptr;
-    int64_t largest = 0, area = 0;
+    int64_t largest = 0, packed = 0, area = 0;
     if (E) {
         inside(h.expert, h.layers * each1 * int64_t(sizeof(ExpertFile)), 64);
         expert = at<ExpertFile>(h.expert);
         for (int64_t i = 0; i < h.layers * each1; i++) {
             const ExpertFile& y = expert[i];
-            need(y.at() >= h.far && (h.version > 6 || !y.often()) && y.bytes <= h.bytes - y.at(), DAMAGED);
-            largest = std::max<int64_t>(largest, y.bytes);
-            area += (y.bytes + SPARE + PAGE - 1) / PAGE * PAGE;
+            need(y.at() >= h.far && (h.version > 6 || !y.often()) && y.bytes <= h.bytes - y.at() && !y.units() == !h.storage, DAMAGED);
+            need(y.room() <= 6 * h.dim * h.hidden + 64 * PAGE || !h.storage, DAMAGED);
+            largest = std::max(largest, y.room());
+            if (h.storage) packed = std::max<int64_t>(packed, y.bytes);
+            area += (y.room() + SPARE + PAGE - 1) / PAGE * PAGE;
         }
     }
     if (h.first.tree) {
@@ -818,7 +825,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     size_t kept = 0, buffer = 0, windows = 0, rows = 0;
     int slots = 3;
     if (!whole && E) {
-        buffer = Store::least(size_t(largest), threads);
+        buffer = Store::least(size_t(largest), threads, size_t(packed));
         // The buffer lends memory to conversations. Those of kinds 3 and 4 have no other place, so there is always enough
         // for one with several thousand tokens. Longer ones and more of them take the memory of experts, and they wait for
         // each other if there is no more: see Scheduler::less.
@@ -905,7 +912,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         if (E) {
             buffer += size_t(std::max<int64_t>(0, memory - least + int64_t(routers) - int64_t(kept))) + windows;
             const size_t talk = flags & ZD_DISK ? size_t(talks * (longest / R)) * segment : 0;
-            if (!shape) buffer = std::min(buffer, size_t(area) + Store::least(size_t(largest), threads) + windows + talk);
+            if (!shape) buffer = std::min(buffer, size_t(area) + Store::least(size_t(largest), threads, size_t(packed)) + windows + talk);
             // The rows of a long pass have their own part of the limit, which is free most of the time.
             rows = loan(*this, batch);
             buffer += rows;
@@ -989,11 +996,13 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         }
     }
     if (E) {
+        const Tight::Form form{int(h.dim), int(h.hidden), deep4};
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
         store.reset(new Store(copy, whole ? base : distant.p, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
-                              Store::least(size_t(largest), threads), windows, rows,
-                              [this](int e, const uint8_t* p) { return sound(e, p); }, std::move(source)));
+                              Store::least(size_t(largest), threads, size_t(packed)), windows, rows,
+                              [this](int e, const uint8_t* p, size_t n) { return sound(e, p, int64_t(n)); }, std::move(source),
+                              h.storage ? &form : nullptr));
     }
     // The feed closes it.
     if (!whole) {
@@ -1003,19 +1012,19 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     }
 }
 
-// Is this expert what the converter has written, and do its kernels stay inside of it?
-bool zd_model::sound(int e, const uint8_t* p) const {
-    const ExpertFile& f = at<ExpertFile>(h.expert)[e];
+// Is this expert with so many bytes what the converter has written, and do its kernels stay inside of it? The checksums of a
+// packed one have been compared already.
+bool zd_model::sound(int e, const uint8_t* p, int64_t bytes) const {
     const int D = int(h.dim), M = int(h.hidden), P = (2 * M + D) / R;
     const bool sized = h.kind == 3;
     const int64_t top = int64_t(sizeof(ExpertHead)) + (sized ? 4 : 2) * M + 4 * P;
-    if (f.bytes < top || checksum(p, f.bytes) != f.check) return false;
+    if (bytes < top || (!h.storage && checksum(p, size_t(bytes)) != at<ExpertFile>(h.expert)[e].check)) return false;
     const Expert x(p, D, M, sized);
     const uint32_t* start = x.t[0].grid;
     for (int i = 0; i < P; i++) {
         const int64_t from = i ? int64_t(start[i]) * 16 : top + 128,
-                      to = i + 1 < P ? int64_t(start[i + 1]) * 16 - 128 : f.bytes;
-        if (int64_t(start[i]) * 16 < from || to > f.bytes) return false;
+                      to = i + 1 < P ? int64_t(start[i + 1]) * 16 - 128 : bytes;
+        if (int64_t(start[i]) * 16 < from || to > bytes) return false;
         const int part = i >= 2 * M / R;
         if (!tree_check(x.t[part], part ? i - 2 * M / R : i, from, to)) return false;
         const float16_t* v = reinterpret_cast<const Side*>(p + int64_t(start[i]) * 16)[-1].scale;

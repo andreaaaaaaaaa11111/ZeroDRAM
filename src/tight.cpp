@@ -1,8 +1,8 @@
 // Packs and unpacks the experts of files with storage 1. tight.hpp describes them.
 //
-// Head: bytes of the unpacked expert, number of parts, where the first part starts, which kinds of blocks have a code, and for every
-// part its end and its CRC-32C. Then the bytes before the first panel, and the lengths of the codes, 4 bits each: of the
-// kinds, for both matrices and every kind before, and of the symbols.
+// Head: CRC-32C of all that follows up to the first part, bytes of the unpacked expert, number of parts, where the first one
+// starts, which kinds of blocks have a code, and for every part its end and its CRC-32C. Then the bytes before the first panel,
+// and the lengths of the codes, 4 bits each: of the kinds, for both matrices and every kind before, and of the symbols.
 //
 // Part: the scales and biases of its panels, the kinds of all their blocks in 8 streams with the sizes of these before them (2 bytes each),
 // then for every kind what its blocks have besides symbols, and 8 streams of symbols (sizes: 4 bytes each).
@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 
 namespace zd {
 uint32_t checksum(const uint8_t* p, size_t n);
@@ -192,27 +193,29 @@ template <class T> T number(const uint8_t* p) {
     return v;
 }
 
-constexpr size_t SIDE = sizeof(Side);
+constexpr size_t SIDE = sizeof(Side), FRONT = 20; // bytes of the head before the parts
 inline int padded(int groups) { return (groups + 31) / 32 * 32; }
 } // namespace
 
 bool Tight::open(const Form& f, const uint8_t* p, size_t bytes) {
     form = f;
     from = p;
-    size = bytes;
     count = 0;
-    constexpr size_t first = 16;
-    if (bytes < first) return false;
-    const uint32_t parts = number<uint32_t>(p + 4), body = number<uint32_t>(p + 8);
-    std::memcpy(coded, p + 12, sizeof coded);
+    if (bytes < FRONT + size_t(SPARE)) return false;
+    bytes -= size_t(SPARE);
+    total = number<uint32_t>(p + 4);
+    const uint32_t parts = number<uint32_t>(p + 8), body = number<uint32_t>(p + 12);
+    std::memcpy(coded, p + 16, sizeof coded);
     int want = 0;
     for (int m = 0; m < 2; m++) want += (panels(f, m) + each(f, m) - 1) / each(f, m);
-    if (int(parts) != want || want > MOST || body > bytes || body > begin(f)) return false;
-    size_t to = first + 8 * parts;
+    size_t to = FRONT + 8 * parts;
+    if (int(parts) != want || want > MOST || body > bytes || body > begin(f) || body < to + f.front() || total < f.front() ||
+        checksum(p + 4, body - 4) != number<uint32_t>(p))
+        return false;
     at[0] = body;
     for (uint32_t i = 0; i < parts; i++) {
-        at[i + 1] = number<uint32_t>(p + first + 8 * i);
-        check[i] = number<uint32_t>(p + first + 8 * i + 4);
+        at[i + 1] = number<uint32_t>(p + FRONT + 8 * i);
+        check[i] = number<uint32_t>(p + FRONT + 8 * i + 4);
         if (at[i + 1] < at[i] || at[i + 1] > bytes) return false;
     }
     if (at[parts] != bytes) return false;
@@ -248,21 +251,15 @@ bool Tight::open(const Form& f, const uint8_t* p, size_t bytes) {
     return true;
 }
 
-bool Tight::head(uint8_t* out) const {
-    std::memcpy(out, vectors, form.front());
-    return true;
-}
-
-bool Tight::unpack(int part, uint8_t* out) const {
+bool Tight::unpack(int part, uint8_t* out, bool test) const {
     const uint8_t *p = from + at[part], *limit = from + at[part + 1];
-    if (checksum(p, size_t(limit - p)) != check[part]) return false;
+    if (test && checksum(p, size_t(limit - p)) != check[part]) return false;
     const int first = (panels(form, 0) + each(form, 0) - 1) / each(form, 0), m = part >= first,
               step = each(form, m), all = panels(form, m), begin = (m ? part - first : part) * step,
               n = std::min(step, all - begin), groups = (m ? form.hidden : form.dim) / 4, wide = padded(groups);
     // Where the panels of this matrix lie in the unpacked expert, in units of 16 bytes.
     const uint8_t* places = vectors + sizeof(ExpertHead) + size_t(form.hidden) * (form.sized ? 4 : 2) + size_t(m ? panels(form, 0) : 0) * 4;
     const auto grid = [&](int q) { return size_t(number<uint32_t>(places + 4 * size_t(q))) * 16; };
-    const size_t total = plain(from);
     struct Run {
         uint8_t* p;
         int n;
@@ -457,7 +454,7 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
             canonical(length, alphabet(k), CODE, nullptr, symbolcode[size_t(m * KINDS + k)].data());
             write(alphabet(k));
         }
-    std::vector<uint8_t> out(16 + 8 * pieces.size());
+    std::vector<uint8_t> out(FRONT + 8 * pieces.size());
     const auto add = [&](const void* from_, size_t n) {
         const uint8_t* b = static_cast<const uint8_t*>(from_);
         out.insert(out.end(), b, b + n);
@@ -465,8 +462,8 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
     add(p, f.front());
     add(codes.data(), codes.size());
     const uint32_t top[3] = {uint32_t(bytes), uint32_t(pieces.size()), uint32_t(out.size())};
-    std::memcpy(out.data(), top, sizeof top);
-    std::memcpy(out.data() + 12, some, sizeof some);
+    std::memcpy(out.data() + 4, top, sizeof top);
+    std::memcpy(out.data() + 16, some, sizeof some);
     if (out.size() > begin(f)) return {};
     struct Bits {
         std::vector<uint8_t> b;
@@ -517,8 +514,29 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
             });
         }
         const uint32_t end[2] = {uint32_t(out.size()), checksum(out.data() + start, out.size() - start)};
-        std::memcpy(out.data() + 16 + 8 * i, end, sizeof end);
+        std::memcpy(out.data() + FRONT + 8 * i, end, sizeof end);
     }
+    const uint32_t check = checksum(out.data() + 4, top[2] - 4);
+    std::memcpy(out.data(), &check, 4);
+    out.resize(out.size() + size_t(SPARE));
     return out;
 }
 } // namespace zd
+
+extern "C" int64_t zd_tight(int64_t dim, int64_t hidden, int sized, int pack, const void* in, int64_t bytes, void* out, int64_t room) {
+    using namespace zd;
+    const Tight::Form f{int(dim), int(hidden), sized != 0};
+    const uint8_t* p = static_cast<const uint8_t*>(in);
+    if (pack) {
+        const std::vector<uint8_t> a = Tight::pack(f, p, size_t(bytes));
+        if (a.empty() || int64_t(a.size()) > room) return -1;
+        std::memcpy(out, a.data(), a.size());
+        return int64_t(a.size());
+    }
+    const std::unique_ptr<Tight> t(new Tight);
+    if (!t->open(f, p, size_t(bytes)) || int64_t(t->plain()) > room) return -1;
+    t->head(static_cast<uint8_t*>(out));
+    for (int i = 0; i < t->parts(); i++)
+        if (!t->unpack(i, static_cast<uint8_t*>(out), true)) return -1;
+    return int64_t(t->plain());
+}

@@ -4,10 +4,11 @@
   samples  MODEL.zdram OUT.npy [TEXT]  rows of tokens for compress, from text files and from chats that the model writes
   compress SOURCE OUT.zdram --samples ROWS.npy
                                        compact file: smaller, not identical. SOURCE: .gguf (Q8_0, F16, F32) or .onnx
-  repack   MODEL.zdram OUT.zdram       the same compact file in the other storage, every number unchanged
+  repack   MODEL.zdram OUT.zdram       the same compact or large file in the other storage, every number unchanged
   guesses  MODEL.zdram OUT.zdram       adds a table of likely next tokens: more tokens per pass, the same answers"""
 import argparse
 import json
+import struct
 import sys
 import time
 from pathlib import Path
@@ -75,7 +76,11 @@ def compress(args):
 
 
 def repack(args):
-    from .convert import read_compact, write_compact
+    from .convert import HEADER, read_compact, write_compact
+    with open(args.model, 'rb') as f:
+        if struct.unpack_from(HEADER, f.read(4096))[2] > 1:
+            from .large import repack as other
+            return print(json.dumps(dict(bytes=other(args.model, args.out, not args.plain))))
     from .guesses import attach, section_of
     model, positions, text, info = read_compact(args.model)
     size = write_compact(args.out, model, positions, not args.plain, text, info)
@@ -117,7 +122,7 @@ def main():
     a = command(convert, 'exact file from an INT8 .onnx', 'source', 'out')
     s = command(samples, 'token rows for compress', 'model', 'out')
     b = command(compress, 'compact file', 'source', 'out')
-    r = command(repack, 'other storage of a compact file', 'model', 'out')
+    r = command(repack, 'other storage of a compact or large file', 'model', 'out')
     g = command(guesses, 'table of likely next tokens', 'model', 'out')
     for q in (a, b, r):
         q.add_argument('--plain', action='store_true', help='larger and faster storage instead of the coded one')

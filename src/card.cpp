@@ -79,7 +79,7 @@ Card::Card(zd_model& model, int number, int64_t memory)
     o.turns = int(128 + (h.positions + 127) / 128);
     if (h.experts) {
         const ExpertFile* e = m.at<ExpertFile>(h.expert);
-        for (int64_t i = 0; i < h.layers * h.experts; i++) bytes.push_back(e[i].bytes);
+        for (int64_t i = 0; i < h.layers * h.experts; i++) bytes.push_back(uint32_t(e[i].room()));
         o.bytes = bytes.data();
     }
     o.memory = memory;

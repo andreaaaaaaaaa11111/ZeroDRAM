@@ -157,6 +157,9 @@ int64_t zd_pack(const int16_t* w, int k, int n, int flags, int top, const uint8_
 /* The same for large models, see src/grid.cpp. */
 int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n, const uint8_t* side, int lead, int64_t from,
                   uint8_t* out, uint32_t* at);
+/* Packs an expert of a large model (pack 1) or unpacks it (0), see src/tight.hpp. dim, hidden, sized: its shape, and whether its
+   hidden units have factors. Returns the bytes of the result, which are at most `room`, or -1. */
+int64_t zd_tight(int64_t dim, int64_t hidden, int sized, int pack, const void* in, int64_t bytes, void* out, int64_t room);
 /* CRC-32C. */
 uint32_t zd_checksum(const void*, int64_t bytes);
 /* For tests: as if the system had packed so many bytes of this process because it needs memory, and as if so much time had

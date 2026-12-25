@@ -316,6 +316,76 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     return size
 
 
+def repack(source, target, packed=True, jobs=4):
+    """Writes the same model with packed experts (storage 1), or with experts as they are in memory. No weight changes: every
+    expert is unpacked again and compared. target may be the source itself, if there is no room for a second file. But if
+    that is interrupted, the file is lost. Returns the size."""
+    dll, same = library(), os.path.exists(target) and os.path.samefile(source, target)
+    temporary = Path(target) if same else Path(target).with_suffix('.tmp')
+    a = os.open(source, os.O_RDONLY)
+    top = bytearray(os.pread(a, FIRST, 0))
+    h, more = struct.unpack_from(HEADER, top), struct.unpack_from('<' + MORE, top, struct.calcsize(HEADER))
+    kind, storage, layers, dim, hidden, size = *h[2:7], h[11]
+    count, far, directory = layers * (more[1] + (kind > 2)), more[3], more[8]
+    need(h[0] == MAGIC and kind > 1 and count, 'this is not a model with experts')
+    need(storage == (not packed), 'the file has this storage already')
+    old = np.frombuffer(os.pread(a, 16 * count, directory), [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
+    new, place = old.copy(), old['at'] & (1 << 46) - PAGE
+    order = np.argsort(place, kind='stable')
+    ends = np.append(place[order][1:], size)
+
+    def change(b, pack):
+        out = np.empty(len(b) * 4 + (1 << 20), 'u1')
+        n = dll.zd_tight(dim, hidden, kind == 3, pack, b.ctypes.data, len(b), out.ctypes.data, len(out))
+        need(n > 0, 'an expert is damaged')
+        return out[:n].copy()
+
+    def job(i):
+        b = np.frombuffer(os.pread(a, int(old['bytes'][i]), int(place[i])), 'u1')
+        need(checksum(b) == old['check'][i], 'an expert is damaged')
+        c = change(b, packed)
+        need(np.array_equal(change(c, not packed), b), 'an expert does not come back')
+        return c, len(b) if packed else 0
+
+    with open(temporary, 'r+b' if same else 'w+b') as f, ThreadPoolExecutor(jobs) as pool:
+        at = int(place[order[0]])
+        for x in range(0, 0 if same else at, 1 << 24):
+            f.write(os.pread(a, min(1 << 24, at - x), x))
+        waiting = [pool.submit(job, i) for i in order[:4 * jobs]]
+        for n, i in enumerate(order):
+            b, room = waiting.pop(0).result()
+            waiting += [pool.submit(job, k) for k in order[n + 4 * jobs:n + 4 * jobs + 1]]
+            at = (at + PAGE - 1) // PAGE * PAGE
+            need(not same or at + len(b) <= ends[n], 'the experts do not get smaller')
+            f.seek(at)
+            f.write(b)
+            new[i] = at | int(old['at'][i]) & PAGE - 1 | -(-room // PAGE) << 46, len(b), checksum(b)
+            at += len(b)
+        gram = struct.calcsize(HEADER + MORE) + struct.calcsize(HYBRID_MORE[0])
+        start = struct.unpack_from('<q', top, gram)[0] if kind == 4 else 0
+        if start:  # the pages of the n-grams follow
+            at = (at + PAGE - 1) // PAGE * PAGE
+            struct.pack_into('<q', top, gram, at)
+            f.seek(at)
+            for x in range(start, size, 1 << 24):
+                f.write(os.pread(a, min(1 << 24, size - x), x))
+            size = at + size - start
+        else:
+            size = (at + 1024 + PAGE - 1) // PAGE * PAGE
+        f.truncate(size)
+        struct.pack_into('<q', top, 24, int(packed))
+        struct.pack_into('<q', top, 88, size)
+        f.seek(0)
+        f.write(top)
+        f.seek(directory)
+        f.write(new.tobytes())
+    os.close(a)
+    seal(temporary, far, checksum)
+    if not same:
+        os.replace(temporary, target)
+    return size
+
+
 def verify(path, m):
     """Opens a file, which checks all numbers, and compares its matrices, except those of the experts, with the source.
     The packer has read back every matrix already."""

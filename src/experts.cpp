@@ -7,25 +7,39 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <utility>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 namespace zd {
 static std::atomic<int64_t> feigned{0}, passed{0}; // see zd_press
 
 uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 
+// What a reader needs for packed experts.
+struct Store::Desk {
+    Tight pack;
+    Map copy; // if the file is not mapped
+};
+
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
-             size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin)
-    : source(std::move(origin)), file(fd), base(mapped), files(f), layer(perLayer), entry(size_t(count)), check(std::move(test)),
+             size_t views, size_t rows, std::function<bool(int, const uint8_t*, size_t)> test, std::shared_ptr<Source> origin,
+             const Tight::Form* packed)
+    : source(std::move(origin)), file(fd), base(packed ? nullptr : mapped), view(packed ? mapped : nullptr), files(f),
+      form(packed ? new Tight::Form(*packed) : nullptr), layer(perLayer), entry(size_t(count)), check(std::move(test)),
       use(size_t(count)) {
     if (!size) return;
     size_t sum = 0;
     for (int i = 0; i < count; i++) {
-        const size_t n = pages(files[i].bytes);
+        const size_t n = pages(size_t(files[i].room()));
         entry[size_t(i)].size = uint32_t(n);
         width = std::max(width, n);
         sum += n;
+        if (form) widest = std::max(widest, extent(i));
     }
-    all = size / size_t(PAGE);
+    // Every reader has one packed expert.
+    need(size / READERS > widest, "the memory limit is too small for the experts");
+    all = (size - READERS * widest) / size_t(PAGE);
     part[VIEWS] = views / size_t(PAGE);
     part[ROWS] = rows / size_t(PAGE);
     floor = (least + size_t(PAGE) - 1) / size_t(PAGE);
@@ -46,7 +60,11 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     usual.resize(size_t(count));
     std::iota(usual.begin(), usual.end(), 0);
     std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
-    for (int i = 0; i < READERS; i++) reader.emplace_back([this] { read(); });
+    for (int i = 0; i < READERS; i++) {
+        desk.emplace_back(new Desk);
+        if (form && !view) desk.back()->copy = Map(widest);
+    }
+    for (auto& d : desk) reader.emplace_back([this, &d] { read(*d); });
 }
 
 Store::~Store() {
@@ -140,7 +158,7 @@ const uint8_t* Store::take(int id, bool more) {
     if (!buffer.n) {
         const uint8_t* p = base + files[id].at();
         if (!e.good) { // more than one thread may find this out
-            need(check(id, p), "the weight file is damaged: an expert is wrong");
+            need(check(id, p, files[id].bytes), "the weight file is damaged: an expert is wrong");
             std::lock_guard<std::mutex> g(lock);
             e.good = true;
         }
@@ -359,11 +377,14 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
     }
 }
 
-// If the file is mapped, the disk can begin to read an expert.
+// The disk begins to read an expert, if its pages may be in the memory of the system.
 void Store::order([[maybe_unused]] int id) {
 #ifdef __APPLE__
+    if (!base && !view) return;
     radvisory piece{off_t(files[id].at()), int(extent(id))};
     fcntl(file, F_RDADVISE, &piece);
+#else
+    if (form) posix_fadvise(file, files[id].at(), off_t(extent(id)), POSIX_FADV_WILLNEED);
 #endif
 }
 
@@ -379,6 +400,40 @@ bool Store::bring(int id, bool hold) {
     static const size_t step = size_t(sysconf(_SC_PAGESIZE));
     for (size_t i = 0; i < n; i += step) *const_cast<const volatile uint8_t*>(p + i);
     return !hold;
+}
+
+// Reads a packed expert and unpacks each part as soon as it is there. Returns the bytes of the expert, or 0: it is damaged.
+size_t Store::expand(int id, bool test, Desk& d) {
+    static const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    const ExpertFile& f = files[id];
+    uint8_t* const out = place(entry[size_t(id)].frame);
+    const uint8_t* const p = view ? view + f.at() : d.copy.p;
+    const size_t whole = extent(id);
+    size_t got = 0, locked = 0;
+    const auto wait = [&](size_t n) { // until so many bytes are there
+        if (n <= got) return;
+        size_t to = std::min(whole, (n + page - 1) / page * page);
+        if (!view) {
+            to = std::min(whole, std::max(to, got + STRIDE));
+            transfer(file, false, d.copy.p + got, to - got, f.at() + int64_t(got), "cannot read the weight file");
+        } else if (locked < got || mlock(p + got, to - got))
+            for (size_t i = got; i < to; i += page) *const_cast<const volatile uint8_t*>(p + i);
+        else
+            locked = to;
+        got = to;
+    };
+    wait(std::min<size_t>(f.bytes, Tight::begin(*form)));
+    bool good = d.pack.open(*form, p, f.bytes) && int64_t(d.pack.plain()) <= f.room();
+    if (good) d.pack.head(out);
+    for (int i = 0; good && i < d.pack.parts(); i++) {
+        wait(d.pack.end(i));
+        good = d.pack.unpack(i, out, test);
+    }
+    if (view) { // these pages leave the memory
+        if (locked) munlock(p, locked);
+        msync(const_cast<uint8_t*>(p), whole, MS_INVALIDATE);
+    }
+    return good ? d.pack.plain() : 0;
 }
 
 // How much memory does the process take? Asked when the buffer gets larger and before every pass.
@@ -633,7 +688,10 @@ bool Store::next(int& id, bool& extra) {
     return false;
 }
 
-void Store::read() {
+void Store::read(Desk& own) {
+#ifdef __APPLE__
+    if (form) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); // it computes, too
+#endif
     std::unique_lock<std::mutex> g(lock);
     for (;;) {
         int id = -1;
@@ -644,7 +702,7 @@ void Store::read() {
                 loosen(g);
                 const bool found = next(id, extra);
                 if (found) entry[size_t(id)].state = COMING;
-                if (found && base) {
+                if (found && (base || form)) {
                     g.unlock();
                     order(id);
                     g.lock();
@@ -676,8 +734,13 @@ void Store::read() {
                     break;
                 }
                 try {
-                    holds = bring(id, hold);
-                    ok = (known && !source) || check(id, p);
+                    const bool test = !known || source;
+                    size_t n = f.bytes;
+                    if (form)
+                        n = expand(id, test, own);
+                    else
+                        holds = bring(id, hold);
+                    ok = n && (!test || check(id, p, n));
                 } catch (...) {}
                 if (!source) break;
                 source->drop(id);
