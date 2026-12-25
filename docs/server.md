@@ -92,11 +92,45 @@ panel of the engine if it fits. All of it happens on the page, without another m
 * **Reading ahead.** As soon as a file is there, or somebody begins to write, the model reads the file and the chat. So the answer to a document
   of 4,116 tokens began after 0.3 seconds instead of 13.6 (Qwen3-30B-A3B, MacBook Air M4), because writing the question took longer than reading.
 * An answer that was stopped, or that reached its longest length, can go on.
+* **Messages wait in line.** What is sent while an answer is being written waits below it and goes to the model afterwards.
 * Thoughts of models that think are folded above the answer. While a long text is read, a bar shows how far the model is.
 * Tables, lists, code with colours, and formulas. All of it is built as text and plain elements: whatever a model writes, it cannot run
   anything on the page, and it cannot load pictures.
 * Conversations can be renamed, searched, saved as Markdown and deleted, or not be kept at all.
 * Light and dark, on the telephone too.
+
+### Long chats
+
+There is a longest conversation, 65,536 tokens for Qwen4 or about 120 pages, and a model needs time to read a long one again. So a chat that
+gets long is compressed.
+
+* When 70% of the room is used and nobody waits, the model writes notes: what you want, what was decided, names, numbers, dates, code that is
+  in use, what is open. It has the chat in mind at that moment and only has to write, which takes half a minute to a minute with Qwen4. Then it
+  reads the notes and the last messages ahead, so the next answer begins as quickly as ever.
+* From then on it gets the notes and the last messages, whole. The page looks for each question into the older messages and the files among
+  them, and puts what has to do with it next to the question, word for word. It begins with that while you write: then the first word of the
+  answer came after 0.7 seconds, and after 2.3 when the question was pasted and sent at once.
+* Nothing is deleted. You see the whole chat. A line shows where it was compressed; a click on it opens the notes, and there it can be undone.
+  A branch from before that line still has all of its messages.
+* If you write while the model makes notes, your question goes first, unless there is no room for it.
+* The ring below the text shows how much of the room is used. A click on it shows by what: instructions, notes, files, your messages, answers.
+  There is also a button to compress at once, and at how much the page does it by itself, or never.
+
+How much does the model remember after that? Qwen4 35B, invented conversations with 14 questions each, then questions about names, numbers and
+decisions in them:
+
+| conversation | tokens before | after | right with all messages | with the notes and the passages | with the notes alone |
+| --- | --- | --- | --- | --- | --- |
+| renovating a flat, in Italian | 4,809 | 1,670 | 24 of 24 | 24 of 24 | 22 of 24 |
+| moving a database, in English | 4,520 | 1,783 | 24 of 24 | 24 of 24 | 23 of 24 |
+| both in one, compressed twice | 9,312 | 3,416 | 48 of 48 | 48 of 48 | 45 of 48 |
+| opening a shop, in Italian | 4,368 | 2,057 | 28 of 28 | 27 of 28 | 27 of 28 |
+
+The words for the notes and the search for passages were improved with the first two, so only the last one is a fair test: it was written
+after that. The mistake there was already in the chat: asked for the markup, it named the factor in the code that it had written instead of the 220% that it had been told.
+
+Notes are never complete. Moods, wordings and side remarks are lost first, and a small model writes worse notes than a large one. If every word
+counts, switch it off and choose a longer conversation in the panel of the engine.
 
 Keys: Enter sends, Shift+Enter starts a line, Escape stops the answer, ↑ in an empty field edits the last question, ⌘K or Ctrl+K searches,
 ⇧⌘O or Ctrl+Shift+O starts a new chat.
@@ -128,6 +162,7 @@ And there is the engine itself:
 | `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are |
 | `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, `{"stop": …}` stops it, `{"remove": "qwen3-30b.zdram"}` deletes the file |
 | `POST /read` | the text of the document or picture in the body. The header `X-Name` has the name of the file, encoded as in an address. The answer is a line of JSON for each page, as soon as it is read: `{"page": 1, "pages": 3, "text": "…", "seen": true}`, with `seen` if the text was recognised in a picture |
+| `POST /engine/tokens` | how many tokens texts have: `{"texts": ["…", "…"]}` gives `{"tokens": [12, 7]}`. With `messages`, as for a chat, also `prompt_tokens`, the whole conversation as the model gets it |
 | `GET /engine/experts` | one byte for each expert, layer by layer. The highest bit: in memory. The others: how many passes used it, modulo 128 |
 
 A change ends the answers that are being written, because the model is opened again. If that fails, for example with a damaged file, the

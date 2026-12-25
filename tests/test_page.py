@@ -35,6 +35,59 @@ console.log(JSON.stringify({parts: [first, extracts([file], 'How many goats did 
   extracts([file], 'Quanto pesa la lampada?', 6000)[0], extracts([file], 'Riassumi il documento', 6000)[0], extracts([plain], 'And the lighthouse?', 6000)[0]],
   lost: [file, plain].filter(f => bare(passages(f).map(p => p.text).join('')) !== bare(f.text)).length}));
 '''
+# Conversations without a browser and without a model: the server is a stand-in that writes the same notes every time.
+AROUND = r'''
+const window = {}, document = {documentElement: {}}, sessionStorage = {getItem: () => ''}, localStorage = {getItem: () => null, setItem() {}}, indexedDB = {open: () => ({})}, log = {};
+const [foresee, awake, folded] = Array(3).fill(() => {});
+let early = null;
+'''
+COMPRESS = r'''
+(async () => {
+  const {talk: spoken, notes, context} = JSON.parse(require('fs').readFileSync(0)), asked = [], out = {asked}, words = s => (s.match(/\S+/g) || []).length;
+  let broken = false;
+  globalThis.fetch = async (path, o) => {
+    const b = JSON.parse(o.body), size = b.messages.reduce((n, m) => n + words(m.content) + FRAME, 0);
+    if (path === '/engine/tokens') return new Response(JSON.stringify({prompt_tokens: size, tokens: b.texts.map(words)}));
+    asked.push({size, most: b.max_tokens, messages: b.messages});
+    if (broken) throw Object.assign(new Error('stopped'), {name: 'AbortError'});
+    return new Response(notes.split(/(?<= )/).map(x => `data: ${JSON.stringify({choices: [{delta: {content: x}}]})}\n\n`).join('') + 'data: [DONE]\n\n');
+  };
+  engine = {settings: {context}, model: {file: 'a', thoughts: 'choice'}};
+  const x = fresh(), roles = ['user', 'assistant'], see = () => history(x, x.at), up = i => path(x)[i].id;
+  spoken.forEach((text, i) => put(x, x.at, roles[i % 2], {text}));
+  const whole = JSON.stringify(path(x).map(n => n.text));
+  await count(x);
+  out.before = [total(x, x.at), see().length];
+  broken = true;
+  out.stopped = [await press(x), path(x).some(n => n.brief)];
+  broken = false;
+  out.pressed = await press(x);
+  out.places = path(x).flatMap((n, i) => n.brief ? [i] : []);
+  out.after = [total(x, x.at), counted.total];
+  out.seen = see();
+  out.same = whole === JSON.stringify(path(x).map(n => n.text));
+  out.again = await press(x);
+  const q = put(x, x.at, 'user', question(x, x.at, 'Which harbour did the Bellerophon leave from?', []));
+  await seek(x, q, new AbortController().signal);
+  out.back = [q.parts?.map(p => p.text), see().at(-1).content];
+  const end = out.places[0], late = put(x, q.up, 'user', question(x, q.up, 'What about the ' + path(x, q.up)[end].text.split(' ').at(-2) + ' then?', []));
+  await seek(x, late, new AbortController().signal);
+  out.late = late.parts?.map(p => p.text);
+  out.others = [];
+  for (const s of ['Thanks, and what about this?', 'What did you tell me about the Bellerophon?']) {
+    const n = put(x, q.up, 'user', question(x, q.up, s, []));
+    await seek(x, n, new AbortController().signal);
+    out.others.push(n.parts?.map(p => p.text) ?? null);
+  }
+  engine.settings.context = 16384; // there is room for a whole file
+  const file = {name: 'a.txt', pages: 1, text: 'Something else. '.repeat(500)}, both = put(x, q.up, 'user', question(x, q.up, 'What does it say about the Bellerophon?', [file]));
+  await seek(x, both, new AbortController().signal);
+  out.both = [both.parts.map(p => p.name), said(both).startsWith('<file name="a.txt">'), far(x, both.id, []).looks];
+  x.at = up(3); // another branch, from before the notes
+  out.branch = see().length;
+  console.log(JSON.stringify(out));
+})();
+'''
 CASES = [
     # text
     ('Hi **you**, *me* and `a <b>`.', 'p(Hi strong(you), em(me) and code(a <b>).)'),
@@ -97,10 +150,11 @@ class Page(unittest.TestCase):
         self.assertEqual(text.count(link), 1)
         self.assertEqual({x for x in re.findall(r'https?://[\w.]+', text.replace(link, ''))}, {'http://www.w3.org'})
 
-    def run_script(self, end, data):
-        """The functions of the page that need no browser, then end."""
+    def run_script(self, end, data, talks=False):
+        """The functions of the page that need no browser, then end. talks: with those for conversations."""
         script = re.search('<script>(.*)</script>', page(), re.S)[1]
-        script = BEGIN + "const navigator = {language: 'en'};" + script[:script.index('// ---', script.index('function extracts('))] + end
+        last = script.index('// While somebody writes') if talks else script.index('// ---', script.index('function extracts('))
+        script = (AROUND if talks else BEGIN) + "const navigator = {language: 'en'};" + script[:last] + end
         r = subprocess.run(['node', '-e', script], input=json.dumps(data), capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return json.loads(r.stdout)
@@ -129,6 +183,49 @@ class Page(unittest.TestCase):
         self.assertGreater(len(whole['where']), 15)  # nothing to look for: a little from everywhere
         self.assertGreater(int(whole['where'][-1].split()[1]), 280)
         self.assertIn('Ambrose Tully', plain['text'])
+
+    @unittest.skipUnless(shutil.which('node'), 'node is missing')
+    def test_compression(self):
+        """Notes take the place of the old messages for the model. The conversation itself stays as it is."""
+        rng = random.Random(2)
+        words = [''.join(rng.choice('bcdfglmnprst') + rng.choice('aeiou') for _ in range(rng.randint(2, 4))) for _ in range(900)]
+        talk = [' '.join(rng.choice(words) for _ in range(20 + 130 * (i % 2))) for i in range(24)]
+        talk[4] += ' The Bellerophon left the harbour of Leith on a Tuesday.'
+        notes = 'Ship: Bellerophon. Open: nothing.'
+        out = self.run_script(COMPRESS, dict(talk=talk, notes=notes, context=4096), True)
+        self.assertEqual(out['before'][1], 24)
+        self.assertEqual(out['stopped'], [False, False])  # as if nothing had happened
+        self.assertTrue(out['pressed'] and out['same'])
+        self.assertEqual(out['asked'][0]['messages'], out['asked'][1]['messages'])
+        full = [dict(role=('user', 'assistant')[i % 2], content=x) for i, x in enumerate(talk)]
+        self.assertEqual(out['asked'][1]['messages'][:-1], full)  # so the model has read all but the last message before
+        place, = out['places']
+        self.assertEqual(place % 2, 1)  # after an answer
+        system, *left = out['seen']
+        self.assertEqual((system['role'], left), ('system', full[place + 1:]))
+        self.assertIn(f'<summary>\n{notes}\n</summary>', system['content'])
+        self.assertGreater(len(left), 1)  # the last messages stay
+        self.assertLess(out['after'][0], .5 * out['before'][0])
+        self.assertFalse(out['again'])  # there is nothing left to compress
+        (passage,), message = out['back']
+        self.assertIn('harbour of Leith', passage)
+        self.assertLess(len(passage), 2500)
+        self.assertTrue(message.startswith('<earlier>') and message.endswith('leave from?'))
+        self.assertIn(talk[place].split()[-2], out['late'][0])  # from the last old answer, which nobody has replied to
+        nothing, (said,) = out['others']
+        self.assertIsNone(nothing)
+        self.assertIn('harbour of Leith', said)
+        self.assertEqual(out['both'], [['a.txt', ''], True, False])  # the file first, whole, so nobody needs to look into it later
+        self.assertEqual(out['branch'], 4)
+        # More than the model can read at once, for instance after a change of the model: several times, always with room to write.
+        out = self.run_script(COMPRESS, dict(talk=talk, notes=notes, context=1024), True)
+        self.assertTrue(out['pressed'] and out['same'])
+        self.assertGreater(len(out['places']), 2)
+        for x in out['asked'][1:]:
+            self.assertLess(x['size'] + 100, 1024)
+            self.assertGreater(x['most'], 100)
+        self.assertIn(notes, out['asked'][-1]['messages'][0]['content'])  # with what the earlier notes say
+        self.assertLess(out['after'][0], 1024 / 2)
 
     @unittest.skipUnless(shutil.which('node'), 'node is missing')
     def test_text(self):

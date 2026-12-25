@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 import hybrids
+import test_server
 import zerodram as zd
 from test_deep import crowd, history, numbers, text
 from test_engine import WAYS, largest_error, opened, prefers, same, tokens
@@ -140,6 +141,31 @@ class Hybrid(unittest.TestCase):
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))
+
+    def test_where_a_text_goes_on(self):
+        """Many texts begin alike. The conversation that can go back there is used, not the one that has most in common."""
+        path, Server = self.model(seed=6, positions=4096, text=text(6)), test_server.Server
+        with zd.Model(path, 1) as m:
+            one = len(m.encode('Tell me more. '))
+        begin, more, long = ('Tell me more. ' * (n // one) for n in (600, 100, 500))
+        Server.model = str(path)
+        process = Server.start()
+        try:
+            def ask(end, **k):
+                r = Server.json(dict(prompt=begin + end, max_tokens=5, temperature=0, **k), '/v1/completions')
+                return r['choices'][0]['text'], r['usage']['prompt_tokens'], r['usage']['prompt_tokens_details']['cached_tokens']
+            length = ask('')[1]
+            for i in 1, 2:
+                ask('?' + long * i)  # after that, this one has only the states of its last two ends
+            self.assertEqual(ask('?' + more * 2 + '!')[2], 0)
+            self.assertEqual(ask('')[2], 0)
+            got, _, cached = ask('?' + more + '.')
+            self.assertGreater(cached, length - 64)
+            self.assertLessEqual(cached, length)
+            self.assertEqual(ask('?' + more + '.', user='new')[::2], (got, 0))
+        finally:
+            process.terminate()
+            process.communicate(timeout=20)
 
 
 if __name__ == '__main__':

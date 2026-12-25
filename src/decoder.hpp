@@ -1560,6 +1560,9 @@ struct Decoder {
         }
     };
 
+    // Does the same text go on after this pass?
+    bool more() const { return line.front().s == line.back().s && !line.front().s->soon.empty(); }
+
     // The pass on a GPU. The table of the input tokens stays in the file, so its rows come from here.
     void graphics(const int32_t* cancel) {
         Gpu& gpu = *m.card->operator->();
@@ -1614,7 +1617,7 @@ struct Decoder {
         extra = codes + packed + also;
         shelf = w;
         shelves = wide / 4 / size_t(D);
-        const Turn turn(m.store.get(), n);
+        const Turn turn(m.store.get(), n, more());
 
         struct Undo {
             std::vector<Branch>& branch;

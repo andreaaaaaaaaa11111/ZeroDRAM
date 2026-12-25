@@ -206,17 +206,18 @@ void Scheduler::admit() {
             if (queue.empty()) return;
             a = queue.front();
         }
-        // The longest common beginning, and the seat that was idle for the longest time.
+        // The longest common beginning that need not be read again, and the seat that was idle for the longest time.
         Seat *best = nullptr, *old = nullptr;
         size_t same = 0;
         for (auto& s : seat) {
             if (!s->answer && (!old || s->used < old->used)) old = s.get();
             if (s->owner != a->owner) continue;
-            const size_t n = size_t(std::mismatch(s->tokens.begin(),
+            size_t n = size_t(std::mismatch(s->tokens.begin(),
                                                   s->tokens.begin() + int64_t(std::min(s->fed, a->tokens.size() - 1)),
                                                   a->tokens.begin())
                                         .first -
                                     s->tokens.begin());
+            if (s->session && s->session->past) n = size_t(s->session->past->left(int(n)));
             if (n > same || (n == same && n && best->answer && !s->answer)) {
                 same = n;
                 best = s.get();

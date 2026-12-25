@@ -662,7 +662,7 @@ struct Deep : Branched {
         shelf = b;
         shelves = N * wb / size_t(D);
         angle.resize(N * 6 * PAIRS);
-        const Turn turn(m.store.get(), n);
+        const Turn turn(m.store.get(), n, more());
         pass(cancel);
         for (Part& p : part) {
             Past& past = this->past(p.s);

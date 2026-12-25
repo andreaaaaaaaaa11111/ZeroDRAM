@@ -129,11 +129,24 @@ struct Flow : History {
         stale = false;
     }
 
+    // The last inputs of the convolutions are still those before the token n.
+    bool near_end(int n) const {
+        return lost == WHOLE && n >= state.at && n >= std::max(reach, done) - (Shape::RING - Shape::KEEP);
+    }
+
+    int left(int n) const override {
+        if (lost == WHOLE && n >= done) return done;
+        if (near_end(n)) return n;
+        if (lost != ALL && n >= state.at) return state.at;
+        const auto m = std::find_if(mark.rbegin(), mark.rend(), [&](const State& i) { return i.at <= n; });
+        return m == mark.rend() ? 0 : m->at;
+    }
+
     void cut(int n) override {
         token.resize(size_t(n));
         reach = std::max(reach, done);
         if (n >= done && lost == WHOLE) return;
-        if (lost == WHOLE && n >= state.at && n >= reach - (Shape::RING - Shape::KEEP))
+        if (near_end(n))
             done = n;
         else {
             if (lost == ALL || n < state.at) {

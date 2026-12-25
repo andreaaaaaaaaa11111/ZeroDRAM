@@ -3,6 +3,24 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 3.1.0
+
+* **Chats never get full.** When a chat has used 70% of its room, the model writes notes about the old messages, by itself and while nobody
+  waits. Then it goes on with the notes and the last messages. What a question needs of the old messages, or of the files among them, comes
+  back word for word. You still see everything, can read the notes, and can undo it. After that Qwen4 35B answered 75 of 76 questions about
+  names, numbers and decisions in three chats right, see [server.md](docs/server.md#long-chats).
+* **What takes the room.** A ring below the text shows how full the chat is. Behind it are the tokens of the instructions, the notes, the
+  files, your messages and the answers, a button to compress at once, and at how much the page does it by itself, or never.
+* **Messages wait in line.** What you send while an answer is being written goes to the model afterwards.
+* **Qwen4 reads long texts faster:** 3,485 tokens in 14.8 instead of 19.1 seconds with the limit that it chooses by itself, in 16.4 instead of
+  19.1 with 4 GB, and in 19.0 instead of 20.7 with 2 GB. The answers are the same, bit for bit. Experts are read two layers ahead, those
+  that a text uses most stay in the buffer from one part of it to the next, and the rows of the table for word sequences are fetched before
+  their turn. The attention scores four tokens at once, and on Apple chips from the M4 on the matrix unit also computes the recurrences.
+* **Corrected:** Qwen4 sometimes read a whole chat again from the beginning, 7 to 17 seconds instead of 1 to 2. It happened after edited
+  questions and other branches: of several conversations that begin alike the engine took the one with most in common, although that one
+  could not go back to the place. `cached_tokens` now counts only what is really used again.
+* `POST /engine/tokens` counts the tokens of texts and conversations, for programs.
+
 ## 3.0.1
 
 * **Tables in the chat page.** A table right below a line of text, a list or a quote is a table now, no longer the text with its bars. Words and numbers in

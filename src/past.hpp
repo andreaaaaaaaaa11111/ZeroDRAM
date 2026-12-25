@@ -105,6 +105,12 @@ struct Past : History {
         mark.push_back(m);
     }
 
+    int left(int n) const override {
+        if (n >= done) return done;
+        const auto m = std::find_if(mark.rbegin(), mark.rend(), [&](const Mark& i) { return i.at <= n; });
+        return m == mark.rend() ? 0 : m->at;
+    }
+
     void cut(int n) override {
         token.resize(size_t(n));
         if (n >= done) return;

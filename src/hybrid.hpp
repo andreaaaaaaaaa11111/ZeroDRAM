@@ -778,7 +778,9 @@ struct Hybrid : Branched {
         const HybridLayer& f = m.hybrid[size_t(l)];
         const FlowPlace& p = place(l);
         choose_groups(l);
-        const int most = std::min(8, group), step = n < 4 && most > 4 ? 4 : most, parts = H / step;
+        int most = 8; // heads with the same keys
+        while (group % most) most /= 2;
+        const int step = n < 4 && most > 4 ? 4 : most, parts = H / step;
         z.pool.run(n * parts, [&](int i, int) { heads(f, p, i / parts, i % parts * step, (i % parts + 1) * step); });
     }
 

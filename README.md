@@ -52,6 +52,11 @@ ZeroDRAM reads the file for them, with the text recognition of macOS, or with Te
 does not see the picture itself: it knows the words in it, and on a Mac a few words about what it shows. It reads the file while you write
 your question. Of a file that is too long, such as a book, it gets the passages that have to do with the question, and the page shows them.
 
+**Long chats.** A chat never gets full. When it has used 70% of its room, the model writes notes about the old messages, by itself and while
+nobody waits. Then it goes on with the notes and the last messages, and what a question needs of the old ones comes back word for word. You
+still see everything, can read the notes, and can undo it. The ring below the text shows how full the chat is. Behind it is what takes the
+room, and a button to compress at once. [How much the model remembers](docs/server.md#long-chats).
+
 ## How much memory, how fast
 
 Qwen4 35B on a MacBook Air (M4, 16 GB, no fan):
@@ -194,8 +199,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
 ```
 
 **The page.** `zerodram serve` shows it at `http://localhost:8080`. It is the same as in the app: chats that branch, up to four answers at once,
-thoughts, code, tables, formulas, files, and a panel that shows the engine at work. The memory limit and the model can be changed while it runs.
-It works without a network, and conversations stay in your browser. [docs/server.md](docs/server.md) has the details.
+messages that wait in line, thoughts, code, tables, formulas, files, and a panel that shows the engine at work. The memory limit and the model
+can be changed while it runs. It works without a network, and conversations stay in your browser. [docs/server.md](docs/server.md) has the
+details.
 
 **For programs** it answers `/v1/chat/completions`, `/v1/completions` and `/v1/models` like the OpenAI API, with streaming. It listens on
 this computer only, unless you give `--host` and set a key in `ZERODRAM_KEY`.
@@ -229,8 +235,8 @@ The C interface is [include/zerodram.h](include/zerodram.h).
 * **A compressed model is not the original**, and no model is always right.
 * **With little memory the SSD decides the speed**, and it stays busy: with a limit of 2 GB Qwen4 35B reads about 400 MB
   per token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
-* **Long files take time.** Qwen4 35B reads about 190 tokens per second on the MacBook Air, and Qwen3 30B 300, so ten pages take
-  about 27 or 17 seconds. The page begins with it while you write. A conversation can have 65,536 tokens with Qwen4, about 120 pages, and
+* **Long files take time.** Qwen4 35B reads about 240 tokens per second on the MacBook Air, and Qwen3 30B 300, so ten pages take
+  about 21 or 17 seconds. The page begins with it while you write. A conversation can have 65,536 tokens with Qwen4, about 120 pages, and
   32,768 with Qwen3.
 * **Measured** on one MacBook Air and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program within 4 GB or less there,
   but a computer that has only 8 GB was not at hand. The GPU part runs on NVIDIA GPUs only, not on that of a Mac. There is no version for

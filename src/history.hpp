@@ -57,6 +57,7 @@ struct History {
     virtual ~History() = default;
     virtual size_t bytes() const = 0;
     virtual void cut(int n) = 0;                  // forgets the tokens from n on
+    virtual int left(int n) const = 0;            // so many need not be computed again after that
     virtual int back() const { return 0; }        // so many that follow the next one in its pass can be forgotten for free
     virtual void follow(const History& other) = 0; // becomes a copy
 };
