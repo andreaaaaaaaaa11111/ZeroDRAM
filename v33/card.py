@@ -1,5 +1,5 @@
 """How fast is DeepSeek V4 if a GPU has the experts that are used most? card.py MODEL OUT [MEMORY_MB:GPU_MB:PREFER ...]
-Every line: the last 128 tokens of a text that come one by one, after the buffers are full. a, b: milliseconds of a token
+Every line: the last 96 tokens of a text that come one by one, after the buffers are full. a, b: milliseconds of a token
 without reads, and of a read, by the least squares."""
 import json
 import sys
@@ -12,8 +12,8 @@ import zerodram as zd
 
 path, out = sys.argv[1:3]
 ways = [[float(x) for x in w.split(':')] for w in sys.argv[3:]] or [
-    (40000, 21000, 0), (24000, 12000, 0), (24000, 0, 0), (24000, 12000, 1), (40000, 0, 0), (8000, 8000, 0), (8000, 0, 0)]
-PROMPT, COUNT, LAST = 64, 320, 128
+    (24000, 12000, 0), (24000, 0, 0), (40000, 21000, 0), (24000, 12000, 1), (40000, 0, 0), (8000, 8000, 0), (8000, 0, 0)]
+PROMPT, COUNT, LAST, WAIT = 64, 192, 96, 80
 states = {}
 with open(f'{out}/card.jsonl', 'a') as log:
     for memory, card, prefer in ways:
@@ -22,7 +22,7 @@ with open(f'{out}/card.jsonl', 'a') as log:
             opened = time.time() - t
             ids = m.encode(Path('/content/z/README.it.md').read_text())[:PROMPT + COUNT]
             before = -1
-            while (now := m.stats()['experts_read'] + m.stats()['experts_copied']) != before and time.time() - t < 420:
+            while (now := m.stats()['experts_read'] + m.stats()['experts_copied']) != before and time.time() - t < WAIT:
                 before = now  # the buffers fill up
                 time.sleep(3)
             filled, start = time.time() - t, m.stats()
