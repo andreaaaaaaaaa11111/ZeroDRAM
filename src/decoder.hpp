@@ -1552,8 +1552,8 @@ struct Decoder {
     struct Turn {
         Store* store;
 
-        Turn(Store* s, int rows) : store(s) {
-            if (store) store->clear(rows);
+        Turn(Store* s, int rows, bool more = false) : store(s) {
+            if (store) store->clear(rows, more);
         }
         ~Turn() {
             if (store) store->rest();

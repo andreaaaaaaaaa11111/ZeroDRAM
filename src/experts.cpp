@@ -41,6 +41,8 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     std::vector<float> worth(entry.size());
     for (int i = 0; i < count; i++)
         worth[size_t(i)] = std::exp2(float(files[i].often()) / 1024) / float(entry[size_t(i)].size);
+    rate.resize(entry.size());
+    for (int i = 0; i < count; i++) rate[size_t(i)] = files[i].often() ? std::exp2(float(files[i].often() - 16383) / 1024) : 0;
     usual.resize(size_t(count));
     std::iota(usual.begin(), usual.end(), 0);
     std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
@@ -76,6 +78,13 @@ void Store::plan(const int* expert, const int* rows, int count) {
         const int l = expert[0] / layer;
         std::erase_if(hopes, [&](int e) { return e / layer <= l && !(entry[size_t(e)].hope = false); });
         std::erase_if(later, [&](int e) { return e / layer <= l; });
+        if (crowd && rows) {
+            front = seer = l;
+            soon.clear();
+            next_worst.clear();
+            for (int i = l * layer; i < (l + 1) * layer; i++) rate[size_t(i)] *= .25f;
+            for (int i = 0; i < count; i++) rate[size_t(expert[i])] += .75f * float(rows[i]) / float(crowd);
+        }
         for (int i = 0; i < count; i++) {
             Entry& e = entry[size_t(expert[i])];
             ask(expert[i]);
@@ -163,12 +172,12 @@ void Store::drop(int id, bool more) {
         std::lock_guard<std::mutex> g(lock);
         Entry& e = entry[size_t(id)];
         if (e.wishes && !more) e.wishes--;
-        some = !--e.pins && !(first.empty() && later.empty() && wanted.empty());
+        some = !--e.pins && (crowd || !(first.empty() && later.empty() && wanted.empty()));
     }
     if (some) work.notify_one();
 }
 
-void Store::clear(int tokens) {
+void Store::clear(int tokens, bool more) {
     if (!buffer.n) return;
     if (source) source->clear(tokens);
     std::lock_guard<std::mutex> g(lock);
@@ -186,10 +195,15 @@ void Store::clear(int tokens) {
     hopes.clear();
     for (auto& e : entry) e.wishes = e.hope = 0;
     next_worst.clear();
+    crowd = tokens < CROWD ? 0 : tokens;
+    again = more;
+    front = seer = -1;
+    soon.clear();
     weigh();
     use.fade(tokens);
     breathe();
     busy = true;
+    if (crowd) work.notify_all();
 }
 
 void Store::rest() {
@@ -228,7 +242,7 @@ void Store::breathe() {
     look = now + STEP;
     if (const size_t n = pressure(now)) {
         if (std::exchange(grown, false)) patience = std::min(2 * patience, std::chrono::seconds(64 * QUIET));
-        const bool again = now - calm < std::chrono::seconds(3);
+        const bool still = now - calm < std::chrono::seconds(3);
         calm = now;
         // What the system takes until it notices does not count.
         look = now + std::chrono::milliseconds(base ? 1000 : 250);
@@ -236,7 +250,7 @@ void Store::breathe() {
         if (held) { // first it may take pages that were held
             may = held > 32768 ? held / 2 : 0;
             work.notify_one();
-            if (!again) return;
+            if (!still) return;
         }
         const size_t to = std::min(all, std::max(stays(TALKS), std::min(all, used) - std::min(std::min(all, used), n)));
         away += all - to;
@@ -390,16 +404,34 @@ void Store::sure(bool good) const {
 // What an expert is worth to the pass: it is planned, foreseen, or neither.
 static int rank(const auto& e) { return e.wishes ? 2 : e.hope ? 1 : 0; }
 
-// The expert that is used least of those that can go, or -1. Those that are foreseen or planned stay as long as possible,
+// Will a pass with many rows need it, and how many layers later? If three rows are expected, it does in 19 of 20 cases.
+bool Store::likely(int id) const { return rate[size_t(id)] * float(crowd) >= 3; }
+int Store::distance(int id) const {
+    const int l = id / layer;
+    return l > front ? l - front : l - front + int(entry.size()) / layer;
+}
+
+// How much it is worth to have an expert in memory: as much as it is used. But a pass with many rows goes through all layers
+// and needs most experts once. If each one that has just been used stayed, others would have to go shortly before their turn,
+// and every pass would read everything again. So those that the text uses most stay in all layers, the others come just before
+// their turn and go after it. The last pass of a text keeps everything that it still needs.
+float Store::worth(int id) const {
+    if (!crowd) return use[id];
+    const int far = distance(id);
+    if (likely(id) && (again ? far <= AHEAD : id / layer > front)) return 1e30f / float(far);
+    return again ? rate[size_t(id)] : use[id];
+}
+
+// The expert that is worth least of those that can go, or -1. Those that are foreseen or planned stay as long as possible,
 // the ones whose turn comes last are the first to go. There are thousands, so a search remembers some for the next times in
-// the same pass, those that are used least first.
+// the same pass, those that are worth least first.
 int Store::worst() {
     constexpr size_t SOME = 16;
     while (!next_worst.empty()) {
         const auto [then, id] = next_worst.front();
         next_worst.erase(next_worst.begin());
         const Entry& x = entry[size_t(id)];
-        if (x.state == IN && !x.pins && !rank(x) && use[id] == then) return id;
+        if (x.state == IN && !x.pins && !rank(x) && worth(id) == then) return id;
     }
     int worst = -1;
     for (const Frame& f : frame) {
@@ -408,7 +440,7 @@ int Store::worst() {
         if (x.pins || x.state != IN) continue;
         const int a = rank(x);
         if (!a) {
-            const std::pair<float, int> one{use[f.expert], f.expert};
+            const std::pair<float, int> one{worth(f.expert), f.expert};
             if (next_worst.size() == SOME) {
                 if (one >= next_worst.back()) continue;
                 next_worst.pop_back();
@@ -531,7 +563,30 @@ bool Store::reserve(int id, Claim claim) {
         }
         const int other = claim == NOBODY ? -1 : worst();
         if (other < 0 || (rank(entry[size_t(other)]) >= (e.wishes || e.pins ? 2 : 1) && claim != ANYBODY)) return false;
+        if (claim == LATER && worth(other) >= worth(id)) return false;
         evict(other);
+    }
+}
+
+// In a pass with many rows: the next one of those that the following layers will probably take. Not at the expense of others
+// that are needed before it. Called with the lock.
+bool Store::ahead(int& id) {
+    const int layers = int(entry.size()) / layer;
+    for (;;) {
+        while (!soon.empty()) {
+            id = soon.back();
+            if (entry[size_t(id)].state == OUT) {
+                if (!reserve(id, LATER)) return false;
+                soon.pop_back();
+                return true;
+            }
+            soon.pop_back();
+        }
+        if (seer == front + AHEAD || (!again && seer + 1 == layers)) return false;
+        const int from = ++seer % layers * layer;
+        for (int i = from; i < from + layer; i++)
+            if (entry[size_t(i)].state == OUT && likely(i) && (!source || source->has(i))) soon.push_back(i);
+        std::sort(soon.begin(), soon.end(), [&](int a, int b) { return rate[size_t(a)] < rate[size_t(b)]; });
     }
 }
 
@@ -557,6 +612,7 @@ bool Store::next(int& id, bool& extra) {
         if (reserve(id, IDLE)) return true;
         later.clear();
     }
+    if (crowd && ahead(id)) return true;
     while (!filling && !wanted.empty()) {
         id = wanted.back();
         wanted.pop_back();

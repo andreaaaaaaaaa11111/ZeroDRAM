@@ -1,6 +1,7 @@
 // The weight file and the model in memory.
 #pragma once
 #include "../include/zerodram.h"
+#include "errands.hpp"
 #include "feed.hpp"
 #include "math.hpp"
 #include "pool.hpp"
@@ -334,6 +335,7 @@ struct Scratch {
     Map work;         // rows between the products
     bool big = false; // takes more memory than single tokens need
     size_t lent = 0;  // so much of it comes from the experts
+    std::unique_ptr<Errands> errands; // rows of the table of n-grams that are on their way
     Scratch(const Header&, int threads);
 };
 } // namespace zd

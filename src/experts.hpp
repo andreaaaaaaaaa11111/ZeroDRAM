@@ -51,8 +51,8 @@ public:
     void drop(int e, bool more = false);
     // Fails with the reason if one could not be read.
     void sure(bool good) const;
-    // A pass begins: what is left of an interrupted one is void. tokens: its rows.
-    void clear(int tokens);
+    // A pass begins: what is left of an interrupted one is void. tokens: its rows. more: others of a long text follow it.
+    void clear(int tokens, bool more = false);
     // It has come to its end, or not.
     void rest();
 
@@ -140,8 +140,9 @@ private:
     // Where the weights of an expert that has a frame are.
     const uint8_t* where(int id) const { return base ? base + files[id].at() : place(entry[size_t(id)].frame); }
 
-    // Whom a new expert may replace: nobody, those that the pass does not need, or everybody who is not in use.
-    enum Claim { NOBODY, IDLE, ANYBODY };
+    // Whom a new expert may replace: nobody, those whose turn comes later, those that the pass does not need, or everybody
+    // who is not in use.
+    enum Claim { NOBODY, LATER, IDLE, ANYBODY };
 
     void weigh();
     void empty(int f);
@@ -152,10 +153,14 @@ private:
     void loosen(std::unique_lock<std::mutex>&);
     void order(int id);
     bool bring(int id, bool hold);
+    bool likely(int id) const;
+    int distance(int id) const;
+    float worth(int id) const;
     int worst();
     void evict(int id);
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
+    bool ahead(int& id);
     void read();
 
     const std::shared_ptr<Source> source;
@@ -197,6 +202,14 @@ private:
     std::deque<int> first, later; // what must be read, and what may be useful
     std::vector<int> wanted;      // after these, the last one first
     std::vector<int> hopes;
+    // A pass with many rows needs most experts, one layer after the other. So the readers go ahead of it, a few layers.
+    static constexpr int CROWD = 64, AHEAD = 2;
+    int crowd = 0;           // its rows. 0: it has only a few
+    bool again = false;      // the next pass is like this one
+    int front = -1;          // its layer, and
+    int seer = -1;           // the one that the readers look at, counted on over the end of a pass
+    std::vector<int> soon;   // what that layer needs, the last one first
+    std::vector<float> rate; // how many rows of such a pass take an expert, for every row of it
     std::vector<int> usual; // all experts, those with the most uses for their size first
     size_t filled = 0;      // so many of them have been looked at. All: there is no more room
     bool filling = false;   // one reader takes care of them or of `wanted`, so another one is free for the pass

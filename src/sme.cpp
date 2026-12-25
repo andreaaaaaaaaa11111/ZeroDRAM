@@ -275,9 +275,65 @@ __arm_locally_streaming __arm_new("za") void values(const uint8_t* x, size_t gro
     }
 }
 
+// The states of a recurrence. 16 x 16 numbers get a product at once, four times before the first ones are needed again.
+__arm_locally_streaming __arm_new("za") void state(const float* s, const float* x, int columns, float* o) {
+    const svcount_t c = svptrue_c32();
+    const svbool_t p = svptrue_b32();
+    for (int r = 0; r < columns; r += 32)
+        for (int d = 0; d < 128; d += 32) {
+            svzero_za();
+            for (int i = 0; i < 128; i++) {
+                const svfloat32x2_t a = svld1_f32_x2(c, s + i * 128 + d), b = svld1_f32_x2(c, x + i * 64 + r);
+                svmopa_za32_m(0, p, p, svget2(b, 0), svget2(a, 0));
+                svmopa_za32_m(1, p, p, svget2(b, 0), svget2(a, 1));
+                svmopa_za32_m(2, p, p, svget2(b, 1), svget2(a, 0));
+                svmopa_za32_m(3, p, p, svget2(b, 1), svget2(a, 1));
+            }
+            for (int h = 0; h < std::min(32, columns - r); h += 4) {
+                const svfloat32x4_t a = h < 16 ? svread_hor_za32_f32_vg4(0, h) : svread_hor_za32_f32_vg4(2, h - 16),
+                                    b = h < 16 ? svread_hor_za32_f32_vg4(1, h) : svread_hor_za32_f32_vg4(3, h - 16);
+                float* to = o + (r + h) * 128 + d;
+                svst1(c, to, svcreate2(svget4(a, 0), svget4(b, 0)));
+                svst1(c, to + 128, svcreate2(svget4(a, 1), svget4(b, 1)));
+                svst1(c, to + 256, svcreate2(svget4(a, 2), svget4(b, 2)));
+                svst1(c, to + 384, svcreate2(svget4(a, 3), svget4(b, 3)));
+            }
+        }
+}
+
+__arm_locally_streaming __arm_new("za") void renew(float* v, const float* key, const float* x) {
+    const svcount_t c = svptrue_c32();
+    const svbool_t p = svptrue_b32();
+    for (int i = 0; i < 128; i += 16)
+        for (int d = 0; d < 128; d += 64) {
+            for (int r = 0; r < 16; r++) {
+                const float* from = v + (i + r) * 128 + d;
+                svld1_hor_za32(0, r, p, from);
+                svld1_hor_za32(1, r, p, from + 16);
+                svld1_hor_za32(2, r, p, from + 32);
+                svld1_hor_za32(3, r, p, from + 48);
+            }
+            for (int t = 0; t < 32; t++) {
+                const svfloat32x4_t a = svld1_f32_x4(c, x + t * 128 + d);
+                const svfloat32_t k = svld1_f32(p, key + t * 128 + i);
+                svmopa_za32_m(0, p, p, k, svget4(a, 0));
+                svmopa_za32_m(1, p, p, k, svget4(a, 1));
+                svmopa_za32_m(2, p, p, k, svget4(a, 2));
+                svmopa_za32_m(3, p, p, k, svget4(a, 3));
+            }
+            for (int r = 0; r < 16; r++) {
+                float* to = v + (i + r) * 128 + d;
+                svst1_hor_za32(0, r, p, to);
+                svst1_hor_za32(1, r, p, to + 16);
+                svst1_hor_za32(2, r, p, to + 32);
+                svst1_hor_za32(3, r, p, to + 48);
+            }
+        }
+}
+
 __arm_locally_streaming uint64_t width() { return svcntb(); }
 
-const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, pairs, qk, pv, keys, values};
+const Isa isa{"sme2", 0, pack, tiles<false>, tiles<true>, pairs, qk, pv, keys, values, state, renew};
 } // namespace
 
 const Isa* sme_isa() {
