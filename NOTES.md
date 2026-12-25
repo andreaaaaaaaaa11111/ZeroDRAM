@@ -569,3 +569,40 @@ Idea for 3.1: at 1 GB the attention, the recurrence and the routers could get th
   the watcher should rest after the first call of `zd_press`.
 * GitHub had no Mac with an Apple chip for two hours ("not acquired by Runner"): such a job counts as cancelled, and the whole run as failed.
 * Not cleaned up on the Mac: `ZeroDRAM-v0.9.2-Quantum.zip` cannot be made online-only while iCloud is busy.
+
+## 3.1: long texts are read faster (Dec 25, 01:30 to 03:46)
+
+Text of 3,485 tokens, Qwen4 35B, MacBook Air M4, time until the first token of the answer. Stop watches in 3.0.1 with 8.59 GB: attention and recurrence 45 %,
+experts 35 % (of which a third was waiting for the disk), n-grams 6 %.
+
+* **Read-ahead of two layers and a fixed set of the experts used most.** A pass of 1,024 tokens wants nearly all experts of a layer. Least recently used is the
+  worst rule then: a sliding window in which every expert leaves just before it is needed again. Now those that the text uses most stay, the others pass through.
+  17.65 -> 15.96 s with 8.59 GB, 20.11 -> 16.65 with 4 GB, 20.7 -> 19.1 with 2 GB.
+* **Attention over groups of four tokens** (`quads.hpp`): -> 13.93 s. **Recurrence in blocks** of 32 tokens, on the matrix unit where there is one: -> 13.20 s.
+* The next pass of the same text is announced (`soon`): its n-grams and experts are fetched before their turn. It must have its exact size, so all passes of a
+  prompt have the same.
+* In turns on a warm Mac: 18.59, 19.61 (3.0.1) against 14.42, 15.12 s with 8.59 GB; 19.05 against 16.43 with 4 GB; 20.72, 20.71 against 18.51, 19.49 with 2 GB.
+* `bench/document.py`, 4,131 tokens, 3.0.1 against 3.1: 21.1 -> 15.8 s with 8 GB, 23.2 -> 20.6 with 4 GB, 24.7 -> 24.4 with 2 GB. Writing is as fast as before
+  (`bench/open.py`: 27.0 and 26.8 tokens per second with 8 GB, 14.9 and 15.1 with 4 GB).
+* Qwen3 30B: 11.30, 10.34 against 10.31, 11.37 s with 8 GB, 13.10 against 11.11 with 4 GB, 13.12 against 13.25 with 2 GB. So nothing that is worth a word.
+* Not worth it: matrix unit and NEON cores at the same time (the clock goes down as much as the work is shared); passes of 2,048 or 4,096 tokens with 2 GB
+  (19.7, 19.2 against 17.5 s, and with 4 GB 18.6 against 16.4).
+* **The GPU of the Mac.** Products of 7-bit and 8-bit numbers with exact sums, as the engine needs them, kernels in `gpu.mm` (not in the project): .30 trillion per
+  second as whole numbers, .88 as matrices of 8 x 8 floats whose sums stay below 2^24. The matrix unit of two cores does 2.3. With perfect sharing and no costs
+  for waiting the products of a long text would be a quarter faster, less than 10 % of the whole time, and the chip has one budget of heat for both. For writing,
+  one token at a time, the disk and the memory decide, not the products. No.
+
+## 3.1: conversations that never get full (Dec 25, 02:00 to 04:30)
+
+* The notes are written as a continuation of the conversation that is already in the cache: nothing is read twice, only written (480 tokens or so).
+* The wording decides. "Say that you no longer have it instead of guessing" made the model deny facts that were in the notes: 17 of 24. "What follows is your
+  memory of the earlier part of this conversation": 20, and longer notes that go through the conversation in order: 22 to 23.
+* Passages of old messages, word for word: 23 to 24 of 24. An old passage contradicted a later decision until the label said that the notes are right, and a
+  question of the model without the reply of the user to it was misleading, so both come together now.
+* Tried and taken back: passages only for words that the notes do not have. A third less waiting, but 45 instead of 48 of 48.
+* **Fault, since 3.0: a question was sometimes read again from the beginning (7 to 17 s instead of 1 to 2).** Several conversations of one user begin alike. The
+  scheduler took the one with most tokens in common, but those of kind 4 can only go back to the ends of their last two prompts, and that one could not. Now the
+  conversation counts that needs the least reading, and `cached_tokens` says what is really used again. It hits edited questions and several answers at once, too.
+* The fair test is a conversation written after all of this: 27 of 28 with notes and passages, 27 with the notes alone, 28 with the whole chat.
+* Known limit: with an old long file in a compressed chat the page first asks the model for words to look for. That took 7 s with Qwen3 30B.
+* Next: marks every 8,192 tokens or so for kind 4 (30 MB each), so an edited question far back in a long chat is not read from the beginning.
