@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -14,6 +15,7 @@ import hybrids
 import synthetic
 import zerodram as zd
 from test_engine import same, tokens
+from zerodram import large
 from zerodram.large import repack
 
 SHAPES = dict(large=(synthetic.large, dict(dim=256, hidden=512, experts=32, layers=2, head=64, heads=4)),
@@ -26,6 +28,37 @@ def states(m, ids):
     """A prompt, then passes with a few tokens each."""
     with m.session(300) as s:
         return np.concatenate([np.ravel(s.append(ids[a:b])) for a, b in zip([0, *range(90, 150, 2)], range(90, 152, 2))])
+
+
+class Crash(Exception):
+    """The power fails."""
+
+
+class Disk:
+    """Lets a conversion in its own file fail at the last-th step. What has not reached the disk by then is there or not,
+    sector by sector."""
+    def __init__(self, path, last, seed):
+        self.paths, self.last, self.steps = [Path(path), Path(f'{path}.repack')], last, 0
+        self.random = np.random.default_rng(seed)
+        self.safe = {p: p.read_bytes() if p.exists() else b'' for p in self.paths}
+
+    def settle(self, f):
+        f.flush()
+        self.steps += 1
+        if self.steps == self.last:
+            raise Crash
+        p = Path(f.name)
+        self.safe[p] = p.read_bytes()
+
+    def crash(self):
+        for p in self.paths:
+            if not p.exists():
+                continue
+            old, now = self.safe[p], p.read_bytes()
+            size = len(old if self.random.integers(2) else now)
+            both = [np.frombuffer(x[:size].ljust(-(-size // 4096) * 4096, b'\0'), 'u1').reshape(-1, 4096) for x in (old, now)]
+            some = self.random.integers(2, size=len(both[0]), dtype='?')
+            p.write_bytes(np.where(some[:, None], *both).tobytes()[:size])
 
 
 def gap(got, want):
@@ -70,6 +103,45 @@ class Packed(unittest.TestCase):
         r = subprocess.run([sys.executable, '-m', 'zerodram', 'repack', path, path], check=True, capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), dict(bytes=os.path.getsize(path)))
         self.assertEqual(path.read_bytes(), (self.folder / 'large-packed').read_bytes())
+        with self.assertRaises(ValueError):
+            repack(path, path, False)
+
+    def cut(self, name, steps, seed):
+        """Converts a file with a power failure at each of these steps."""
+        path = self.folder / 'cut'
+        path.write_bytes((self.folder / name).read_bytes())
+        for n, last in enumerate([*steps, 0]):
+            disk = Disk(path, last, (seed, n))
+            with mock.patch.object(large, 'settle', disk.settle):
+                try:
+                    repack(path, path)
+                except Crash:
+                    disk.crash()
+                    continue
+            break
+        self.assertEqual(path.read_bytes(), (self.folder / f'{name}-packed').read_bytes(), (name, steps, seed))
+        self.assertFalse(os.path.exists(f'{path}.repack'))
+        return disk.steps
+
+    def test_interrupted(self):
+        for name in SHAPES:
+            count = self.cut(name, [], 0)
+            random = np.random.default_rng(len(name))
+            for seed in range(4):
+                self.cut(name, random.integers(1, count + 1, 3), seed)
+
+    def test_notes_of_another_file(self):
+        path = self.folder / 'twice'
+        for last in 4, 12:
+            path.write_bytes((self.folder / 'large').read_bytes())
+            with mock.patch.object(large, 'settle', Disk(path, last, 1).settle), self.assertRaises(Crash):
+                repack(path, path)
+        path.write_bytes((self.folder / 'large').read_bytes())  # downloaded again
+        repack(path, path)
+        self.assertEqual(path.read_bytes(), (self.folder / 'large-packed').read_bytes())
+        Path(f'{path}.repack').write_bytes(b'something')
+        with self.assertRaises(ValueError):
+            repack(path, path)
 
     def test_same_answers(self):
         ids = tokens(1, 150)

@@ -2,10 +2,13 @@
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
 experts, which stay in the file until a token needs them. DeepSeek V4 (kind 3, format 8) and hybrid models such as
 Qwen4-35B-A3B (kind 4, format 9) have other layers. See docs/format.md."""
+import fcntl
 import json
 import os
 import struct
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -316,23 +319,104 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     return size
 
 
+class Journal:
+    """Keeps a conversion inside the same file safe: how far it is, the new places of the experts, and an expert that must be
+    written over itself. There are two copies of the state, so that one of them is always good."""
+    TOP = '<8s4q'
+    KEPT = '<4q16s2I'
+
+    def __init__(self, path, size, count):
+        self.path, self.size, self.turn, self.state = path, size, 0, None
+        n = struct.calcsize(self.TOP) + 16 * count
+        self.room = (n + 4 + PAGE - 1) // PAGE * PAGE
+        self.f = open(path, 'r+b' if os.path.exists(path) else 'w+b')
+        for slot in 0, 1:
+            self.f.seek(slot * self.room)
+            b = self.f.read(self.room)
+            if len(b) < self.room:
+                continue
+            magic, turn, size, done, at = struct.unpack_from(self.TOP, b)
+            if magic == b'ZDREPACK' and turn > self.turn and struct.unpack_from('<I', b, n)[0] == checksum(b[:n]):
+                self.turn, self.state = turn, (size, done, at, np.frombuffer(b[n - 16 * count:n], '<i8').copy())
+
+    def belongs(self, file, size, order, old):
+        """Whether the state is about this file as it is now, and not about one that was here before."""
+        if self.state[0] != size:
+            return False
+        new = self.state[3].view(old.dtype)
+        for i in order[[0, self.state[1] - 1]] if 0 < self.state[1] <= len(order) else order[[0, -1]] if self.state[1] else ():
+            b = os.pread(file, int(new['bytes'][i]), int(new['at'][i]) & (1 << 43) - PAGE)
+            if len(b) != new['bytes'][i] or checksum(b) != new['check'][i]:
+                return False
+        return True
+
+    def save(self, done, at, entries):
+        self.turn += 1
+        b = struct.pack(self.TOP, b'ZDREPACK', self.turn, self.size, done, at) + entries.tobytes()
+        self.f.seek(self.turn % 2 * self.room)
+        self.f.write((b + struct.pack('<I', checksum(b))).ljust(self.room, b'\0'))
+        settle(self.f)
+
+    def keep(self, done, at, entry, b):
+        top = struct.pack(self.KEPT[:-2], self.size, done, at, len(b), entry.tobytes())
+        self.f.seek(2 * self.room)
+        self.f.write(top + struct.pack('<2I', checksum(b), checksum(top)) + b.tobytes())
+        settle(self.f)
+
+    def kept(self, done, at):
+        self.f.seek(2 * self.room)
+        top = self.f.read(struct.calcsize(self.KEPT))
+        if len(top) < struct.calcsize(self.KEPT):
+            return None
+        *where, n, entry, check, own = struct.unpack(self.KEPT, top)
+        if own != checksum(top[:-8]) or where != [self.size, done, at]:
+            return None
+        b = self.f.read(n)
+        return (b, entry) if len(b) == n and checksum(b) == check else None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+def settle(f):
+    """What was written is on the disk now, even if the power fails."""
+    f.flush()
+    if sys.platform == 'darwin':
+        fcntl.fcntl(f.fileno(), fcntl.F_FULLFSYNC)
+    else:
+        os.fsync(f.fileno())
+
+
 def repack(source, target, packed=True, jobs=4):
     """Writes the same model with packed experts (storage 1), or with experts as they are in memory. No weight changes: every
-    expert is unpacked again and compared. target may be the source itself, if there is no room for a second file. But if
-    that is interrupted, the file is lost. Returns the size."""
+    expert is unpacked again and compared. target may be the source itself, if there is no room for a second file, but only for
+    packing. If that is interrupted, the file is of no use until the same call has finished the work: FILE.repack knows how far
+    it was. Returns the size."""
     dll, same = library(), os.path.exists(target) and os.path.samefile(source, target)
-    temporary = Path(target) if same else Path(target).with_suffix('.tmp')
+    need(packed or not same, 'experts that get larger need another file')
+    temporary, notes = Path(target) if same else Path(target).with_suffix('.tmp'), f'{target}.repack'
     a = os.open(source, os.O_RDONLY)
     top = bytearray(os.pread(a, FIRST, 0))
     h, more = struct.unpack_from(HEADER, top), struct.unpack_from('<' + MORE, top, struct.calcsize(HEADER))
     kind, storage, layers, dim, hidden, size = *h[2:7], h[11]
     count, far, directory = layers * (more[1] + (kind > 2)), more[3], more[8]
     need(h[0] == MAGIC and kind > 1 and count, 'this is not a model with experts')
-    need(storage == (not packed), 'the file has this storage already')
     old = np.frombuffer(os.pread(a, 16 * count, directory), [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
+    if same and storage and os.path.exists(notes):  # perhaps only the last step is missing
+        with Journal(notes, size, count) as journal:
+            last = journal.state
+        if last and np.array_equal(last[3].view(old.dtype), old):
+            os.close(a)
+            finish(target, far)
+            os.remove(notes)
+            return size
+    need(storage == (not packed), 'the file has this storage already')
+    journal = Journal(notes, size, count) if same else None
     new, place = old.copy(), old['at'] & (1 << 43) - PAGE
     order = np.argsort(place, kind='stable')
-    ends = np.append(place[order][1:], size)
 
     def change(b, pack):
         out = np.empty(len(b) * 4 + (1 << 20), 'u1')
@@ -351,46 +435,93 @@ def repack(source, target, packed=True, jobs=4):
         share = min(255, -(-256 * int(c[20 + 8 * (n - 1):][:4].view('<u4')[0]) // len(c)))
         return c, share << 56 | -(-len(b) // PAGE) << 43
 
-    with open(temporary, 'r+b' if same else 'w+b') as f, ThreadPoolExecutor(jobs) as pool:
-        at = int(place[order[0]])
+    done, at = 0, int(place[order[0]])
+    with open(temporary, 'r+b' if same else 'w+b') as f, ThreadPoolExecutor(jobs) as pool, journal or nullcontext():
+
+        def write(b, to):
+            f.seek(to)
+            f.write(b)
+
         for x in range(0, 0 if same else at, 1 << 24):
             f.write(os.pread(a, min(1 << 24, at - x), x))
-        waiting = [pool.submit(job, i) for i in order[:4 * jobs]]
-        for n, i in enumerate(order):
+        if same and journal.state and journal.belongs(a, size, order, new):
+            _, done, at, entries = journal.state
+            new = entries.view(new.dtype).copy()
+            if last := journal.kept(done, at):  # its old place is perhaps gone
+                gap = -at % PAGE
+                write(bytes(gap) + last[0], at)
+                settle(f)
+                new[order[done]] = np.frombuffer(last[1], new.dtype)[0]
+                done, at = done + 1, at + gap + len(last[0])
+        free = 0  # what lies before this is not needed any more, even if the power fails now
+
+        def clear(done, at, up):  # the same for everything before `up`
+            nonlocal free
+            settle(f)
+            journal.save(done, at, new)
+            free = up
+
+        waiting = [pool.submit(job, i) for i in order[done:done + 4 * jobs]]
+        for n in range(done, count):
+            i = order[n]
             b, extra = waiting.pop(0).result()
             waiting += [pool.submit(job, k) for k in order[n + 4 * jobs:n + 4 * jobs + 1]]
             gap = -at % PAGE
-            need(not same or at + gap + len(b) <= ends[n], 'the experts do not get smaller')
-            f.seek(at)
-            f.write(bytes(gap) + b.tobytes())
-            at += gap
-            new[i] = np.array(at | int(old["at"][i]) & PAGE - 1 | extra, '<u8').view('<i8'), len(b), checksum(b)
-            at += len(b)
+            entry = np.array([(0, len(b), checksum(b))], new.dtype)
+            entry['at'] = np.array(at + gap | int(old['at'][i]) & PAGE - 1 | extra, '<u8').view('<i8')
+            end = at + gap + len(b)
+            if same and end > free:
+                clear(n, at, int(place[i]))
+                if end > free:
+                    need(end <= (int(place[order[n + 1]]) if n + 1 < count else size), 'the experts do not get smaller')
+                    journal.keep(n, at, entry, b)
+            write(bytes(gap) + b.tobytes(), at)
+            new[i], at = entry[0], end
         gram = struct.calcsize(HEADER + MORE) + struct.calcsize(HYBRID_MORE[0])
         start = struct.unpack_from('<q', top, gram)[0] if kind == 4 else 0
+        if same and done <= count:
+            clear(count, at, start or size)
+        end, done = at, max(done, count)
         if start:  # the pages of the n-grams follow
-            f.seek(at)
-            f.write(bytes(-at % PAGE))
+            write(bytes(-at % PAGE), at)
             at += -at % PAGE
             struct.pack_into('<q', top, gram, at)
-            for x in range(start, size, 1 << 24):
-                f.write(os.pread(a, min(1 << 24, size - x), x))
+            step = 1 << 24 if not same else min(1 << 24, start - at)
+            need(step > 0, 'the experts do not get smaller')
+            for x in range(start + (done - count) * step, size, step):
+                b = os.pread(a, min(step, size - x), x)
+                if same and at + x - start + len(b) > free:
+                    clear(count + (x - start) // step, end, x)
+                write(b, at + x - start)
+            if same:
+                clear(count + -(-(size - start) // step), end, size)
             size = at + size - start
         else:
-            f.truncate(at)  # and what follows is zero
             size = (at + 1024 + PAGE - 1) // PAGE * PAGE
-        f.truncate(size)
+            write(bytes(size - at), at)  # what follows is zero
         struct.pack_into('<q', top, 24, int(packed))
         struct.pack_into('<q', top, 88, size)
-        f.seek(0)
-        f.write(top)
-        f.seek(directory)
-        f.write(new.tobytes())
+        write(new.tobytes(), directory)
+        f.truncate(size)
+        if same:
+            settle(f)
+        write(top, 0)
+        if same:
+            settle(f)
     os.close(a)
-    seal(temporary, far, checksum)
-    if not same:
+    if same:
+        finish(target, far)
+        os.remove(notes)
+    else:
+        seal(temporary, far, checksum)
         os.replace(temporary, target)
     return size
+
+
+def finish(path, far):
+    seal(path, far, checksum)
+    with open(path, 'r+b') as f:
+        settle(f)
 
 
 def verify(path, m):
