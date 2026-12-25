@@ -611,3 +611,27 @@ experts 35 % (of which a third was waiting for the disk), n-grams 6 %.
 * A long chat hardly slows Qwen4 down (8.59 GB): 26 to 30 tokens per second at 840 tokens, 23 to 25 at 8,800, 20 to 24 at 28,000, 19.5 to 20 at 47,000. About 20 KB per token.
 * The Intel half of the app under Rosetta gives the same answer with the real Qwen4, but it needs 35 s for what the other half does in 2.3.
 * Next: marks every 8,192 tokens or so for kind 4 (30 MB each), so an edited question far back in a long chat is not read from the beginning.
+
+## 3.2: DeepSeek V4 on a Mac with 16 GB (Dec 25, 07:20 to 11:00)
+
+All with a part of the file (45 to 65 % of the experts, `--local`), limit 6.5 GB, one text or two, programs in `v32/`. Not the whole model.
+
+* **Only the bytes per token count.** The SSD gives 2.2 GB/s for data that has been there for a while, and the engine gets 2.13. Data that has just been written
+  comes with 3.2, in one piece or not, written fast or slowly: a file rewritten in one piece is not faster for long. Exact: 200 reads, 2.1 GB, 1.0 s per token,
+  12 % of the reads are forecasts that nobody used. Products are 78 ms of it.
+* Lossless: experts in tight form 0.898 of the size (3.4 ms per expert on a fast core), a reader stops in the middle of one that has become useless (`vain`).
+* **Who stays in memory** (`policy.cpp`, 344 experts, reads per token): last use 161, uses with a half-life of 8 tokens (the engine) 143, 4 or 16: 144, two half-lives 141,
+  with those that were nearly chosen 142, with the turn of the layers 140, with all forecasts for the next 20 layers right 137, perfect foresight 91. Nothing to gain.
+* **Rules for experts that are not in memory** (`sim.py`, imagined memory): leave out below a share, the same with the rest scaled up, the best ones in memory instead,
+  a margin for the scores as in zd_prefer, combinations, tilts, thresholds by layer: all on one curve, reads against divergence. In the engine the best ones instead
+  below a share of 0.15 and `--prefer 1` give the same: 0.64 s, 129 reads, divergence 0.066. So no new option.
+* In an answer that the model has written itself the divergence is higher than in a text (0.08 for 0.05 at 91 of 160 reads), so `--prefer` costs more than it seemed.
+* Two speeds (`two.py`: a loose rule, once more with a strict one where the best next token has less than 0.9): the divergence of sure tokens is 6 to 8 times lower,
+  but half of the tokens needed the second pass. 100 reads and 0.058 against 0.065 on the curve. No.
+* Stand-ins for absent experts: the mean result explains 4 to 21 % of the power, linear maps of rank 8 7 to 47 %, half of the hidden units leaves 12 to 24 %. No.
+* **Prompts: half of the experts serve a token or two.** Without those that have the smallest sum of shares (5, 10, 20 % of all shares; the best of the others
+  take their place) 61, 48, 33 % of 95 experts per layer are left for 512 tokens, the divergence of the next 256 is 0.010, 0.016, 0.034. In the engine: 27 tokens
+  13.1 -> 9.3 s and 0.011 in the 128 tokens of the answer, 64 tokens 17.5 -> 10.4 s but 0.12 at the beginning of a text.
+* **The GPU of the Mac, second try** (`one.mm`): one 32-bit product for two inputs, 8 blocks for 32 threads, sums all right: 0.108 ms per expert against 0.170 with four
+  fast cores and 0.585 with one, 0.100 with both (85 GB/s, the memory is the limit). An empty round trip takes 0.08 ms with a shared event, 0.16 without. For V4
+  that is 3 to 5 % of a token, for prompts the matrix unit is faster (see above).

@@ -1,0 +1,5 @@
+{"text": "README.it.md", "room": 8, "tokens": 895, "kl": 0.0, "loss": 2.4003, "same": 1.0, "hits": 97.0, "reads": 157.5, "left": 0.0, "swapped": 0.0, "s": 23.4}
+{"text": "README.it.md", "room": 8, "SUB": "0.15", "tokens": 895, "kl": 0.06151, "loss": 2.4216, "same": 0.876, "hits": 169.9, "reads": 84.6, "left": 0.0, "swapped": 36.5, "s": 31.1}
+{"text": "README.it.md", "room": 8, "SUB": "0.2", "tokens": 895, "kl": 0.12206, "loss": 2.4823, "same": 0.853, "hits": 212.1, "reads": 42.3, "left": 0.0, "swapped": 39.7, "s": 20.3}
+{"text": "README.it.md", "room": 8, "SUB": "0.17", "SHAPE": ".75/.9/1.25/1", "tokens": 895, "kl": 0.07426, "loss": 2.4598, "same": 0.872, "hits": 180.1, "reads": 74.3, "left": 0.0, "swapped": 36.1, "s": 21.9}
+{"text": "README.it.md", "room": 8, "SUB": "0.2", "SHAPE": ".75/.9/1.25/1", "tokens": 895, "kl": 0.12145, "loss": 2.5268, "same": 0.834, "hits": 202.0, "reads": 52.4, "left": 0.0, "swapped": 39.3, "s": 26.1}

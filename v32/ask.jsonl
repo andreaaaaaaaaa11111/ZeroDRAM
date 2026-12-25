@@ -1,0 +1,5 @@
+{"text": "README.it.md", "prompt": 512, "rule": "", "kl": 0.0, "first": 0.0, "first16": 0.0, "half": 0.0, "same": 1.0, "loss": 1.4862, "needed": 95.8, "read": 95.8, "s": 25.0}
+{"text": "README.it.md", "prompt": 512, "rule": "0.05", "kl": 0.0097, "first": 0.00405, "first16": 0.00494, "half": 0.00322, "same": 0.965, "loss": 1.4806, "needed": 95.7, "read": 58.3, "s": 22.3}
+{"text": "README.it.md", "prompt": 512, "rule": "0.1", "kl": 0.01586, "first": 0.00647, "first16": 0.00539, "half": 0.00443, "same": 0.949, "loss": 1.4894, "needed": 95.6, "read": 46.2, "s": 22.3}
+{"text": "README.it.md", "prompt": 512, "rule": "0.2", "kl": 0.03373, "first": 0.02963, "first16": 0.01427, "half": 0.00964, "same": 0.949, "loss": 1.5246, "needed": 95.2, "read": 31.0, "s": 22.1}
+{"text": "README.it.md", "prompt": 512, "rule": "0.1:0.25", "kl": 0.0163, "first": 0.00341, "first16": 0.00374, "half": 0.00368, "same": 0.961, "loss": 1.4993, "needed": 95.4, "read": 50.9, "s": 22.2}

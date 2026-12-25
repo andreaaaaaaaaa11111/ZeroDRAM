@@ -1,0 +1,508 @@
+diff --git a/src/decoder.hpp b/src/decoder.hpp
+index 134d870..9f3f747 100644
+--- a/src/decoder.hpp
++++ b/src/decoder.hpp
+@@ -10,6 +10,17 @@ namespace zd {
+ namespace {
+ constexpr float ALPHA = 0.1249999925494194f; // 1/sqrt(64) as the exported graph computes it
+ constexpr int ROWS = 256; // most rows of zd_run
++struct Dump { // lab
++    static bool on(int e) {
++        static const std::vector<int> list = [] { std::vector<int> v; if (const char* s = getenv("ZD_DUMP")) while (*s) { char* t; v.push_back(int(strtol(s, &t, 10))); s = *t ? t + 1 : t; } return v; }();
++        return std::find(list.begin(), list.end(), e) != list.end();
++    }
++    static void write(int e, const std::vector<float>& v) {
++        static std::mutex lock;
++        std::lock_guard<std::mutex> g(lock);
++        if (FILE* f = fopen((std::string(getenv("ZD_DUMP_TO")) + "/" + std::to_string(e) + ".f32").c_str(), "ab")) { fwrite(v.data(), 4, v.size(), f); fclose(f); }
++    }
++};
+ constexpr int PARTS = 8;  // most parts of the attention with one head of the cache, see Look
+ 
+ // Attention of a few rows of a session with the heads that share a key/value head. The results replace the queries.
+@@ -98,6 +109,7 @@ struct Decoder {
+     bool direct = false;        // a few rows, multiplied with packed weights
+     bool loose = false;         // the pass has only a few rows and prefers experts that are in memory, see zd_prefer
+     float faint = 0;           // experts with smaller shares do without their last bits, also only then, see zd_rough
++    float absent = 0; bool wish = !getenv("ZD_NOWISH");
+     std::atomic<bool> broken{false};
+     Row few[FEW] = {};
+     float* x = nullptr;       // [n][D]: residual stream
+@@ -407,6 +419,37 @@ struct Decoder {
+     // Adds the results of these experts to x. E: experts of a layer in the file. more: working space.
+     void mixture(int l, int E, const int* pick, const float* share, uint8_t* more) {
+         const int K = slots;
++        static struct Tally { // lab: how large are the shares, the largest one first, and how many of each are in memory?
++            double sum[32]{}, near[32]{}, n = 0; long low[21]{}, here[21]{};
++            ~Tally() {
++                if (!getenv("ZD_TALLY") || !n) return;
++                for (int i = 0; i < 8; i++) fprintf(stderr, "%d: share %.3f in memory %.3f\n", i, sum[i] / n, near[i] / n);
++                for (int i = 0; i < 21; i++) fprintf(stderr, "%.2f:%ld/%ld ", i * .05, here[i], low[i]);
++                fprintf(stderr, "\n");
++            }
++        } tally;
++        for (int r = 0; direct && l > 2 && r < n; r++) {
++            std::pair<float, bool> v[32]; int c = 0;
++            for (int i = 0; i < K; i++) {
++                const int e = pick[r * K + i];
++                if (e < 0 || (m.shared && e == E - 1)) continue;
++                v[c++] = {share[r * K + i] / (m.h.kind == 3 ? m.d.scale : 1), m.store->near(l * E + e)};
++            }
++            std::sort(v, v + c, std::greater<>());
++            for (int i = 0; i < c; i++) {
++                tally.sum[i] += v[i].first, tally.near[i] += v[i].second;
++                const int b = std::min(20, int(v[i].first * 20));
++                tally.low[b]++, tally.here[b] += v[i].second;
++            }
++            tally.n++;
++        }
++        // lab: those that are not in memory and count little are not asked
++        if (faint > 0 || absent > 0)
++            for (int i = 0; absent > 0 && i < n * K; i++)
++                if (pick[i] >= 0 && !(m.shared && pick[i] == E - 1) && share[i] < absent && !m.store->near(l * E + pick[i])) {
++                    if (wish) m.store->want(l * E + pick[i]);
++                    const_cast<int*>(pick)[i] = -1;
++                }
+         // The rows of every expert.
+         std::vector<int>& at = seen;
+         at.assign(size_t(E) + 1, 0);
+@@ -618,6 +661,19 @@ struct Decoder {
+             const Job& j = job[size_t(t.job)];
+             const uint8_t* p = broken ? nullptr : ask(j.expert, t.at);
+             if (p) chunk(expert(p), &user[size_t(j.first + t.at)], t.count, a);
++            if (p && Store::shadow.experts && getenv("ZD_LEARN")) Store::shadow.add(size_t(j.expert), a.sent, t.count);
++            if (p && Dump::on(j.expert)) { // lab: inputs, hidden units and results of some experts
++                std::vector<float> v(size_t(t.count) * size_t(2 * D + M));
++                const User* u = &user[size_t(j.first + t.at)];
++                for (int k = 0; k < t.count; k++) {
++                    const size_t r = size_t(u[k].row);
++                    float* o = &v[size_t(k) * size_t(2 * D + M)];
++                    for (int d = 0; d < D; d++) o[d] = float(int(plain[r * size_t(D) + size_t(d)]) - (m.isa->bias - shift[r])) * scale[r];
++                    std::copy_n(a.units + k * M, M, o + D);
++                    std::copy_n(a.sent + k * D, D, o + D + M);
++                }
++                Dump::write(j.expert, v);
++            }
+             const bool last = __atomic_sub_fetch(&undone[size_t(t.job)], 1, __ATOMIC_RELAXED) == 0;
+             if (p) m.store->drop(j.expert, !last);
+             // Not their turn: they are put aside as soon as there is room.
+@@ -1467,6 +1523,7 @@ struct Decoder {
+     void pass(Spill* spill, const int32_t* cancel) {
+         loose = m.prefer > 0 && direct;
+         faint = direct ? m.rough : 0;
++        absent = direct && getenv("ZD_ABSENT") ? float(atof(getenv("ZD_ABSENT"))) * 1.f : 0;
+         const int L = int(m.h.layers), qp = A / R;
+         if (m.feed) m.feed->start(0);
+         for (int l = 0; l < L; l++) {
+diff --git a/src/deep.hpp b/src/deep.hpp
+index 84b40f3..9622157 100644
+--- a/src/deep.hpp
++++ b/src/deep.hpp
+@@ -15,6 +15,10 @@ namespace {
+ // sqrt(log(1 + exp(v)))
+ inline F soft(F v) { return vsqrtq_f32(softplus(v)); }
+ 
++struct Guess {
++    std::vector<int> told[16][64]; double right[16] = {}, all[16] = {};
++    ~Guess() { if (getenv("ZD_TALLY") && all[0] > 0) for (int i = 0; i < 16 && all[i] > 0; i++) fprintf(stderr, "forecast %d layers before: %.3f right\n", i, right[i] / all[i]); }
++};
+ struct Deep : Branched {
+     static constexpr int WIDE = Past::WIDE, INDEX = Past::INDEX, FREE = Past::FREE, MIX = 24;
+     static constexpr float SOFT = 1e-6f;
+@@ -518,17 +522,131 @@ struct Deep : Branched {
+                 prefer(s, l * (E + 1), pick + r * T, true, [&](const float* v) { decide(v, s); });
+             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
+         });
++        if (n == 1 && direct) for (int i = 0; i < 16; i++) if (auto& g = guess.told[i][l]; !g.empty()) { for (int e : g) for (int j = 0; j < T - 1; j++) guess.right[i] += e >= 0 && pick[j] == e; guess.all[i] += double(g.size()); g.clear(); }
+         x = y;
++        static const char* const scores = getenv("ZD_SCORES"); // a folder: the scores and the choice of every layer
++        if (scores && !direct) {
++            const std::string at = std::string(scores) + "/" + std::to_string(l);
++            if (FILE* g = fopen((at + ".score").c_str(), "ab")) fwrite(score, 4, size_t(n) * size_t(E), g), fclose(g);
++            if (FILE* g = fopen((at + ".pick").c_str(), "ab")) fwrite(pick, 4, size_t(n) * size_t(T), g), fclose(g);
++            if (FILE* g = fopen((at + ".share").c_str(), "ab")) fwrite(share, 4, size_t(n) * size_t(T), g), fclose(g);
++        }
++        // lab: the first ZD_PROMPT rows are a prompt that finds an empty memory. Experts that count little for all of them
++        // together are not read, up to ZD_BUDGET of all shares, and the best ones of the others take their place.
++        if (const int prompt = direct ? 0 : int(Shadow::set("ZD_PROMPT", 0)); prompt && !f.hash) {
++            const float budget = float(Shadow::set("ZD_BUDGET", 0)), one = float(Shadow::set("ZD_ONE", 1)); // one: a single share that is always kept
++            const int last = int(Shadow::set("ZD_LAST", 0)); // so many rows at the end of the prompt keep their experts
++            std::vector<std::pair<double, int>> w(size_t(E), {0, 0});
++            std::vector<char> must(size_t(E), 0);
++            double all = 0, sum = 0; int some = 0, left = 0;
++            for (int e = 0; e < E; e++) w[size_t(e)].second = e;
++            const auto in = [&](int r) { return line[size_t(r)].pos < prompt; };
++            for (int r = 0; r < n; r++) for (int i = 0; in(r) && i < T - 1; i++) if (const int e = pick[r * T + i]; e >= 0) {
++                const double part = share[r * T + i] / m.d.scale; w[size_t(e)].first += part, all += part;
++                if (part >= one || line[size_t(r)].pos >= prompt - last) must[size_t(e)] = 1;
++            }
++            std::sort(w.begin(), w.end());
++            std::vector<uint8_t> out(size_t(E), 0);
++            for (auto& [v, e] : w) if (v > 0) { some++; if (!must[size_t(e)] && sum + v <= budget * all) sum += v, out[size_t(e)] = 1; else left++; } else out[size_t(e)] = 1;
++            const uint8_t* without = m.without(l);
++            for (int e = 0; without && e < E; e++) out[size_t(e)] |= without[e];
++            if (left >= T - 1) for (int r = 0; r < n; r++) {
++                bool again = false;
++                for (int i = 0; in(r) && i < T - 1; i++) again |= pick[r * T + i] >= 0 && out[size_t(pick[r * T + i])];
++                if (again) choose(f, out.data(), line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr, score + size_t(r) * size_t(E));
++            }
++            Store::shadow.hits += some, Store::shadow.reads += left >= T - 1 ? left : some, Store::shadow.rows += l == 0, Store::shadow.left += sum;
++        }
++        if (const int room = direct ? 0 : int(Shadow::set("ZD_SIM", 0))) {
++            Shadow& w = Store::shadow;
++            const int N = E + 1;
++            w.size(size_t(N) * size_t(m.h.layers), size_t(D));
++            const bool ruled = l >= int(Shadow::set("ZD_FROM", 0)) && l < int(Shadow::set("ZD_TO", 99)); // the rules hold only for these layers
++            const float skip = ruled ? float(Shadow::set("ZD_SKIP", 0)) : 0, margin = ruled ? float(Shadow::set("ZD_MARGIN", 0)) : 0, fade = float(Shadow::set("ZD_FADE", .99));
++            const float weigh = float(Shadow::set("ZD_WEIGH", 0)), alpha = float(Shadow::set("ZD_ALPHA", 1));
++            const bool norm = Shadow::set("ZD_NORM", 0) > 0, ghosts = Shadow::set("ZD_GHOST", 0) > 0, powers = Shadow::set("ZD_POWER", 0) > 0;
++            uint8_t* in = &w.in[size_t(l * N)];
++            float* use = &w.use[size_t(l * N)];
++            double typical = 0; int known = 0;
++            for (int e = 0; powers && e < E; e++) if (const float* g = w.ghost(size_t(l * N + e)); g && g[D + 1] > 0) typical += std::sqrt(g[D + 1]), known++;
++            if (known) typical /= known;
++            int held = 0;
++            for (int e = 0; e < E; e++) held += in[e];
++            for (int r = 0; r < n; r++) {
++                int* p = pick + r * T;
++                float* o = share + r * T;
++                if (margin > 0 && !f.hash) {
++                    const float* s = score + size_t(r) * size_t(E);
++                    float v[1024], sum = 0, square = 0;
++                    for (int e = 0; e < E; e++) sum += s[e], square += s[e] * s[e];
++                    const float less = margin * std::sqrt(std::max(0.f, square / float(E) - sum / float(E) * (sum / float(E))));
++                    for (int e = 0; e < E; e++) v[e] = in[e] ? s[e] : s[e] - less;
++                    int old[33]; std::copy_n(p, T, old);
++                    choose(f, m.without(l), line[size_t(r)].token, v, p, o, nullptr, s);
++                    for (int i = 0; i < T - 1; i++) if (std::find(p, p + T - 1, old[i]) == p + T - 1) w.swapped++, use[old[i]] += 1;
++                }
++                static const auto shape = [](int l) { // ZD_SHAPE: factors for the layers 3 to 12, 13 to 22, 23 to 32 and the rest
++                    float v[4] = {1, 1, 1, 1}; if (const char* t = getenv("ZD_SHAPE")) sscanf(t, "%f/%f/%f/%f", v, v + 1, v + 2, v + 3); return v[std::clamp((l - 3) / 10, 0, 3)]; };
++                const size_t at = size_t(line[size_t(r)].pos);
++                if (const float sub = !ruled ? 0 : at < w.subs.size() ? w.subs[at] : float(Shadow::set("ZD_SUB", 0)) * shape(l); sub > 0 && !f.hash) { // others in memory instead of those that count little
++                    const float* s = score + size_t(r) * size_t(E);
++                    float v[1024]; bool some = false;
++                    float sum = 0, square = 0;
++                    for (int e = 0; e < E; e++) sum += s[e], square += s[e] * s[e];
++                    const float tilt = float(Shadow::set("ZD_TILT", 0)) * std::sqrt(std::max(0.f, square / float(E) - sum / float(E) * (sum / float(E))));
++                    for (int e = 0; e < E; e++) v[e] = in[e] ? s[e] : -1e30f;
++                    for (int i = 0; i < T - 1; i++) if (p[i] >= 0 && !in[p[i]]) { if (o[i] / m.d.scale >= sub) v[p[i]] = s[p[i]] - tilt; else some = true, use[p[i]] += 1; }
++                    int near = 0; for (int e = 0; e < E; e++) near += v[e] > -1e29f;
++                    if (some && near >= T - 1) { if (at < w.lost.size()) for (int i = 0; i < T - 1; i++) if (p[i] >= 0 && v[p[i]] < -1e29f) w.lost[at] += o[i] / m.d.scale; choose(f, m.without(l), line[size_t(r)].token, v, p, o, nullptr, s); w.swapped++; }
++                }
++                float gone = 0;
++                for (int i = 0; i < T - 1; i++) {
++                    const int e = p[i];
++                    if (e < 0) continue;
++                    const float part = o[i] / m.d.scale;
++                    use[e] += weigh > 0 ? std::pow(part * 6, weigh) : 1;
++                    if (in[e]) { w.hits++; continue; }
++                    const float own = o[i] / m.d.scale;
++                    const float* g = w.ghost(size_t(l * N + e));
++                    double much = own;
++                    if (powers && g && typical > 0 && g[D + 1] > 0) much *= std::sqrt(std::max(0.f, g[D + 1] - (ghosts ? g[D] : 0))) / typical;
++                    if (much < skip) {
++                        w.left++;
++                        gone += own;
++                        if (ghosts && g) {
++                            float* q = y + size_t(r) * size_t(D);
++                            for (int d = 0; d < D; d++) q[d] += o[i] * g[d];
++                            gone -= own;
++                        }
++                        p[i] = -1;
++                        continue;
++                    }
++                    w.reads++;
++                    if (at < w.per.size()) w.per[at] += 1;
++                    in[e] = 1;
++                    if (++held > room) {
++                        int worst = -1;
++                        for (int k = 0; k < E; k++) if (in[k] && k != e && (worst < 0 || use[k] < use[worst])) worst = k;
++                        in[worst] = 0, held--;
++                    }
++                }
++                if (norm && gone > 0 && gone < 1) for (int i = 0; i < T - 1; i++) o[i] *= 1 + alpha * gone / (1 - gone);
++                for (int e = 0; e < E; e++) use[e] *= fade;
++                w.rows += l == 0;
++            }
++        }
+         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
+         m.store->sure(!broken);
+         join();
+     }
+ 
++    inline static Guess guess;
+     std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
+ 
+     // Asks for the experts that this layer and the next ones will probably take, from the state that is there now.
+     void foresee(int l) {
+         if (!m.store || !m.feed || !m.store->scarce()) return;
++        static const int AHEAD = int(Shadow::set("ZD_AHEAD", 3));
+         const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
+                   many = (n + FEW - 1) / FEW;
+         std::vector<int> pick(size_t(layers * n * T));
+@@ -577,11 +695,13 @@ struct Deep : Branched {
+         order.clear();
+         vague.clear();
+         const int N = E + 1;
++        if (n == 1) for (int i = 0; i < layers; i++) guess.told[i][l + i].assign(&pick[size_t(i * T)], &pick[size_t(i * T)] + T - 1);
+         for (int i = 0; i < layers; i++) {
+             hope4.assign(size_t(N), 0);
+             part4.assign(size_t(N), 0);
+             for (int j = i * n * T; j < (i + 1) * n * T; j++)
+                 if (const size_t e = size_t(pick[size_t(j)]); pick[size_t(j)] >= 0 && e < size_t(E)) {
++                    if (absent > 0 && much[size_t(j)] < absent && !m.store->near((l + i) * N + int(e))) continue;
+                     hope4[e] = std::max(hope4[e], sure[size_t(j)] + 1e-9f);
+                     part4[e] = std::max(part4[e], much[size_t(j)]);
+                 }
+@@ -603,6 +723,7 @@ struct Deep : Branched {
+     void pass(const int32_t* cancel) {
+         loose = m.prefer > 0 && direct;
+         faint = direct ? m.rough * m.d.scale : 0;
++        absent = direct && getenv("ZD_ABSENT") ? float(atof(getenv("ZD_ABSENT"))) * m.d.scale : 0;
+         const int L = int(m.h.layers);
+         if (m.feed) m.feed->start(0);
+         Branched::begin();
+diff --git a/src/engine.cpp b/src/engine.cpp
+index 7ae2ccb..4d33eb9 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -998,6 +998,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
+     if (E) {
+         const Tight::Form form{int(h.dim), int(h.hidden), deep4};
+         const int copy = whole ? -1 : dup(f.n);
++        if (getenv("ZD_DULL")) Store::lab = new Tight::Form(form);
+         need(whole || copy >= 0, "cannot read the weight file");
+         store.reset(new Store(copy, whole ? base : distant.p, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
+                               Store::least(size_t(largest), threads, size_t(packed)), windows, rows,
+@@ -1117,7 +1118,7 @@ int zd_prefer(zd_model* m, float margin) {
+ 
+ int zd_rough(zd_model* m, float share) {
+     return guard([&] {
+-        need(m && m->h.experts && m->h.storage, "only models with packed experts can read them without their last bits");
++        need(m && m->h.experts && (m->h.storage || Store::lab), "only models with packed experts can read them without their last bits");
+         need(!m->card, "a GPU needs all bits");
+         need(share >= 0 && share <= 1, "the share is too large");
+         m->rough = share;
+@@ -1237,7 +1238,7 @@ int zd_run(const zd_lane* v, int n) { return zd_run_tree(v, nullptr, n); }
+ 
+ int zd_run_tree(const zd_lane* v, const int32_t* parent, int n) {
+     return guard([&] {
+-        need(v && n > 0 && n <= ROWS, "invalid lanes");
++        need(v && n > 0 && n <= 1024, "invalid lanes");
+         Busy b;
+         for (int i = 0; i < n; i++) {
+             need(v[i].session && v[i].session->m == v[0].session->m, "invalid lane");
+@@ -1574,3 +1575,38 @@ int zd_stats(zd_model* m, int64_t* o) {
+     return 0;
+ }
+ }
++
++// lab: hits, reads, left out, rows, swapped since the last call. save: a file for the mean results
++// Thresholds for the first n positions (null: none), and what they have read and lost since the last call.
++extern "C" void zd_shadow_rows(const float* subs, float* per, float* lost, int64_t n) {
++    zd::Shadow& w = zd::Store::shadow;
++    if (per && int64_t(w.per.size()) == n) std::copy_n(w.per.data(), n, per);
++    if (lost && int64_t(w.lost.size()) == n) std::copy_n(w.lost.data(), n, lost);
++    if (subs) w.subs.assign(subs, subs + n); else w.subs.clear();
++    w.per.assign(size_t(n), 0), w.lost.assign(size_t(n), 0);
++}
++
++extern "C" void zd_shadow(double* out, const char* save) {
++    zd::Shadow& w = zd::Store::shadow;
++    const double v[] = {w.hits, w.reads, w.left, w.rows, w.swapped};
++    std::copy_n(v, 5, out);
++    w.hits = w.reads = w.left = w.rows = w.swapped = 0;
++    std::fill(w.in.begin(), w.in.end(), uint8_t(0));
++    std::fill(w.use.begin(), w.use.end(), 0.f);
++    if (save && *save) {
++        FILE* f = fopen(save, "wb");
++        std::vector<float> o(w.width + 2);
++        for (size_t e = 0; e < w.experts; e++) {
++            const float n = std::max(1.f, w.count[e]);
++            float p = 0;
++            for (size_t i = 0; i < w.width; i++) o[i] = w.sum[e * w.width + i] / n, p += o[i] * o[i];
++            // the power of the mean of n samples has 1/n of the variance too much
++            const float all = w.power[e] / n, true_ = n > 1 ? std::max(0.f, p - (all - p) / (n - 1)) : 0;
++            const float keep = p > 0 ? true_ / p : 0; // shrunk towards zero
++            for (size_t i = 0; i < w.width; i++) o[i] *= keep;
++            o[w.width] = true_, o[w.width + 1] = w.count[e] ? all : 0;
++            fwrite(o.data(), 4, o.size(), f);
++        }
++        fclose(f);
++    }
++}
+diff --git a/src/experts.cpp b/src/experts.cpp
+index 6e41a45..c0d0752 100644
+--- a/src/experts.cpp
++++ b/src/experts.cpp
+@@ -174,7 +174,7 @@ const uint8_t* Store::take(int id, bool more) {
+         return p;
+     }
+     std::unique_lock<std::mutex> g(lock);
+-    e.pins++;
++    e.pins++; e.lone = false;
+     if (e.state != IN) {
+         waits.fetch_add(1, std::memory_order_relaxed);
+         if (e.state != COMING) { // now it is the most urgent one
+@@ -186,7 +186,9 @@ const uint8_t* Store::take(int id, bool more) {
+             first.push_front(id);
+             work.notify_all();
+         }
++        const auto t0 = Clock::now();
+         done.wait(g, [&] { return failed || e.state == IN; });
++        tally.wait += (Clock::now() - t0).count(); tally.late++;
+         if (failed) {
+             e.pins--;
+             fail("cannot read the experts from the weight file");
+@@ -576,6 +578,7 @@ void Store::evict(int id) {
+     Entry& w = entry[size_t(id)];
+     w.state = OUT;
+     w.rough = w.full = false;
++    if (w.lone) tally.vain++;
+     here--;
+     Frame& f = frame[size_t(w.frame)];
+     f.expert = -1;
+@@ -764,7 +767,7 @@ void Store::read(Desk& own) {
+                 loosen(g);
+                 const bool found = next(id, extra);
+                 if (found) entry[size_t(id)].state = COMING;
+-                if (found && (base || form)) {
++                if (found && (base || form || lab)) {
+                     Entry& e = entry[size_t(id)];
+                     // One that no pass has asked for comes completely.
+                     const bool rough = e.rough, full = e.full |= !e.wishes && !e.hope;
+@@ -774,7 +777,9 @@ void Store::read(Desk& own) {
+                 }
+                 leave(g);
+                 if (found) break;
++                const auto t0 = Clock::now(); const bool in = busy;
+                 work.wait_for(g, std::chrono::seconds(1));
++                if (in && busy) tally.idle += (Clock::now() - t0).count();
+             }
+         } catch (...) { // no memory
+             failed = true;
+@@ -786,8 +791,10 @@ void Store::read(Desk& own) {
+         const uint8_t* const p = where(id);
+         const ExpertFile& f = files[id];
+         const bool known = e.good, hold = base && firm(id);
++        const auto begun = Clock::now(); if (!e.wishes) tally.forecast++;
+         bool holds = true, ok = false;
+         std::string lost;
++        double cost = 0;
+         for (uint64_t turn = passes;; turn = passes) {
+             g.unlock();
+             lost.clear();
+@@ -805,6 +812,17 @@ void Store::read(Desk& own) {
+                     else {
+                         holds = bring(id, hold);
+                         ok = !test || check(id, p, f.bytes);
++                        if (ok && lab) {
++                            bool full;
++                            {
++                                std::lock_guard<std::mutex> h(lock);
++                                full = e.full;
++                            }
++                            cost += f.bytes * (full ? e.rough ? .2981 : .8977 : .5996);
++                            if (!full) Tight::dull(*lab, const_cast<uint8_t*>(p));
++                            std::lock_guard<std::mutex> h(lock);
++                            e.rough = !full;
++                        }
+                     }
+                 } catch (...) {}
+                 if (!source) break;
+@@ -822,9 +840,10 @@ void Store::read(Desk& own) {
+         }
+         if (!form) {
+             reads.fetch_add(1, std::memory_order_relaxed);
+-            moved.fetch_add(f.bytes, std::memory_order_relaxed);
++            moved.fetch_add(lab ? int64_t(cost) : f.bytes, std::memory_order_relaxed);
+         }
+         if (extra) filling = false;
++        tally.read += (Clock::now() - begun).count(); e.lone = !e.wishes;
+         if (!holds) loose(id);
+         if (ok) {
+             e.good = true;
+diff --git a/src/experts.hpp b/src/experts.hpp
+index e4dd209..7c591cc 100644
+--- a/src/experts.hpp
++++ b/src/experts.hpp
+@@ -25,8 +25,49 @@ namespace zd {
+ // CRC-32C.
+ uint32_t checksum(const uint8_t* p, size_t n);
+ 
++struct StoreCount { // lab: seconds that readers had nothing to do during passes, that passes waited, reads that nobody used
++    std::atomic<int64_t> idle{0}, wait{0}, read{0}, vain{0}, late{0}, forecast{0};
++    ~StoreCount() {
++        if (getenv("ZD_TALLY")) fprintf(stderr, "reader idle %.3f s, reading %.3f s, passes waited %.3f s, evicted unused %ld, foreseen reads %ld, late %ld\n",
++            double(idle) / 1e9, double(read) / 1e9, double(wait) / 1e9, long(vain), long(forecast), long(late));
++    }
++};
++// lab: a buffer that is only imagined, so that a prompt of many tokens shows what single tokens would do.
++struct Shadow {
++    size_t experts = 0, width = 0;
++    std::vector<float> sum, power, count, use, mean; // of the results of every expert
++    std::vector<uint8_t> in;
++    std::unique_ptr<std::mutex[]> lock;
++    double hits = 0, reads = 0, left = 0, rows = 0, swapped = 0;
++    std::vector<float> subs, per, lost; // for every position of the text: its threshold, what it has read, the share it has swapped
++    void size(size_t n, size_t d) {
++        if (experts) return;
++        experts = n, width = d;
++        sum.assign(n * d, 0), power.assign(n, 0), count.assign(n, 0), use.assign(n, 0), in.assign(n, 0);
++        lock.reset(new std::mutex[n]);
++        if (const char* f = getenv("ZD_GHOSTS")) {
++            mean.resize(n * (d + 2)); // the mean result, its power is the last but one, then that of all results
++            if (FILE* g = fopen(f, "rb")) { if (fread(mean.data(), 4, mean.size(), g) != mean.size()) mean.clear(); fclose(g); } else mean.clear();
++        }
++    }
++    const float* ghost(size_t e) const { return mean.empty() ? nullptr : &mean[e * (width + 2)]; }
++    void add(size_t e, const float* y, int rows) {
++        std::lock_guard<std::mutex> g(lock[e]);
++        float* s = &sum[e * width];
++        for (int r = 0; r < rows; r++, y += width) {
++            float p = 0;
++            for (size_t i = 0; i < width; i++) s[i] += y[i], p += y[i] * y[i];
++            power[e] += p, count[e]++;
++        }
++    }
++    static double set(const char* name, double other) { const char* v = getenv(name); return v ? atof(v) : other; }
++};
++
+ class Store {
+ public:
++    inline static Shadow shadow;
++    inline static const Tight::Form* lab = nullptr; // as if the experts were packed
++    inline static StoreCount tally;
+     // layer: experts of a layer. size: bytes of the buffer. 0: all experts may be in memory. mapped: offset 0 of the file, if
+     // it is mapped. Else the buffer has copies. least, views, rows: bytes of it that must stay, and those that only
+     // these may borrow. test: is this expert with so many bytes undamaged? origin: of a file that is not complete, else null.
+@@ -107,7 +148,7 @@ public:
+ 
+     // One read at a time nearly reaches the full speed of a disk, as experts are large. More would only delay the one that
+     // is needed first.
+-    static constexpr int READERS = 2;
++    inline static const int READERS = int(Shadow::set("ZD_READERS", 2));
+     // The smallest useful buffer. packed: bytes of the largest packed expert, or 0.
+     static size_t least(size_t largest, int inUse, size_t packed) {
+         return (size_t(inUse + READERS) * pages(largest) + READERS * pages(packed)) * size_t(PAGE);
+@@ -122,6 +163,7 @@ private:
+         bool fine = false;  // and that of the last bits
+         bool rough = false; // it is in memory without them
+         bool full = false;  // they are wanted
++        bool lone = false;  // lab: read, and no pass has taken it yet
+         uint32_t seen = 0;  // the last use, in milliseconds
+         bool hope = false;  // foreseen, and its layer has not come yet
+         bool held = false;  // the system cannot take its pages, if the file is mapped
+diff --git a/src/hybrid.hpp b/src/hybrid.hpp
+index 2bd796a..fc6ebc8 100644
+--- a/src/hybrid.hpp
++++ b/src/hybrid.hpp
+@@ -970,6 +970,7 @@ struct Hybrid : Branched {
+     void pass(const int32_t* cancel) {
+         loose = m.prefer > 0 && direct;
+         faint = direct ? m.rough : 0;
++        absent = direct && getenv("ZD_ABSENT") ? float(atof(getenv("ZD_ABSENT"))) * 1.f : 0;
+         const int L = int(m.h.layers);
+         if (m.feed) m.feed->start(0);
+         announce();

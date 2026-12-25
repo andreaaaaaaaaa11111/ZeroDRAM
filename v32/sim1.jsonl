@@ -1,0 +1,12 @@
+{"text": "architecture.md", "room": 5, "tokens": 383, "kl": 0.0, "loss": 4.4324, "same": 1.0, "hits": 113.0, "reads": 136.3, "left": 0.0, "swapped": 0.0, "s": 9.6}
+{"text": "architecture.md", "room": 5, "SKIP": "0.1", "NORM": "1", "tokens": 383, "kl": 0.01666, "loss": 4.4668, "same": 0.932, "hits": 116.1, "reads": 106.2, "left": 27.1, "swapped": 0.0, "s": 9.7}
+{"text": "architecture.md", "room": 5, "SKIP": "0.15", "NORM": "1", "tokens": 383, "kl": 0.06515, "loss": 4.5236, "same": 0.838, "hits": 121.5, "reads": 46.8, "left": 81.0, "swapped": 0.0, "s": 9.0}
+{"text": "architecture.md", "room": 5, "SKIP": "0.2", "NORM": "1", "tokens": 383, "kl": 0.26551, "loss": 4.7604, "same": 0.71, "hits": 118.6, "reads": 18.4, "left": 112.4, "swapped": 0.0, "s": 8.3}
+{"text": "architecture.md", "room": 5, "SKIP": "0.25", "NORM": "1", "tokens": 383, "kl": 0.37651, "loss": 5.0172, "same": 0.637, "hits": 113.3, "reads": 10.5, "left": 125.5, "swapped": 0.0, "s": 8.4}
+{"text": "architecture.md", "room": 5, "MARGIN": "0.5", "tokens": 383, "kl": 0.01218, "loss": 4.4519, "same": 0.909, "hits": 137.8, "reads": 111.5, "left": 0.0, "swapped": 37.3, "s": 9.8}
+{"text": "architecture.md", "room": 5, "MARGIN": "1", "tokens": 383, "kl": 0.02832, "loss": 4.4884, "same": 0.896, "hits": 150.5, "reads": 98.8, "left": 0.0, "swapped": 61.3, "s": 9.9}
+{"text": "architecture.md", "room": 5, "MARGIN": "1.5", "tokens": 383, "kl": 0.05157, "loss": 4.506, "same": 0.854, "hits": 154.9, "reads": 94.4, "left": 0.0, "swapped": 80.1, "s": 9.7}
+{"text": "architecture.md", "room": 5, "MARGIN": "0.5", "SKIP": "0.15", "NORM": "1", "tokens": 383, "kl": 0.07056, "loss": 4.5322, "same": 0.843, "hits": 148.9, "reads": 46.9, "left": 53.6, "swapped": 34.6, "s": 9.2}
+{"text": "architecture.md", "room": 5, "MARGIN": "1", "SKIP": "0.15", "NORM": "1", "tokens": 383, "kl": 0.05466, "loss": 4.514, "same": 0.843, "hits": 165.0, "reads": 46.0, "left": 38.3, "swapped": 57.1, "s": 9.5}
+{"text": "architecture.md", "room": 5, "MARGIN": "1", "SKIP": "0.2", "NORM": "1", "tokens": 383, "kl": 0.11002, "loss": 4.5735, "same": 0.802, "hits": 168.3, "reads": 22.7, "left": 58.4, "swapped": 57.5, "s": 9.0}
+{"text": "architecture.md", "room": 5, "MARGIN": "0.5", "SKIP": "0.2", "NORM": "1", "tokens": 383, "kl": 0.18725, "loss": 4.7013, "same": 0.726, "hits": 147.9, "reads": 20.1, "left": 81.4, "swapped": 33.5, "s": 8.8}

@@ -1,0 +1,9 @@
+{"text": "README.it.md", "prompt": 64, "prefer": 0.0, "memory": 6500.0, "seconds": 17.46, "reads": 3546, "gb": 36.97, "first": 0.0, "kl": 0.0, "half": 0.0, "same": 1.0, "loss": 3.9089, "note": ""}
+{"text": "README.it.md", "prompt": 64, "prefer": 1.0, "memory": 6500.0, "seconds": 10.42, "reads": 2083, "gb": 21.53, "first": 0.06691, "kl": 0.12285, "half": 0.07183, "same": 0.8, "loss": 3.9093, "note": ""}
+{"text": "README.it.md", "prompt": 64, "prefer": 2.0, "memory": 6500.0, "seconds": 7.32, "reads": 1522, "gb": 15.57, "first": 0.30623, "kl": 0.16297, "half": 0.10305, "same": 0.723, "loss": 4.0497, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 0.0, "memory": 6500.0, "seconds": 12.93, "reads": 2511, "gb": 27.7, "first": 0.0, "kl": 0.0, "half": 0.0, "same": 1.0, "loss": 0.1945, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 0.5, "memory": 6500.0, "seconds": 11.28, "reads": 1992, "gb": 22.26, "first": 0.19297, "kl": 0.01502, "half": 0.00212, "same": 0.961, "loss": 0.2264, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 1.0, "memory": 6500.0, "seconds": 9.45, "reads": 1671, "gb": 18.76, "first": 0.3592, "kl": 0.01926, "half": 0.00233, "same": 0.946, "loss": 0.2428, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 0.0, "memory": 6500.0, "seconds": 13.26, "reads": 2511, "gb": 27.7, "first": 0.0, "kl": 0.0, "half": 0.0, "same": 1.0, "loss": 0.1945, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 1.0, "memory": 6500.0, "seconds": 9.31, "reads": 1693, "gb": 19.02, "first": 0.27507, "kl": 0.01108, "half": 0.00127, "same": 0.953, "loss": 0.2116, "note": ""}
+{"text": "own1.json", "prompt": 27, "prefer": 2.0, "memory": 6500.0, "seconds": 7.69, "reads": 1325, "gb": 14.91, "first": 0.27503, "kl": 0.01572, "half": 0.00144, "same": 0.961, "loss": 0.2302, "note": ""}

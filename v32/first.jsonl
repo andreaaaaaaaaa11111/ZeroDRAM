@@ -1,0 +1,2 @@
+{"text": "architecture.md", "prefer": 0, "rough": 0, "skip": 0, "tokens": 40, "kl": 0.0, "loss": 3.9615, "same": 1.0, "ms": 807.1, "reads": 162.0, "mb": 1534.4, "uses": 292.2, "held": 5.91, "open_s": 2.3, "memory": 6500.0}
+{"text": "architecture.md", "prefer": 0.0, "rough": 1.0, "skip": 0.0, "tokens": 40, "kl": 0.11257, "loss": 4.2096, "same": 0.875, "ms": 864.1, "reads": 169.8, "mb": 1080.7, "uses": 292.2, "held": 6.09, "open_s": 2.0, "memory": 6500.0}

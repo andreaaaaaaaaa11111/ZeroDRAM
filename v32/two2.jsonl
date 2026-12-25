@@ -1,0 +1,7 @@
+{"text": "own1.json", "room": 8, "rule": "exact", "tokens": 220, "kl": 0.0, "loss": 0.1688, "same": 1.0, "reads": 159.8, "lost": 0.0, "sure": 0.645, "kl_sure": 0.0, "again": 0, "s": 29.6}
+{"text": "own1.json", "room": 8, "rule": "0.12", "tokens": 220, "kl": 0.03972, "loss": 0.244, "same": 0.905, "reads": 118.8, "lost": 5.34, "sure": 0.618, "kl_sure": 0.00447, "again": 0, "s": 29.1}
+{"text": "own1.json", "room": 8, "rule": "0.15", "tokens": 220, "kl": 0.08037, "loss": 0.2977, "same": 0.891, "reads": 91.1, "lost": 10.25, "sure": 0.573, "kl_sure": 0.00853, "again": 0, "s": 26.8}
+{"text": "own1.json", "room": 8, "rule": "0.2", "tokens": 220, "kl": 0.21864, "loss": 0.4778, "same": 0.809, "reads": 60.1, "lost": 17.18, "sure": 0.509, "kl_sure": 0.01463, "again": 0, "s": 24.5}
+{"text": "own1.json", "room": 8, "rule": "0.25", "tokens": 220, "kl": 0.37996, "loss": 0.6257, "same": 0.791, "reads": 40.9, "lost": 22.2, "sure": 0.468, "kl_sure": 0.17407, "again": 0, "s": 21.0}
+{"text": "own1.json", "room": 8, "rule": "0.2:0.1:0.9", "tokens": 220, "kl": 0.0583, "loss": 0.2701, "same": 0.923, "reads": 99.9, "lost": 9.08, "sure": 0.559, "kl_sure": 0.00643, "again": 0.491, "s": 30.1}
+{"text": "own1.json", "room": 8, "rule": "0.25:0.12:0.9", "tokens": 220, "kl": 0.1313, "loss": 0.3474, "same": 0.877, "reads": 84.7, "lost": 12.01, "sure": 0.573, "kl_sure": 0.03169, "again": 0.532, "s": 27.8}

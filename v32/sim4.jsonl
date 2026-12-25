@@ -1,0 +1,7 @@
+{"text": "architecture.md", "room": 8, "tokens": 383, "kl": 0.0, "loss": 3.2287, "same": 1.0, "hits": 96.9, "reads": 158.5, "left": 0.0, "swapped": 0.0, "s": 21.6}
+{"text": "architecture.md", "room": 8, "SUB": "0.2", "FROM": "3", "TO": "13", "tokens": 383, "kl": 0.06284, "loss": 3.2796, "same": 0.911, "hits": 124.8, "reads": 130.7, "left": 0.0, "swapped": 10.0, "s": 18.2}
+{"text": "architecture.md", "room": 8, "SUB": "0.2", "FROM": "13", "TO": "23", "tokens": 383, "kl": 0.04124, "loss": 3.2591, "same": 0.888, "hits": 125.6, "reads": 129.8, "left": 0.0, "swapped": 10.0, "s": 18.9}
+{"text": "architecture.md", "room": 8, "SUB": "0.2", "FROM": "23", "TO": "33", "tokens": 383, "kl": 0.01434, "loss": 3.249, "same": 0.927, "hits": 123.7, "reads": 131.7, "left": 0.0, "swapped": 9.9, "s": 19.4}
+{"text": "architecture.md", "room": 8, "SUB": "0.2", "FROM": "33", "TO": "43", "tokens": 383, "kl": 0.02796, "loss": 3.2734, "same": 0.943, "hits": 119.8, "reads": 135.7, "left": 0.0, "swapped": 9.8, "s": 19.6}
+{"text": "architecture.md", "room": 8, "SUB": "0.3", "FROM": "33", "TO": "43", "tokens": 383, "kl": 0.10899, "loss": 3.3821, "same": 0.864, "hits": 125.8, "reads": 129.6, "left": 0.0, "swapped": 10.0, "s": 21.2}
+{"text": "architecture.md", "room": 8, "SKIP": "0.2", "NORM": "1", "TO": "3", "tokens": 383, "kl": 0.05491, "loss": 3.2737, "same": 0.89, "hits": 97.9, "reads": 149.3, "left": 8.2, "swapped": 0.0, "s": 21.6}
