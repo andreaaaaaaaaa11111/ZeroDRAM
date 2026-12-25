@@ -425,7 +425,13 @@ struct Decoder {
         user.resize(size_t(n * K));
         for (int i = 0; i < n * K; i++)
             if (pick[i] >= 0) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
-        m.store->plan(order.data(), crew.data(), int(order.size()));
+        // An expert that counts little for all of a few rows does without its last bits.
+        vague.assign(order.size(), 0);
+        for (size_t i = 0; direct && m.rough > 0 && i < job.size(); i++) {
+            const Job& j = job[i];
+            vague[i] = std::all_of(&user[size_t(j.first)], &user[size_t(j.first)] + j.count, [&](const User& u) { return u.share < m.rough; });
+        }
+        m.store->plan(order.data(), crew.data(), int(order.size()), vague.data());
         if (direct)
             couple(more);
         else
@@ -433,6 +439,7 @@ struct Decoder {
     }
 
     std::vector<int> seen, order, crew; // crew: rows of every expert
+    std::vector<uint8_t> vague;         // is it good enough without its last bits, see zd_rough?
     std::vector<float> hope;            // largest share that an expert will probably have
 
     // Before layer l: asks for the experts that this layer and the next ones will probably take. The routers know most
@@ -511,7 +518,14 @@ struct Decoder {
                 return u != v ? u > v : a < b;
             });
         }
-        m.store->foresee(order.data(), int(order.size()));
+        request([&](int e) { return hope[size_t(e % E)]; });
+    }
+
+    // Asks for the experts in `order`, those with a small share without their last bits.
+    template <class F> void request(F&& share) {
+        vague.assign(order.size(), 0);
+        for (size_t i = 0; direct && m.rough > 0 && i < order.size(); i++) vague[i] = share(order[i]) < m.rough;
+        m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 
     // The weights of a job. False: the pass has failed.

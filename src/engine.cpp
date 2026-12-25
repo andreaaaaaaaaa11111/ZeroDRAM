@@ -1115,6 +1115,15 @@ int zd_prefer(zd_model* m, float margin) {
     });
 }
 
+int zd_rough(zd_model* m, float share) {
+    return guard([&] {
+        need(m && m->h.experts && m->h.storage, "only models with packed experts can read them without their last bits");
+        need(!m->card, "a GPU needs all bits");
+        need(share >= 0 && share <= 1, "the share is too large");
+        m->rough = share;
+    });
+}
+
 int zd_guess(const zd_model* m, const int64_t* tokens, int64_t n, int most, int64_t* token, float* chance) {
     int count = -1;
     guard([&] {

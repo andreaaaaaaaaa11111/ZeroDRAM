@@ -59,6 +59,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
     opening = now() - start;
     if (a.skip > 0) need(!zd_skip(model.get(), float(a.skip)), zd_error());
     if (a.prefer > 0) need(!zd_prefer(model.get(), float(a.prefer)), zd_error());
+    if (a.rough > 0) need(!zd_rough(model.get(), float(a.rough)), zd_error());
     if (!a.draft.empty()) draft = load(a.draft, small, -1); // a small model computes on the CPU
     least = OWN + model->least + (draft ? draft->least : 0);
     if (a.memory && model->feed) a.memory = std::max(a.memory, least);

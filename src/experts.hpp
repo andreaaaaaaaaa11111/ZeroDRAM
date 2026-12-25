@@ -9,7 +9,8 @@
 // of a program would be packed, although experts do not get smaller.
 //
 // The experts of files with storage 1 are packed. They always get copies: who reads one unpacks its first parts while the
-// others are on their way.
+// others are on their way. An expert that counts little for a token can do without the last bits of its weights, if it is not
+// in memory (zd_rough): then a third less is read. They follow when it counts more for another token.
 #pragma once
 #include "feed.hpp"
 #include "model.hpp"
@@ -37,10 +38,11 @@ public:
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
 
-    // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null.
-    void plan(const int* expert, const int* rows, int count);
+    // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null. rough: which
+    // ones are good enough without their last bits, if these are not in memory. May be null: none.
+    void plan(const int* expert, const int* rows, int count, const uint8_t* rough = nullptr);
     // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way.
-    void foresee(const int* expert, int count);
+    void foresee(const int* expert, int count, const uint8_t* rough = nullptr);
     // Is it better to foresee, or are all experts in memory anyway?
     bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }
     // Are its weights in memory? A hint, it may change.
@@ -117,6 +119,9 @@ private:
     struct Entry {
         std::atomic<State> state{OUT};
         std::atomic<bool> good{false}; // its checksum was right
+        bool fine = false;  // and that of the last bits
+        bool rough = false; // it is in memory without them
+        bool full = false;  // they are wanted
         uint32_t seen = 0;  // the last use, in milliseconds
         bool hope = false;  // foreseen, and its layer has not come yet
         bool held = false;  // the system cannot take its pages, if the file is mapped
@@ -158,10 +163,10 @@ private:
     bool firm(int id);
     void loose(int id);
     void loosen(std::unique_lock<std::mutex>&);
-    void order(int id);
+    void order(int id, bool rough, bool full);
     bool bring(int id, bool hold);
     struct Desk;
-    size_t expand(int id, bool test, Desk&);
+    bool expand(int id, bool test, Desk&);
     bool likely(int id) const;
     int distance(int id) const;
     float worth(int id) const;

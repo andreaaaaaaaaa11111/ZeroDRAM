@@ -589,7 +589,7 @@ struct Deep : Branched {
                 return s != t ? s > t : u < v;
             });
         }
-        m.store->foresee(order.data(), int(order.size()));
+        request([&](int e) { return e % N == E ? 1.f : hope4[size_t(e % N)]; });
     }
 
     // ------------------------------------------------------------------------------------------------ a pass

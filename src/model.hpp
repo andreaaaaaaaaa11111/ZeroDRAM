@@ -148,10 +148,13 @@ struct ExpertFile {
     int64_t place; // a multiple of 16384, plus how often the expert is used (version 7)
     uint32_t bytes, check;
 
-    static constexpr int FAR = 46; // bits of a place. Above them, with storage 1: units of 16384 bytes for the unpacked expert
+    // Bits of a place. Above them, with storage 1: 13 bits, how many units of 16384 bytes the unpacked expert needs, and
+    // 8 bits, so many of 256 parts of the packed one come before the last bits of its weights.
+    static constexpr int FAR = 43;
     int64_t at() const { return place & ((int64_t(1) << FAR) - PAGE); }
+    int64_t units() const { return int64_t(uint64_t(place) >> FAR & 8191); }
     int64_t room() const { return units() ? units() * PAGE : bytes; } // of the expert in memory
-    int64_t units() const { return int64_t(uint64_t(place) >> FAR); }
+    int64_t most() const { return units() ? (int64_t(bytes) * int64_t(uint64_t(place) >> 56) + 255) / 256 : bytes; }
     // n for a share of 2^((n - 16383) / 1024) of all tokens. 0: this is not known, or nearly never.
     int often() const { return int(place & (PAGE - 1)); }
 };
@@ -351,6 +354,7 @@ struct zd_model {
     zd::Header h{};
     float skip = 0;   // experts with a smaller share are left out
     float prefer = 0; // so much better must be one that is not in memory
+    float rough = 0;  // those with a smaller share do without the last bits of their weights
     std::vector<uint8_t> gone; // those that are not on this computer and are not asked, see ZD_LOCAL. Empty: there are none
 
     const uint8_t* without(int64_t layer) const {

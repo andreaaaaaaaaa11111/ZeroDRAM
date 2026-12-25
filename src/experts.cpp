@@ -77,7 +77,7 @@ Store::~Store() {
     if (file >= 0) close(file);
 }
 
-void Store::plan(const int* expert, const int* rows, int count) {
+void Store::plan(const int* expert, const int* rows, int count, const uint8_t* rough) {
     if (!buffer.n) {
         std::lock_guard<std::mutex> g(lock);
         for (int i = 0; i < count; i++) {
@@ -110,7 +110,12 @@ void Store::plan(const int* expert, const int* rows, int count) {
             e.wishes++;
             e.count++;
             e.turn = turns++;
-            if (e.state != OUT) continue;
+            const bool full = !rough || !rough[i];
+            e.full = full || (e.full && e.state == COMING);
+            if (e.state == IN && e.rough && full)
+                here--; // it keeps its frame, only the last bits are missing
+            else if (e.state != OUT)
+                continue;
             e.state = QUEUED;
             first.push_back(expert[i]);
             if (source) absent.push_back(expert[i]);
@@ -120,7 +125,7 @@ void Store::plan(const int* expert, const int* rows, int count) {
     work.notify_all();
 }
 
-void Store::foresee(const int* expert, int count) {
+void Store::foresee(const int* expert, int count, const uint8_t* rough) {
     if (!buffer.n) return;
     std::vector<int> absent;
     {
@@ -128,10 +133,14 @@ void Store::foresee(const int* expert, int count) {
         for (int e : hopes) entry[size_t(e)].hope = false;
         hopes.assign(expert, expert + count);
         later.clear();
-        for (int e : hopes) {
-            entry[size_t(e)].hope = true;
+        for (int i = 0; i < count; i++) {
+            const int e = expert[i];
+            Entry& x = entry[size_t(e)];
+            x.hope = true;
             ask(e);
-            if (entry[size_t(e)].state != OUT) continue;
+            const bool full = !rough || !rough[i];
+            if (x.state != OUT && !(x.state == IN && x.rough && full)) continue;
+            x.full = full;
             if (source && !source->has(e))
                 absent.push_back(e); // a reader would have to wait for the network
             else
@@ -169,7 +178,10 @@ const uint8_t* Store::take(int id, bool more) {
     if (e.state != IN) {
         waits.fetch_add(1, std::memory_order_relaxed);
         if (e.state != COMING) { // now it is the most urgent one
-            if (e.state == QUEUED) std::erase(first, id);
+            if (e.state == QUEUED)
+                std::erase(first, id);
+            else
+                e.full = true;
             e.state = QUEUED;
             first.push_front(id);
             work.notify_all();
@@ -205,13 +217,15 @@ void Store::clear(int tokens, bool more) {
         trouble.clear();
     }
     for (int id : first) {
-        entry[size_t(id)].state = OUT;
+        Entry& e = entry[size_t(id)];
+        e.state = e.frame < 0 ? OUT : IN; // it has waited for its last bits
+        here += e.frame >= 0;
         if (base) gone.push_back(id); // perhaps it had to leave a moment ago, see leave()
     }
     first.clear();
     later.clear();
     hopes.clear();
-    for (auto& e : entry) e.wishes = e.hope = 0;
+    for (auto& e : entry) e.wishes = e.hope = e.full = 0;
     next_worst.clear();
     crowd = tokens < CROWD ? 0 : tokens;
     again = more;
@@ -377,15 +391,22 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
     }
 }
 
-// The disk begins to read an expert, if its pages may be in the memory of the system.
-void Store::order([[maybe_unused]] int id) {
+// The disk begins to read an expert, if its pages may be in the memory of the system. rough: only its last bits are missing.
+// full: they are wanted.
+void Store::order([[maybe_unused]] int id, [[maybe_unused]] bool rough, [[maybe_unused]] bool full) {
+    const ExpertFile& f = files[id];
+    const auto range = [&]([[maybe_unused]] int64_t from, [[maybe_unused]] int64_t to) {
+        from = from / PAGE * PAGE;
+        to = std::min(int64_t(extent(id)), (to + PAGE - 1) / PAGE * PAGE);
 #ifdef __APPLE__
-    if (!base && !view) return;
-    radvisory piece{off_t(files[id].at()), int(extent(id))};
-    fcntl(file, F_RDADVISE, &piece);
+        radvisory piece{off_t(f.at() + from), int(to - from)};
+        if (base || view) fcntl(file, F_RDADVISE, &piece);
 #else
-    if (form) posix_fadvise(file, files[id].at(), off_t(extent(id)), POSIX_FADV_WILLNEED);
+        if (form) posix_fadvise(file, f.at() + from, off_t(to - from), POSIX_FADV_WILLNEED);
 #endif
+    };
+    if (rough) range(0, PAGE);
+    range(rough ? f.most() : 0, full ? f.bytes : f.most());
 }
 
 // Reads an expert into its place. False: it should be held, but the system does not do it.
@@ -402,38 +423,73 @@ bool Store::bring(int id, bool hold) {
     return !hold;
 }
 
-// Reads a packed expert and unpacks each part as soon as it is there. Returns the bytes of the expert, or 0: it is damaged.
-size_t Store::expand(int id, bool test, Desk& d) {
+// Reads what is missing of a packed expert, the last bits only if they are wanted, and unpacks each part as soon as it is
+// there. False: it is damaged.
+bool Store::expand(int id, bool test, Desk& d) {
     static const size_t page = size_t(sysconf(_SC_PAGESIZE));
     const ExpertFile& f = files[id];
-    uint8_t* const out = place(entry[size_t(id)].frame);
+    Entry& e = entry[size_t(id)];
+    uint8_t* const out = place(e.frame);
     const uint8_t* const p = view ? view + f.at() : d.copy.p;
-    const size_t whole = extent(id);
-    size_t got = 0, locked = 0;
-    const auto wait = [&](size_t n) { // until so many bytes are there
-        if (n <= got) return;
-        size_t to = std::min(whole, (n + page - 1) / page * page);
-        if (!view) {
-            to = std::min(whole, std::max(to, got + STRIDE));
-            transfer(file, false, d.copy.p + got, to - got, f.at() + int64_t(got), "cannot read the weight file");
-        } else if (locked < got || mlock(p + got, to - got))
-            for (size_t i = got; i < to; i += page) *const_cast<const volatile uint8_t*>(p + i);
-        else
-            locked = to;
-        got = to;
+    size_t from = 0, to = 0, fixed = 0; // these pages are there, and up to here the system cannot take them
+    const auto leave = [&] {
+        if (!view) return;
+        if (fixed > from) munlock(p + from, fixed - from);
+        msync(const_cast<uint8_t*>(p) + from, to - from, MS_INVALIDATE);
     };
-    wait(std::min<size_t>(f.bytes, Tight::begin(*form)));
+    const auto wait = [&](size_t a, size_t b, size_t up) { // until these bytes are there. There may be more, but not after `up`
+        a = a / page * page;
+        if (a > to) {
+            leave();
+            from = to = fixed = a;
+        }
+        if (b <= to) return;
+        b = std::min(extent(id), (std::max(b, view ? b : std::min(to + STRIDE, up)) + page - 1) / page * page);
+        if (!view)
+            transfer(file, false, d.copy.p + to, b - to, f.at() + int64_t(to), "cannot read the weight file");
+        else if (fixed == to && !mlock(p + to, b - to))
+            fixed = b;
+        else
+            for (size_t i = to; i < b; i += page) *const_cast<const volatile uint8_t*>(p + i);
+        moved.fetch_add(int64_t(b - to), std::memory_order_relaxed);
+        to = b;
+    };
+    bool rough, fine;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        rough = e.rough;
+        fine = e.fine;
+    }
+    const size_t lead = std::min<size_t>(f.bytes, Tight::begin(*form));
+    wait(0, lead, rough ? lead : size_t(f.most()));
     bool good = d.pack.open(*form, p, f.bytes) && int64_t(d.pack.plain()) <= f.room();
-    if (good) d.pack.head(out);
-    for (int i = 0; good && i < d.pack.parts(); i++) {
-        wait(d.pack.end(i));
-        good = d.pack.unpack(i, out, test);
+    const int parts = d.pack.parts();
+    if (good && !rough) {
+        d.pack.head(out);
+        for (int i = 0; good && i < parts / 2; i++) {
+            wait(d.pack.begin(i), d.pack.end(i), size_t(f.most()));
+            good = d.pack.unpack(i, out, test);
+        }
+        good = good && (!test || check(id, out, d.pack.plain()));
+        reads.fetch_add(1, std::memory_order_relaxed);
     }
-    if (view) { // these pages leave the memory
-        if (locked) munlock(p, locked);
-        msync(const_cast<uint8_t*>(p), whole, MS_INVALIDATE);
+    bool full;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        e.rough = true;
+        full = e.full;
     }
-    return good ? d.pack.plain() : 0;
+    if (good && full) {
+        for (int i = parts / 2; good && i < parts; i++) {
+            wait(d.pack.begin(i), d.pack.end(i), f.bytes);
+            good = d.pack.unpack(i, out, !fine || source);
+        }
+        std::lock_guard<std::mutex> g(lock);
+        e.rough = false;
+        e.fine = good;
+    }
+    leave();
+    return good;
 }
 
 // How much memory does the process take? Asked when the buffer gets larger and before every pass.
@@ -519,6 +575,7 @@ int Store::worst() {
 void Store::evict(int id) {
     Entry& w = entry[size_t(id)];
     w.state = OUT;
+    w.rough = w.full = false;
     here--;
     Frame& f = frame[size_t(w.frame)];
     f.expert = -1;
@@ -656,14 +713,19 @@ bool Store::next(int& id, bool& extra) {
             if (at == first.end()) at = first.begin();
         }
         id = *at;
-        if (!reserve(id, entry[size_t(id)].pins ? ANYBODY : IDLE)) return false;
+        if (entry[size_t(id)].frame < 0 && !reserve(id, entry[size_t(id)].pins ? ANYBODY : IDLE)) return false;
         first.erase(at);
         return true;
     }
     while (!later.empty()) {
         id = later.front();
         later.pop_front();
-        if (entry[size_t(id)].state != OUT) continue;
+        Entry& e = entry[size_t(id)];
+        if (e.state == IN && e.rough && e.full && !e.pins) {
+            here--;
+            return true;
+        }
+        if (e.state != OUT) continue;
         if (reserve(id, IDLE)) return true;
         later.clear();
     }
@@ -703,8 +765,11 @@ void Store::read(Desk& own) {
                 const bool found = next(id, extra);
                 if (found) entry[size_t(id)].state = COMING;
                 if (found && (base || form)) {
+                    Entry& e = entry[size_t(id)];
+                    // One that no pass has asked for comes completely.
+                    const bool rough = e.rough, full = e.full |= !e.wishes && !e.hope;
                     g.unlock();
-                    order(id);
+                    order(id, rough, full);
                     g.lock();
                 }
                 leave(g);
@@ -735,23 +800,30 @@ void Store::read(Desk& own) {
                 }
                 try {
                     const bool test = !known || source;
-                    size_t n = f.bytes;
                     if (form)
-                        n = expand(id, test, own);
-                    else
+                        ok = expand(id, test, own);
+                    else {
                         holds = bring(id, hold);
-                    ok = n && (!test || check(id, p, n));
+                        ok = !test || check(id, p, f.bytes);
+                    }
                 } catch (...) {}
                 if (!source) break;
                 source->drop(id);
                 if (!ok) source->forget(id); // it has arrived damaged
             }
             g.lock();
+            if (ok && e.rough && e.full && !stop) { // somebody has asked for the last bits in the meantime
+                ok = false;
+                e.good = true;
+                continue;
+            }
             // What has gone wrong for a pass that has ended is no fault of the next one, which may want the same expert.
             if (lost.empty() || turn == passes || stop) break;
         }
-        reads.fetch_add(1, std::memory_order_relaxed);
-        moved.fetch_add(f.bytes, std::memory_order_relaxed);
+        if (!form) {
+            reads.fetch_add(1, std::memory_order_relaxed);
+            moved.fetch_add(f.bytes, std::memory_order_relaxed);
+        }
         if (extra) filling = false;
         if (!holds) loose(id);
         if (ok) {

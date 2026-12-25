@@ -330,7 +330,7 @@ def repack(source, target, packed=True, jobs=4):
     need(h[0] == MAGIC and kind > 1 and count, 'this is not a model with experts')
     need(storage == (not packed), 'the file has this storage already')
     old = np.frombuffer(os.pread(a, 16 * count, directory), [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
-    new, place = old.copy(), old['at'] & (1 << 46) - PAGE
+    new, place = old.copy(), old['at'] & (1 << 43) - PAGE
     order = np.argsort(place, kind='stable')
     ends = np.append(place[order][1:], size)
 
@@ -345,7 +345,11 @@ def repack(source, target, packed=True, jobs=4):
         need(checksum(b) == old['check'][i], 'an expert is damaged')
         c = change(b, packed)
         need(np.array_equal(change(c, not packed), b), 'an expert does not come back')
-        return c, len(b) if packed else 0
+        if not packed:
+            return c, 0
+        n = c[8:12].view('<u4')[0]  # parts of each sort. The last bits begin where the last part of the first sort ends
+        share = -(-256 * int(c[20 + 8 * (n - 1):][:4].view('<u4')[0]) // len(c))
+        return c, share << 56 | -(-len(b) // PAGE) << 43
 
     with open(temporary, 'r+b' if same else 'w+b') as f, ThreadPoolExecutor(jobs) as pool:
         at = int(place[order[0]])
@@ -353,13 +357,13 @@ def repack(source, target, packed=True, jobs=4):
             f.write(os.pread(a, min(1 << 24, at - x), x))
         waiting = [pool.submit(job, i) for i in order[:4 * jobs]]
         for n, i in enumerate(order):
-            b, room = waiting.pop(0).result()
+            b, extra = waiting.pop(0).result()
             waiting += [pool.submit(job, k) for k in order[n + 4 * jobs:n + 4 * jobs + 1]]
             at = (at + PAGE - 1) // PAGE * PAGE
             need(not same or at + len(b) <= ends[n], 'the experts do not get smaller')
             f.seek(at)
             f.write(b)
-            new[i] = at | int(old['at'][i]) & PAGE - 1 | -(-room // PAGE) << 46, len(b), checksum(b)
+            new[i] = np.array(at | int(old["at"][i]) & PAGE - 1 | extra, '<u8').view('<i8'), len(b), checksum(b)
             at += len(b)
         gram = struct.calcsize(HEADER + MORE) + struct.calcsize(HYBRID_MORE[0])
         start = struct.unpack_from('<q', top, gram)[0] if kind == 4 else 0

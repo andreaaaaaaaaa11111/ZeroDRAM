@@ -49,8 +49,13 @@ int zd_skip(zd_model*, float least);
    read only if its score is higher by more than `margin`, for example 1, times the standard deviation of the scores. The
    better ones that a token went without are read when the disk has nothing else to do, so the group follows the subject.
    Not in passes with more than eight tokens, as for a prompt. The results depend on what is in memory at the moment: the same text can give
-   others the next time. 0: always the best experts. This and zd_skip are the only options that change results. */
+   others the next time. 0: always the best experts. This, zd_skip and zd_rough are the only options that change results. */
 int zd_prefer(zd_model*, float margin);
+
+/* For models whose experts are packed (storage 1), with a memory limit: an expert with a smaller share in the result for a token
+   is read without the last bit of its weights, a third less, if it is not in memory. Not in passes with more than eight tokens.
+   As with zd_prefer, the results depend on what is in memory. 0: always all bits. */
+int zd_rough(zd_model*, float share);
 
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);

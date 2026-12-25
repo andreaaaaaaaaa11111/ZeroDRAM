@@ -26,7 +26,7 @@ class Lane(C.Structure):
 # The functions of include/zerodram.h without zd_: result, then arguments.
 # p pointer, i int, l int64, f float, s string, - nothing
 FUNCTIONS = dict(
-    error='s', open='psiil', open_gpu='psiilil', close='-p', skip='ipf', prefer='ipf', info='ipp', tier='sp', names='ippp',
+    error='s', open='psiil', open_gpu='psiilil', close='-p', skip='ipf', prefer='ipf', rough='ipf', info='ipp', tier='sp', names='ippp',
     note='sp', stats='ipp',
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', filed='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippip', guess='ipplipp', export_kv='ipiip',
@@ -81,16 +81,18 @@ class Model:
     limit has no more room. gpu: number of an NVIDIA GPU, for large models. gpu_memory: 0, or a limit in bytes for what
     is there. skip: experts with a smaller share in a result are left out, which gives up some quality for speed. The
     file names a share as well, and the larger one counts. prefer: an expert that is not in memory must be better by so
-    much, for example 1. Then results depend on what is in memory."""
+    much, for example 1. rough: one with a smaller share is read without the last bits of its weights, if they are packed.
+    With these two, results depend on what is in memory."""
 
-    def __init__(self, path, threads=None, flags=0, memory=0, gpu=None, gpu_memory=0, skip=0, prefer=0):
+    def __init__(self, path, threads=None, flags=0, memory=0, gpu=None, gpu_memory=0, skip=0, prefer=0, rough=0):
         self.path = Path(path)
         self.dll = library()
         self.h = self.dll.zd_open_gpu(str(path).encode(), threads or 0, flags, int(memory), -1 if gpu is None else gpu,
                                       int(gpu_memory))
         if not self.h:
             raise Error(last_error())
-        if skip and self.dll.zd_skip(self.h, skip) or prefer and self.dll.zd_prefer(self.h, prefer):
+        if (skip and self.dll.zd_skip(self.h, skip) or prefer and self.dll.zd_prefer(self.h, prefer)
+                or rough and self.dll.zd_rough(self.h, rough)):
             message = last_error()
             self.close()
             raise Error(message)

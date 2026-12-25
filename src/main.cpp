@@ -155,6 +155,8 @@ struct Arguments {
                 settings.skip = number(k, x, 0, .12);
             else if (k == "--prefer")
                 settings.prefer = number(k, x, 0, 3);
+            else if (k == "--rough")
+                settings.rough = number(k, x, 0, 1);
             else if (k == "--threads")
                 settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
