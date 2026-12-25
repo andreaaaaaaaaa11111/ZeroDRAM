@@ -5,7 +5,9 @@
 // and the lengths of the codes, 4 bits each: of the kinds, for both matrices and every kind before, and of the symbols.
 //
 // Part: the scales and biases of its panels, the kinds of all their blocks in 8 streams with the sizes of these before them (2 bytes each),
-// then for every kind what its blocks have besides symbols, and 8 streams of symbols (sizes: 4 bytes each).
+// then for every kind what its blocks have besides symbols and last bits, and 8 streams of symbols (sizes: 4 bytes each).
+//
+// Part with last bits: 16 bytes for every block, in their order in memory, without those with two digits.
 #include "tight.hpp"
 #include "lanes.hpp"
 #include "unroll.hpp"
@@ -22,12 +24,60 @@ namespace {
 constexpr int LANES = 8, BATCH = 32; // streams, blocks that are unpacked together
 constexpr uint64_t TOP = 1ull << 63;
 
-// Bits of a weight that are stored: as symbols, and besides. A block with a kind that has a code has 64 symbols.
+// Bits of a weight that are stored: the last one, if the block has one digit, and above it the bits of a symbol, up to four,
+// and those between them. Symbols have the bits of two weights, or of four with two bits each.
 constexpr int stored(int k) { return KIND[k].bits - 1; }
-constexpr bool possible(int k) { return KIND[k].bits > 3 && KIND[k].bits < 9; }
-constexpr int below(int k) { return std::max(0, stored(k) - 4); }
-constexpr int alphabet(int k) { return stored(k) == 3 ? 64 : 256; }
+constexpr bool single(int k) { return KIND[k].bits < 9; }
+constexpr bool possible(int k) { return KIND[k].bits > 3 && single(k); }
+constexpr int below(int k) { return std::max(0, stored(k) - 5); }
+constexpr int alphabet(int k) { return stored(k) == 4 ? 64 : 256; }
+constexpr int symbols(int k) { return stored(k) == 3 ? 32 : 64; } // of a block
 constexpr size_t whole(int k) { return size_t(stored(k)) * 16; }
+// Bytes of a block without a code, besides its last bits.
+constexpr size_t rough(int k) { return whole(k) - (single(k) ? 16 : 0); }
+
+// In place of last bits. The bit before the last one follows from those of three neighbours, and with these it is always the
+// opposite of the last one: the lowest two bits are 1 or 2 of 0 .. 3. They change with the inputs and with the columns, so the
+// errors of a sum have no direction. In blocks with two bits per weight (L 1) the kernels turn the higher one around.
+template <int L> inline uint8x16_t middle() { return vreinterpretq_u8_u16(vdupq_n_u16(L == 1 ? 0x55AA : 0x33CC)); }
+
+// Where the last bit of lane j lies in a block with L bits per weight, see lanes.hpp.
+struct Place {
+    int vector, bit;
+};
+
+constexpr Place place(int L, int j) {
+    if (j < L) return {j, 0};
+    switch (L) {
+    case 1: return {0, j};
+    case 2: return {j % 2, j / 2 * 2};
+    case 3: return j < 6 ? Place{j - 3, 3} : j == 6 ? Place{2, 7} : Place{2, 6};
+    case 4: return {j - 4, 4};
+    case 5: return j < 7 ? Place{2 * j - 9, 6} : Place{3, 5};
+    case 6: return {3 * j - 16, 6};
+    default: return {6, 7};
+    }
+}
+
+template <int L, int J> inline __attribute__((always_inline)) void close(uint8x16_t last, uint8x16_t* v) {
+    constexpr Place P = place(L, J);
+    uint8x16_t& o = v[P.vector];
+    if constexpr (P.bit > J)
+        last = vshlq_n_u8(last, P.bit - J);
+    else if constexpr (P.bit < J)
+        last = vshrq_n_u8(last, J - P.bit);
+    o = choice(vdupq_n_u8(uint8_t(1 << P.bit)), last, o);
+}
+
+// Puts the last bits into a block, those of lane j come from bit j.
+template <int L> inline __attribute__((always_inline)) void close(uint8x16_t last, uint8_t* p) {
+    uint8x16_t v[L];
+    UNROLL
+    for (int i = 0; i < L; i++) v[i] = vld1q_u8(p + 16 * i);
+    [&]<int... J>(std::integer_sequence<int, J...>) { (close<L, J>(last, v), ...); }(std::make_integer_sequence<int, 8>());
+    UNROLL
+    for (int i = 0; i < L; i++) vst1q_u8(p + 16 * i, v[i]);
+}
 
 // Bit streams, the lowest bit first. x holds the unread bits of a stream below a mark in the top bit, so the number of used
 // bits is the number of leading zeros. One refill serves four codes of up to 11 bits: 7 + 4 * 11 < 63.
@@ -141,43 +191,55 @@ void lengths(const int64_t* count, int n, int top, uint8_t* length) {
         for (int s : list[i].second) length[s]++;
 }
 
-// Symbols and what is left of a block that has a code: from its bytes, and back.
-template <int K> void take(const uint8_t* p, uint8_t* symbol, uint8_t* rest) {
-    constexpr int L = stored(K), B = below(K);
-    uint8x16_t o[8], r[8];
+// A block is split into symbols, or without a code (C 0) into its high bits, then bits between, and last bits. And the way back.
+template <int K, bool C> void split(const uint8_t* p, uint8_t* symbol, uint8_t* between, uint8_t* last) {
+    constexpr int L = stored(K), U = L - 1, B = below(K);
+    uint8x16_t o[8], u[8], t[8];
     unpack<L>(p, o);
-    for (int j = 0; j < 4; j++) {
-        uint8_t a[16], b[16];
-        vst1q_u8(a, o[j]);
-        vst1q_u8(b, o[4 + j]);
-        for (int i = 0; i < 16; i++) symbol[16 * j + i] = uint8_t(a[i] >> B | (b[i] >> B) << (L == 3 ? 3 : 4));
+    for (int j = 0; j < 8; j++) {
+        t[j] = vandq_u8(o[j], vdupq_n_u8(1));
+        u[j] = vshrq_n_u8(o[j], 1);
     }
-    if constexpr (B > 0) {
-        for (int j = 0; j < 8; j++) r[j] = vandq_u8(o[j], vdupq_n_u8(uint8_t((1 << B) - 1)));
-        pack<B>(r, rest);
+    pack<1>(t, last);
+    if constexpr (U > 0 && (!C || U == 2)) {
+        pack<U>(u, symbol);
+    } else if constexpr (U > 2) {
+        if constexpr (B > 0) {
+            for (int j = 0; j < 8; j++) t[j] = vandq_u8(u[j], vdupq_n_u8(uint8_t((1 << B) - 1)));
+            pack<B>(t, between);
+            for (int j = 0; j < 8; j++) u[j] = vshrq_n_u8(u[j], B);
+        }
+        for (int j = 0; j < 4; j++) vst1q_u8(symbol + 16 * j, vorrq_u8(u[j], vshlq_n_u8(u[4 + j], U == 3 ? 3 : 4)));
     }
 }
 
-template <int K> inline __attribute__((always_inline)) void give(const uint8_t* symbol, const uint8_t* rest, uint8_t* p) {
-    constexpr int L = stored(K), B = below(K);
-    if constexpr (L == 4) {
-        std::memcpy(p, symbol, 64);
+template <int K, bool C> inline __attribute__((always_inline)) void join(const uint8_t* symbol, const uint8_t* between, uint8_t* p) {
+    constexpr int L = stored(K), U = L - 1, B = below(K);
+    uint8x16_t o[8], t[8];
+    if constexpr (U == 0) {
+        vst1q_u8(p, middle<1>());
+        return;
+    } else if constexpr (!C || U == 2) {
+        unpack<U>(symbol, o);
     } else {
-        uint8x16_t o[8], r[8];
-        const uint8x16_t low = vdupq_n_u8(L == 3 ? 7 : 15);
-        if constexpr (B > 0) unpack<B>(rest, r);
+        const uint8x16_t low = vdupq_n_u8(U == 3 ? 7 : 15);
+        if constexpr (B > 0) unpack<B>(between, t);
+        UNROLL
         for (int j = 0; j < 4; j++) {
             const uint8x16_t s = vld1q_u8(symbol + 16 * j);
             o[j] = vandq_u8(s, low);
-            if constexpr (L == 3)
-                o[4 + j] = vshrq_n_u8(s, 3);
-            else {
-                o[j] = vsliq_n_u8(r[j], o[j], B);
-                o[4 + j] = vsliq_n_u8(r[4 + j], vshrq_n_u8(s, 4), B);
+            o[4 + j] = vshrq_n_u8(s, U == 3 ? 3 : 4);
+            if constexpr (B > 0) {
+                o[j] = vsliq_n_u8(t[j], o[j], B);
+                o[4 + j] = vsliq_n_u8(t[4 + j], o[4 + j], B);
             }
         }
-        zd::pack<L>(o, p);
     }
+    const uint8x16_t last = middle<L>();
+    spread<1>(&last, t);
+    UNROLL
+    for (int j = 0; j < 8; j++) o[j] = vsliq_n_u8(t[j], o[j], 1);
+    pack<L>(o, p);
 }
 
 // Calls f<K>() for kind k.
@@ -204,12 +266,12 @@ bool Tight::open(const Form& f, const uint8_t* p, size_t bytes) {
     if (bytes < FRONT + size_t(SPARE)) return false;
     bytes -= size_t(SPARE);
     total = number<uint32_t>(p + 4);
-    const uint32_t parts = number<uint32_t>(p + 8), body = number<uint32_t>(p + 12);
+    const uint32_t parts = 2 * number<uint32_t>(p + 8), body = number<uint32_t>(p + 12);
     std::memcpy(coded, p + 16, sizeof coded);
     int want = 0;
     for (int m = 0; m < 2; m++) want += (panels(f, m) + each(f, m) - 1) / each(f, m);
     size_t to = FRONT + 8 * parts;
-    if (int(parts) != want || want > MOST || body > bytes || body > begin(f) || body < to + f.front() || total < f.front() ||
+    if (int64_t(number<uint32_t>(p + 8)) != want || want > MOST || body > bytes || body > begin(f) || body < to + f.front() || total < f.front() ||
         checksum(p + 4, body - 4) != number<uint32_t>(p))
         return false;
     at[0] = body;
@@ -247,16 +309,21 @@ bool Tight::open(const Form& f, const uint8_t* p, size_t bytes) {
                 read(alphabet(k));
                 if (!canonical(length, alphabet(k), CODE, code[m][k], nullptr)) return false;
             }
-    count = int(parts);
+    count = want;
     return true;
 }
 
-bool Tight::unpack(int part, uint8_t* out, bool test) const {
+Tight::Range Tight::range(int part) const {
+    const int few = (panels(form, 0) + each(form, 0) - 1) / each(form, 0), m = part >= few, step = each(form, m),
+              begin = (m ? part - few : part) * step;
+    return {m, begin, std::min(begin + step, panels(form, m))};
+}
+
+bool Tight::first(int part, uint8_t* out, bool test) const {
     const uint8_t *p = from + at[part], *limit = from + at[part + 1];
     if (test && checksum(p, size_t(limit - p)) != check[part]) return false;
-    const int first = (panels(form, 0) + each(form, 0) - 1) / each(form, 0), m = part >= first,
-              step = each(form, m), all = panels(form, m), begin = (m ? part - first : part) * step,
-              n = std::min(step, all - begin), groups = (m ? form.hidden : form.dim) / 4, wide = padded(groups);
+    const auto [m, begin, end] = range(part);
+    const int all = panels(form, m), n = end - begin, groups = (m ? form.hidden : form.dim) / 4, wide = padded(groups);
     // Where the panels of this matrix lie in the unpacked expert, in units of 16 bytes.
     const uint8_t* places = vectors + sizeof(ExpertHead) + size_t(form.hidden) * (form.sized ? 4 : 2) + size_t(m ? panels(form, 0) : 0) * 4;
     const auto grid = [&](int q) { return size_t(number<uint32_t>(places + 4 * size_t(q))) * 16; };
@@ -334,22 +401,27 @@ bool Tight::unpack(int part, uint8_t* out, bool test) const {
     alignas(64) uint8_t symbol[BATCH * 64];
     for (int k = 0; k < KINDS; k++) {
         if (!blocks[k]) continue;
-        if (!(coded[m] >> k & 1)) {
-            if (size_t(limit - p) < size_t(blocks[k]) * whole(k)) return false;
-            for (const Run& r : runs[k]) {
-                std::memcpy(r.p, p, size_t(r.n) * whole(k));
-                p += size_t(r.n) * whole(k);
-            }
-            continue;
-        }
+        const bool packed = coded[m] >> k & 1;
         bool good = true;
         kind(k, [&]<int K>() {
+            if (!packed) {
+                if (size_t(limit - p) < size_t(blocks[k]) * rough(K)) return void(good = false);
+                for (const Run& r : runs[k])
+                    if constexpr (single(K))
+                        for (int i = 0; i < r.n; i++, p += rough(K)) join<K, false>(p, nullptr, r.p + size_t(i) * whole(K));
+                    else {
+                        std::memcpy(r.p, p, size_t(r.n) * whole(K));
+                        p += size_t(r.n) * whole(K);
+                    }
+                return;
+            }
             if constexpr (possible(K)) {
-                constexpr size_t REST = size_t(below(K)) * 16;
+                constexpr size_t BETWEEN = size_t(below(K)) * 16;
+                constexpr int EACH = symbols(K);
                 uint32_t lots[LANES];
-                if (size_t(limit - p) < size_t(blocks[k]) * REST + sizeof lots) return void(good = false);
-                const uint8_t* rest = p;
-                p += size_t(blocks[k]) * REST;
+                if (size_t(limit - p) < size_t(blocks[k]) * BETWEEN + sizeof lots) return void(good = false);
+                const uint8_t* between = p;
+                p += size_t(blocks[k]) * BETWEEN;
                 std::memcpy(lots, p, sizeof lots);
                 p += sizeof lots;
                 size_t sum = 0;
@@ -359,18 +431,37 @@ bool Tight::unpack(int part, uint8_t* out, bool test) const {
                 int have = 0, used = 0, left = blocks[k];
                 for (const Run& r : runs[k]) {
                     uint8_t* o = r.p;
-                    for (int i = 0; i < r.n; i++, o += whole(K), rest += REST) {
+                    for (int i = 0; i < r.n; i++, o += whole(K), between += BETWEEN) {
                         if (used == have) {
                             if (!s.good(limit)) return void(good = false);
                             have = std::min(BATCH, left);
                             left -= have;
                             used = 0;
-                            s.next(code[m][K], CODE, 2 * have, symbol);
+                            s.next(code[m][K], CODE, have * EACH / 32, symbol);
                         }
-                        give<K>(symbol + 64 * used++, rest, o);
+                        join<K, true>(symbol + EACH * used++, between, o);
                     }
                 }
                 good = s.over();
+            }
+        });
+        if (!good) return false;
+    }
+    return p == limit;
+}
+
+bool Tight::last(int part, uint8_t* out, bool test) const {
+    const uint8_t *p = from + at[part], *limit = from + at[part + 1];
+    if (test && checksum(p, size_t(limit - p)) != check[part]) return false;
+    const auto [m, begin, end] = range(part - count);
+    const Expert x(out, form.dim, form.hidden, form.sized);
+    for (int i = begin; i < end; i++) {
+        bool good = true;
+        blocks(x.t[m], i, [&]<int B, int T>(int, const uint8_t*, int n, const uint8_t* d) {
+            if constexpr (B < 9) {
+                if (!good || !(good = limit - p >= ptrdiff_t(n) * 16)) return;
+                uint8_t* o = const_cast<uint8_t*>(d);
+                for (int j = 0; j < n; j++, o += 16 * (B - 1), p += 16) close<B - 1>(vld1q_u8(p), o);
             }
         });
         if (!good) return false;
@@ -384,19 +475,16 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
     };
     struct Piece { // a part
         int m, first, n;
-        std::vector<uint8_t> kinds; // [n][padded groups]
+        std::vector<uint8_t> kinds, last; // [n][padded groups], the last bits of all blocks
         std::vector<const uint8_t*> block[KINDS];
     };
     std::vector<Piece> pieces;
     Expert x(p, f.dim, f.hidden, f.sized);
     std::vector<std::array<int64_t, KINDS + 1>> after(size_t(2 * (START + 1)));
-    std::vector<std::array<int64_t, 256>> symbols(size_t(2 * KINDS));
-    const auto split = [&]<int K>(const uint8_t* from_, uint8_t* symbol, uint8_t* rest) {
-        if constexpr (possible(K)) take<K>(from_, symbol, rest);
-    };
+    std::vector<std::array<int64_t, 256>> seen(size_t(2 * KINDS)); // the symbols
     for (int m = 0; m < 2; m++)
         for (int a = 0; a < panels(f, m); a += each(f, m)) {
-            Piece q{m, a, std::min(each(f, m), panels(f, m) - a), {}, {}};
+            Piece q{m, a, std::min(each(f, m), panels(f, m) - a), {}, {}, {}};
             const int groups = (m ? f.hidden : f.dim) / 4, wide = padded(groups);
             q.kinds.assign(size_t(q.n) * size_t(wide), uint8_t(NONE));
             for (int i = 0; i < q.n; i++) {
@@ -408,6 +496,13 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
                     for (int j = 0; j < n; j++) {
                         q.kinds[size_t(i) * size_t(wide) + size_t(first + group[j])] = uint8_t(k);
                         q.block[k].push_back(d + size_t(j) * whole(k));
+                        if constexpr (B < 9) {
+                            uint8x16_t o[8];
+                            zd::unpack<B - 1>(d + size_t(j) * whole(k), o);
+                            for (auto& v : o) v = vandq_u8(v, vdupq_n_u8(1));
+                            q.last.resize(q.last.size() + 16);
+                            zd::pack<1>(o, &q.last[q.last.size() - 16]);
+                        }
                     }
                 });
                 for (int g = 0; g < wide; g++) {
@@ -416,14 +511,15 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
                 }
             }
             for (int k = 0; k < KINDS; k++)
-                if (possible(k))
-                    kind(k, [&]<int K>() {
-                        uint8_t s[64], r[64];
+                kind(k, [&]<int K>() {
+                    if constexpr (possible(K)) {
+                        uint8_t s[128], b[128], o[16];
                         for (const uint8_t* d : q.block[k]) {
-                            split.template operator()<K>(d, s, r);
-                            for (uint8_t v : s) symbols[size_t(m * KINDS + k)][v]++;
+                            split<K, true>(d, s, b, o);
+                            for (int j = 0; j < symbols(K); j++) seen[size_t(m * KINDS + k)][s[j]]++;
                         }
-                    });
+                    }
+                });
             pieces.push_back(std::move(q));
         }
     // The codes. A kind with few blocks, or with even numbers, stays as it is.
@@ -439,22 +535,22 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
         canonical(length, KINDS + 1, SHORT, nullptr, kindcode[i].data());
         write(KINDS + 1);
     }
-    std::vector<std::array<uint32_t, 256>> symbolcode(symbols.size());
+    std::vector<std::array<uint32_t, 256>> symbolcode(seen.size());
     for (int m = 0; m < 2; m++)
         for (int k = 0; k < KINDS; k++) {
-            const auto& c = symbols[size_t(m * KINDS + k)];
+            const auto& c = seen[size_t(m * KINDS + k)];
             int64_t n = 0, bits = 0;
             for (int64_t v : c) n += v;
             if (!n) continue;
             lengths(c.data(), alphabet(k), CODE, length);
             for (int s = 0; s < alphabet(k); s++) bits += c[size_t(s)] * length[s];
             const int64_t lots = int64_t(pieces.size()) * 36 + alphabet(k) / 2;
-            if (bits / 8 + lots >= n / 64 * int64_t(whole(k) - size_t(below(k)) * 16)) continue;
+            if (bits / 8 + lots >= n / symbols(k) * int64_t(rough(k) - size_t(below(k)) * 16)) continue;
             some[m] = uint16_t(some[m] | 1 << k);
             canonical(length, alphabet(k), CODE, nullptr, symbolcode[size_t(m * KINDS + k)].data());
             write(alphabet(k));
         }
-    std::vector<uint8_t> out(FRONT + 8 * pieces.size());
+    std::vector<uint8_t> out(FRONT + 16 * pieces.size());
     const auto add = [&](const void* from_, size_t n) {
         const uint8_t* b = static_cast<const uint8_t*>(from_);
         out.insert(out.end(), b, b + n);
@@ -493,28 +589,39 @@ std::vector<uint8_t> Tight::pack(const Form& f, const uint8_t* p, size_t bytes) 
         for (Bits& b : s) add(b.b.data(), b.b.size());
         for (int k = 0; k < KINDS; k++) {
             if (q.block[k].empty()) continue;
-            if (!(some[q.m] >> k & 1)) {
-                for (const uint8_t* d : q.block[k]) add(d, whole(k));
-                continue;
-            }
             kind(k, [&]<int K>() {
-                Bits t[LANES];
-                uint8_t symbol[64], rest[64];
-                for (const uint8_t* d : q.block[k]) {
-                    split.template operator()<K>(d, symbol, rest);
-                    add(rest, size_t(below(k)) * 16);
-                    for (int j = 0; j < 64; j++) t[j % LANES].put(symbolcode[size_t(q.m * KINDS + k)][symbol[j]]);
+                uint8_t symbol[128], between[128], last[16];
+                if (!(some[q.m] >> k & 1)) {
+                    for (const uint8_t* d : q.block[k]) {
+                        if constexpr (single(K)) split<K, false>(d, symbol, between, last);
+                        add(single(K) ? symbol : d, rough(K));
+                    }
+                    return;
                 }
-                for (Bits& b : t) {
-                    b.close();
-                    const uint32_t n = uint32_t(b.b.size());
-                    add(&n, 4);
+                if constexpr (possible(K)) {
+                    Bits t[LANES];
+                    for (const uint8_t* d : q.block[k]) {
+                        split<K, true>(d, symbol, between, last);
+                        add(between, size_t(below(K)) * 16);
+                        for (int j = 0; j < symbols(K); j++) t[j % LANES].put(symbolcode[size_t(q.m * KINDS + k)][symbol[j]]);
+                    }
+                    for (Bits& b : t) {
+                        b.close();
+                        const uint32_t n = uint32_t(b.b.size());
+                        add(&n, 4);
+                    }
+                    for (Bits& b : t) add(b.b.data(), b.b.size());
                 }
-                for (Bits& b : t) add(b.b.data(), b.b.size());
             });
         }
         const uint32_t end[2] = {uint32_t(out.size()), checksum(out.data() + start, out.size() - start)};
         std::memcpy(out.data() + FRONT + 8 * i, end, sizeof end);
+    }
+    for (size_t i = 0; i < pieces.size(); i++) {
+        const std::vector<uint8_t>& b = pieces[i].last;
+        add(b.data(), b.size());
+        const uint32_t end[2] = {uint32_t(out.size()), checksum(b.data(), b.size())};
+        std::memcpy(out.data() + FRONT + 8 * (pieces.size() + i), end, sizeof end);
     }
     const uint32_t check = checksum(out.data() + 4, top[2] - 4);
     std::memcpy(out.data(), &check, 4);
