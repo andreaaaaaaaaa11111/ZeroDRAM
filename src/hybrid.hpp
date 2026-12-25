@@ -967,6 +967,7 @@ struct Hybrid : Branched {
 
     void pass(const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        faint = direct ? m.rough : 0;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
         announce();

@@ -42,7 +42,7 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
     all = (size - READERS * widest) / size_t(PAGE);
     part[VIEWS] = views / size_t(PAGE);
     part[ROWS] = rows / size_t(PAGE);
-    floor = (least + size_t(PAGE) - 1) / size_t(PAGE);
+    floor = (least - READERS * widest + size_t(PAGE) - 1) / size_t(PAGE);
     most = int(all / width) - READERS;
     need(most >= 1, "the memory limit is too small for the experts");
     // Twice as many frames as experts of the usual size fit.
@@ -476,7 +476,7 @@ bool Store::expand(int id, bool test, Desk& d) {
     bool full;
     {
         std::lock_guard<std::mutex> g(lock);
-        e.rough = true;
+        e.rough = good;
         full = e.full;
     }
     if (good && full) {
@@ -835,6 +835,7 @@ void Store::read(Desk& own) {
             trouble = lost;
             if (!lost.empty()) { // its frame is free again
                 e.state = OUT;
+                e.rough = e.full = false;
                 frame[size_t(e.frame)].expert = -1;
                 idle.push_back(e.frame);
                 e.frame = -1;

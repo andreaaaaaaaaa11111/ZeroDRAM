@@ -110,8 +110,6 @@ int64_t footprint_peak(const zd_model* m) {
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }
 
-int64_t bytes_read(const zd_model& m) { return (m.store ? m.store->moved.load() : 0) + (m.feed ? m.feed->moved() : 0); }
-
 std::string memory_and_work(Host& h) {
     int64_t v[12], d[12] = {};
     zd_model* m = h.model.get();
@@ -127,7 +125,7 @@ std::string memory_and_work(Host& h) {
            "},\"work\":{" + n("answers", t.answers) + "," + n("tokens", t.written) + "," + n("passes", t.passes) + "," +
            n("guessed", t.guessed) + "," + n("right", t.right) + "," + n("drafted", t.drafted) + "," +
            n("drafted_right", t.drafted_right) + "," + n("reused", t.reused) + "," + n("experts", v[8]) + "," +
-           n("experts_read", v[9]) + "," + n("bytes_read", bytes_read(*m) + (h.draft ? bytes_read(*h.draft) : 0)) + "}";
+           n("experts_read", v[9]) + "," + n("bytes_read", zd_moved(m) + (h.draft ? zd_moved(h.draft.get()) : 0)) + "}";
 }
 
 std::string describe(const zd_model& m, const std::string& file) {

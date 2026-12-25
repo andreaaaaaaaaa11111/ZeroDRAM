@@ -220,7 +220,7 @@ class Source(unittest.TestCase):
         experts, _, _ = struct.unpack_from('<3q', data, 256)
         at, = struct.unpack_from('<q', data, 304)
         x = np.frombuffer(data, '<i8,<u4,<u4', int(layers * (experts + (name != 'large'))), at)  # one more that all tokens use
-        return np.stack([x['f0'] & -UNIT, x['f1']], 1), len(data)
+        return np.stack([x['f0'] & (1 << 43) - UNIT, x['f1']], 1), len(data)
 
     def bits(self, part):
         size, (_, total, _) = part.stat().st_size, arrived(part)

@@ -95,7 +95,7 @@ ARM __m128 vcombine_f32(__m128 a, __m128 b) { return _mm_movelh_ps(a, b); }
 SAME(vreinterpretq_s8_u8) SAME(vreinterpretq_s8_s16) SAME(vreinterpretq_s8_s32) SAME(vreinterpretq_s8_u32)
 SAME(vreinterpretq_s16_u8) SAME(vreinterpretq_s16_u16) SAME(vreinterpretq_s16_s32) SAME(vreinterpretq_s32_s16)
 SAME(vreinterpretq_s32_s8) SAME(vreinterpretq_s64_s32) SAME(vreinterpretq_u8_s64)
-SAME(vreinterpretq_s32_u32) SAME(vreinterpretq_u8_s16) SAME(vreinterpretq_u8_u32) SAME(vreinterpretq_u8_u64)
+SAME(vreinterpretq_s32_u32) SAME(vreinterpretq_u8_u16) SAME(vreinterpretq_u8_s16) SAME(vreinterpretq_u8_u32) SAME(vreinterpretq_u8_u64)
 SAME(vreinterpretq_u16_u8) SAME(vreinterpretq_u32_s32) SAME(vreinterpretq_u32_u8) SAME(vreinterpret_u32_u8)
 SAME(vreinterpret_u8_u32)
 ARM __m128i vreinterpretq_s32_f32(__m128 a) { return _mm_castps_si128(a); }

@@ -85,7 +85,7 @@ def prefers(case, path):
         with case.subTest(prefer=prefer, memory=memory), zd.Model(path, 2, 0, memory, prefer=prefer) as m:
             many, few = run(m)
             case.assertTrue(same(many, want[0]) and np.isfinite(few).all())
-            case.assertEqual(same(few, want[1]), not (memory and prefer))
+            case.assertEqual(same(few, want[1]), not ((memory or synthetic.PACKED) and prefer))
     for x in -1, 101:
         with case.assertRaises(zd.Error):
             zd.Model(path, prefer=x)
@@ -259,8 +259,8 @@ class Engine(Tools):
                     self.assertTrue(ok, 'splits')
                     want = want or got
                     self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
-                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0)
-                    if not memory:
+                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or synthetic.PACKED and m.experts > 0)
+                    if not m.stats()['weights_held']:
                         self.selections(m, h)
 
     def limit(self, path, threads, flags, share):
@@ -327,8 +327,9 @@ class Engine(Tools):
                 with zd.Model(path, 2) as m, m.session(100) as s:
                     h = zd.run([(s, ids)])[0]
                     self.assertLess(np.median(largest_error(h, want)), most)
-                    scores = reference.scores(h[-1].astype('d'))
-                    self.assertLess(np.abs(m.scores(h[-1]) - scores).max(), 1e-4 * np.abs(scores).max())
+                    if not m.stats()['weights_held']:
+                        scores = reference.scores(h[-1].astype('d'))
+                        self.assertLess(np.abs(m.scores(h[-1]) - scores).max(), 1e-4 * np.abs(scores).max())
                     self.numbers(m)
 
     def numbers(self, m):
@@ -513,7 +514,7 @@ class Engine(Tools):
                 self.assertEqual(sizes, sorted(sizes))
                 self.assertEqual(sizes[-1], whole)
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'only there the buffer consists of pages of the file')
+    @unittest.skipUnless(sys.platform == 'darwin' and not synthetic.PACKED, 'only then the buffer consists of pages of the file')
     def test_held(self):
         """macOS cannot take the pages of experts while the engine works, unless it needs memory. After a pause it can."""
         press, ids = zd.core.library().zd_press, tokens(8, 60)

@@ -702,7 +702,7 @@ private:
         const int total = int(prompt.size());
         int64_t before[12], after[12];
         zd_stats(m, before);
-        const int64_t moved = bytes_read(*m);
+        const int64_t moved = zd_moved(m);
         const auto a = scheduler.ask(std::move(prompt), o, user && user->type == Json::TEXT ? user->text : "");
 
         struct Cancel {
@@ -727,7 +727,7 @@ private:
                           ",\"zerodram\":{\"first_ms\":%.1f,\"total_ms\":%.1f,\"passes\":%d,\"experts\":%lld,"
                           "\"experts_read\":%lld,\"bytes_read\":%lld}",
                           n.first * 1e3, n.total * 1e3, n.passes, (long long)(after[8] - before[8]),
-                          (long long)(after[9] - before[9]), (long long)(bytes_read(*m) - moved));
+                          (long long)(after[9] - before[9]), (long long)(zd_moved(m) - moved));
             return "\"usage\":{\"prompt_tokens\":" + std::to_string(n.prompt) +
                    ",\"completion_tokens\":" + std::to_string(n.written) +
                    ",\"total_tokens\":" + std::to_string(n.prompt + n.written) +

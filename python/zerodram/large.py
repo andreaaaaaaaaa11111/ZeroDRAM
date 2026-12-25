@@ -348,7 +348,7 @@ def repack(source, target, packed=True, jobs=4):
         if not packed:
             return c, 0
         n = c[8:12].view('<u4')[0]  # parts of each sort. The last bits begin where the last part of the first sort ends
-        share = -(-256 * int(c[20 + 8 * (n - 1):][:4].view('<u4')[0]) // len(c))
+        share = min(255, -(-256 * int(c[20 + 8 * (n - 1):][:4].view('<u4')[0]) // len(c)))
         return c, share << 56 | -(-len(b) // PAGE) << 43
 
     with open(temporary, 'r+b' if same else 'w+b') as f, ThreadPoolExecutor(jobs) as pool:
@@ -359,22 +359,25 @@ def repack(source, target, packed=True, jobs=4):
         for n, i in enumerate(order):
             b, extra = waiting.pop(0).result()
             waiting += [pool.submit(job, k) for k in order[n + 4 * jobs:n + 4 * jobs + 1]]
-            at = (at + PAGE - 1) // PAGE * PAGE
-            need(not same or at + len(b) <= ends[n], 'the experts do not get smaller')
+            gap = -at % PAGE
+            need(not same or at + gap + len(b) <= ends[n], 'the experts do not get smaller')
             f.seek(at)
-            f.write(b)
+            f.write(bytes(gap) + b.tobytes())
+            at += gap
             new[i] = np.array(at | int(old["at"][i]) & PAGE - 1 | extra, '<u8').view('<i8'), len(b), checksum(b)
             at += len(b)
         gram = struct.calcsize(HEADER + MORE) + struct.calcsize(HYBRID_MORE[0])
         start = struct.unpack_from('<q', top, gram)[0] if kind == 4 else 0
         if start:  # the pages of the n-grams follow
-            at = (at + PAGE - 1) // PAGE * PAGE
-            struct.pack_into('<q', top, gram, at)
             f.seek(at)
+            f.write(bytes(-at % PAGE))
+            at += -at % PAGE
+            struct.pack_into('<q', top, gram, at)
             for x in range(start, size, 1 << 24):
                 f.write(os.pread(a, min(1 << 24, size - x), x))
             size = at + size - start
         else:
+            f.truncate(at)  # and what follows is zero
             size = (at + 1024 + PAGE - 1) // PAGE * PAGE
         f.truncate(size)
         struct.pack_into('<q', top, 24, int(packed))

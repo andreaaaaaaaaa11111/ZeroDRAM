@@ -1441,31 +1441,62 @@ int zd_names(const zd_model* m, uint32_t* token, float* scale) {
     });
 }
 
-int zd_unfold(const zd_model* m, int l, int i, int16_t* o) {
+int zd_unfold(zd_model* m, int l, int i, int16_t* o) {
     return guard([&] {
+        need(m, "no model");
         const int kind = int(m->h.kind), E = int(m->h.experts) + m->shared,
                   first = kind == 4 ? HybridLayerFile::COUNT : kind == 3 ? DeepLayerFile::COUNT : 4; // then the experts
-        need(l >= -1 && l < m->h.layers && i >= 0 && !m->feed &&
+        need(l >= -1 && l < m->h.layers && i >= 0 &&
                  (l < 0 ? i < 1 + (m->first.t.panels > 0) + (kind == 4 ? 2 : 0) : i < first + 2 * E),
-             "invalid matrix, or a model with a memory limit");
-        const int e = l * E + (i - first) / 2;
-        const Tree t = l < 0       ? (!i ? m->table : i == 1 && m->first.t.panels ? m->first : m->tail.m[i & 1]).t
-                       : i < first ? (kind == 4   ? m->hybrid[size_t(l)].m
-                                      : kind == 3 ? m->deep[size_t(l)].m
-                                                  : m->l[size_t(l)].m)[i].t
-                                   : Expert(m->store->take(e), int(m->h.dim), int(m->h.hidden), kind == 3).t[i & 1];
-        const size_t n = size_t(t.k) * R;
-        std::vector<int8_t> a(n), b(n);
-        std::vector<uint16_t> list(size_t(t.k / 4));
-        alignas(16) int32_t sum[R];
-        for (int p = 0; p < t.panels; p++, o += n) {
-            const int two = tree_unfold(t, p, a.data(), sum, list.data(), b.data());
-            for (size_t j = 0; j < n; j++) o[j] = a[j];
-            for (size_t j = 0; j < size_t(two) * 128; j++) {
-                int16_t& v = o[size_t(list[j / 128]) * 128 + j % 128];
-                v = int16_t(v + 128 * b[j]);
+             "invalid matrix");
+        const auto some = [&](const Tree& t, int from, int to) {
+            const size_t n = size_t(t.k) * R;
+            std::vector<int8_t> a(n), b(n);
+            std::vector<uint16_t> list(size_t(t.k / 4));
+            alignas(16) int32_t sum[R];
+            for (int p = from; p < to; p++) {
+                const int two = tree_unfold(t, p, a.data(), sum, list.data(), b.data());
+                int16_t* const q = o + size_t(p) * n;
+                for (size_t j = 0; j < n; j++) q[j] = a[j];
+                for (size_t j = 0; j < size_t(two) * 128; j++) {
+                    int16_t& v = q[size_t(list[j / 128]) * 128 + j % 128];
+                    v = int16_t(v + 128 * b[j]);
+                }
             }
+        };
+        std::lock_guard<std::mutex> g(m->pass);
+        if (l >= 0 && i >= first) {
+            const int e = l * E + (i - first) / 2;
+            m->store->clear(0);
+            m->store->plan(&e, nullptr, 1);
+            const Tree t = Expert(m->store->take(e), int(m->h.dim), int(m->h.hidden), kind == 3).t[i & 1];
+            some(t, 0, t.panels);
+            m->store->drop(e);
+            m->store->rest();
+            return;
         }
+        const Matrix& x = l < 0        ? (!i ? m->table : i == 1 && m->first.t.panels ? m->first : m->tail.m[i & 1])
+                          : kind == 4 ? m->hybrid[size_t(l)].m[i]
+                          : kind == 3 ? m->deep[size_t(l)].m[i]
+                                      : m->l[size_t(l)].m[i];
+        Tree t = x.t;
+        if (m->feed && !x.part.empty()) {
+            m->feed->start(x.part[0].piece);
+            for (const Part& p : x.part) {
+                t.base = m->feed->take(p.piece);
+                some(t, p.first, p.last);
+                m->feed->drop(p.piece);
+            }
+            m->feed->start(0);
+            return;
+        }
+        Map raw;
+        if (m->feed) { // this one stays in the file
+            const Piece all{x.start(0), x.start(t.panels)};
+            raw = Map(room(all));
+            t.base = load(m->feed->fd(), all, raw.p);
+        }
+        some(t, 0, t.panels);
     });
 }
 
@@ -1511,6 +1542,8 @@ int64_t zd_chat(const zd_model* m, const char* const* roles, const char* const* 
 }
 
 const char* zd_note(const zd_model* m) { return m->note.c_str(); }
+
+int64_t zd_moved(const zd_model* m) { return (m->store ? m->store->moved.load() : 0) + (m->feed ? m->feed->moved() : 0); }
 
 int zd_stats(zd_model* m, int64_t* o) {
     std::fill_n(o, 12, 0);

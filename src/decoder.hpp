@@ -97,6 +97,7 @@ struct Decoder {
     int total = 0;              // length of the prompt in the prompt domain, otherwise 0
     bool direct = false;        // a few rows, multiplied with packed weights
     bool loose = false;         // the pass has only a few rows and prefers experts that are in memory, see zd_prefer
+    float faint = 0;           // experts with smaller shares do without their last bits, also only then, see zd_rough
     std::atomic<bool> broken{false};
     Row few[FEW] = {};
     float* x = nullptr;       // [n][D]: residual stream
@@ -427,9 +428,9 @@ struct Decoder {
             if (pick[i] >= 0) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
         // An expert that counts little for all of a few rows does without its last bits.
         vague.assign(order.size(), 0);
-        for (size_t i = 0; direct && m.rough > 0 && i < job.size(); i++) {
-            const Job& j = job[i];
-            vague[i] = std::all_of(&user[size_t(j.first)], &user[size_t(j.first)] + j.count, [&](const User& u) { return u.share < m.rough; });
+        for (size_t i = 0; faint > 0 && i < job.size(); i++) {
+            const User* const its = &user[size_t(job[i].first)];
+            vague[i] = std::all_of(its, its + job[i].count, [&](const User& u) { return u.share < faint; });
         }
         m.store->plan(order.data(), crew.data(), int(order.size()), vague.data());
         if (direct)
@@ -524,7 +525,7 @@ struct Decoder {
     // Asks for the experts in `order`, those with a small share without their last bits.
     template <class F> void request(F&& share) {
         vague.assign(order.size(), 0);
-        for (size_t i = 0; direct && m.rough > 0 && i < order.size(); i++) vague[i] = share(order[i]) < m.rough;
+        for (size_t i = 0; faint > 0 && i < order.size(); i++) vague[i] = share(order[i]) < faint;
         m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 
@@ -1470,6 +1471,7 @@ struct Decoder {
 
     void pass(Spill* spill, const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        faint = direct ? m.rough : 0;
         const int L = int(m.h.layers), qp = A / R;
         if (m.feed) m.feed->start(0);
         for (int l = 0; l < L; l++) {

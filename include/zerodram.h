@@ -75,6 +75,9 @@ const char* zd_note(const zd_model*);
    were read from the file for it; on a GPU: bytes there, experts that were copied to it */
 int zd_stats(zd_model*, int64_t out[12]);
 
+/* With a memory limit: bytes of weights that were read from the file since the model was opened. */
+int64_t zd_moved(const zd_model*);
+
 /* Sessions: the history of one conversation */
 
 zd_session* zd_session_open(zd_model*, int capacity);
@@ -153,7 +156,7 @@ int zd_export_kv(const zd_session*, int layer, int value, float* out);
 int zd_names(const zd_model*, uint32_t* token, float* scale);
 /* The integers of a matrix, [panels][inputs/4][32 columns][4 inputs]. matrix: 0 to 3, and in layers of experts 4+2*e and
    5+2*e for expert e. layer -1: the token table, matrix 1 is that of the input if there are two. */
-int zd_unfold(const zd_model*, int layer, int matrix, int16_t* out);
+int zd_unfold(zd_model*, int layer, int matrix, int16_t* out);
 /* Used by the compressor, see src/round.cpp. */
 void zd_round(float* w, int k, int n, const float* u, const float* a, const float* c, int threads, int16_t* q);
 /* Used by the converter, see src/pack.cpp. */
