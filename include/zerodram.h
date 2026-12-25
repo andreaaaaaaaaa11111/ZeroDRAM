@@ -130,7 +130,7 @@ int zd_keep(zd_session*, const int32_t* lane, int count);
    full evaluation. */
 int zd_select(zd_model*, const float* hidden, int rows, int k, int exact, uint32_t* ids, float* scores);
 
-/* The full evaluation: the scores of all tokens for every state, [rows][vocabulary]. Not with a memory limit. */
+/* The full evaluation: the scores of all tokens for every state, [rows][vocabulary]. */
 int zd_scores(zd_model*, const float* hidden, int rows, float* scores);
 
 /* Up to `most` likely next tokens from the table in the file and the chance of each that it is right, the best one

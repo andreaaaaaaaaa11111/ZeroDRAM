@@ -46,7 +46,8 @@ code with at most 11 bits. The sign and the lower bits stay plain. A block belon
 of plain bits and one of four codes. Eight bit streams per panel are decoded at the same time. This is the small storage: 16%
 (exact files) to 21% (compact files) smaller, slower for single tokens, nearly the same speed for prompts.
 
-Both storages hold the same integers, so all results are identical. `python -m zerodram repack` turns one into the other.
+Both storages hold the same integers, so all results are identical. `python -m zerodram repack` turns one into the other. In large files
+only the experts can be coded, see [below](#large-models).
 
 **Trellis** (compact files): bit 1 of every weight is the parity of bit 0 of three neighbours in the panel, so it is not stored.
 See [compression.md](compression.md).
@@ -115,6 +116,22 @@ known. The engine reads the popular ones ahead when it has nothing else to do. I
 The inputs of a panel come in sections of 1,024. A section starts with the number of its blocks of each of the 16 kinds, then come the
 numbers of the groups, one byte each, then the blocks, sorted by kind. This directory costs 0.06 bits per weight. `src/grid.hpp` has
 the details.
+
+**Packed experts** (`storage` 1, from ZeroDRAM 3.2 on). Every expert is packed once more, without any loss: `python -m zerodram repack`
+turns a file into the other storage, both ways, and compares every expert. The engine unpacks the first parts of an expert while the others
+are on their way from the disk, and computes with the same bytes as with storage 0. What is saved: a block has the width that its largest
+weight needs, but most of its weights are smaller.
+
+* The highest bits of two or four weights are one symbol of a prefix code with at most 11 bits. Every kind of block has its own codes, for each
+  matrix of each expert. The bits below are nearly random and stay as they are, as do blocks with one or two bits per weight and those with weights
+  beyond 8 bits. The kinds of the blocks have a code that knows the kind of the same inputs in the panel before.
+* A packed expert is a head with the lengths and the CRC-32C of its parts, what lies before the panels, the lengths of the codes, the
+  parts, and 512 zeros. A part has the panels of about two million weights and can be unpacked alone.
+* The parts come twice: first all but the last bits of the weights, then the last bits, which are a third of the packed expert. No code makes
+  these smaller. But an expert can be used without them: every weight is then one of the two in the middle of its four possible values,
+  and the errors have no direction, see `zd_rough`. That is why they come last.
+* In the table of the experts, bits 43 to 55 of a place say how many units of 16,384 bytes the unpacked expert needs, and the 8 bits above them
+  how many of 256 parts of the packed one come before the last bits.
 
 **Weak experts.** The results of the experts of a token are added with shares that sum to one. The header can name a smallest
 share. An expert with less is not asked, so it is not read either. The shares of the others stay as they are. `--skip` can

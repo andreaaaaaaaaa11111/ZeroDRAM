@@ -336,13 +336,12 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
 extern "C" int zd_scores(zd_model* m, const float* x, int rows, float* out) {
     try {
         need(x && out && rows > 0, "invalid arguments");
-        need(!m->feed, "all scores need a model without a memory limit");
         const auto& h = m->h;
         const size_t D = size_t(h.dim), V = size_t(h.vocab);
         Lease z(m);
         std::vector<int16_t> digits(size_t(z->pool.size()) * R * D);
         std::vector<float> floats(digits.size());
-        z->pool.run(int(V / R), [&](int p, int id) {
+        const auto panel = [&](int p, int id) {
             const size_t own = size_t(id) * R * D;
             tree_rows(m->table.t, p, 0, R, &digits[own]);
             const Names* o = m->table.side<Names>(p);
@@ -355,7 +354,17 @@ extern "C" int zd_scores(zd_model* m, const float* x, int rows, float* out) {
                 for (int r = 0; r < rows; r += 2)
                     (rows - r > 1 ? score<2> : score<1>)(v, x + size_t(r) * D, D, scale, out + size_t(r) * V + token, V);
             }
-        });
+        };
+        if (!m->feed) {
+            z->pool.run(int(V / R), panel);
+            return 0;
+        }
+        m->feed->start(m->table.part[0].piece);
+        for (const Part& area : m->table.part) {
+            m->table.t.base = m->feed->take(area.piece);
+            z->pool.run(area.last - area.first, [&](int i, int id) { panel(area.first + i, id); });
+            m->feed->drop(area.piece);
+        }
         return 0;
     } catch (const std::exception& e) {
         zd::report(e.what());

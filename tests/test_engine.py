@@ -260,7 +260,7 @@ class Engine(Tools):
                     want = want or got
                     self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
                     self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or synthetic.PACKED and m.experts > 0)
-                    if not m.stats()['weights_held']:
+                    if memory != 1:
                         self.selections(m, h)
 
     def limit(self, path, threads, flags, share):
@@ -327,9 +327,8 @@ class Engine(Tools):
                 with zd.Model(path, 2) as m, m.session(100) as s:
                     h = zd.run([(s, ids)])[0]
                     self.assertLess(np.median(largest_error(h, want)), most)
-                    if not m.stats()['weights_held']:
-                        scores = reference.scores(h[-1].astype('d'))
-                        self.assertLess(np.abs(m.scores(h[-1]) - scores).max(), 1e-4 * np.abs(scores).max())
+                    scores = reference.scores(h[-1].astype('d'))
+                    self.assertLess(np.abs(m.scores(h[-1]) - scores).max(), 1e-4 * np.abs(scores).max())
                     self.numbers(m)
 
     def numbers(self, m):
