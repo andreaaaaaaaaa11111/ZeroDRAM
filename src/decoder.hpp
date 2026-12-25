@@ -428,7 +428,7 @@ struct Decoder {
             if (pick[i] >= 0) user[size_t(at[size_t(pick[i])]++)] = {i / K, i % K, share[i]};
         // An expert that counts little for all of a few rows does without its last bits.
         vague.assign(order.size(), 0);
-        for (size_t i = 0; faint > 0 && i < job.size(); i++) {
+        for (size_t i = 0; faint > 0 && i < job.size() - size_t(m.shared); i++) {
             const User* const its = &user[size_t(job[i].first)];
             vague[i] = std::all_of(its, its + job[i].count, [&](const User& u) { return u.share < faint; });
         }
@@ -506,6 +506,7 @@ struct Decoder {
         else
             rows([&](int r, int c, Arena&) { some(r, c); });
         order.clear();
+        vague.clear();
         for (int i = 0; i < layers; i++) {
             const float sure = m.skip * (1.25f + .25f * float(i));
             hope.assign(size_t(E), 0);
@@ -518,14 +519,8 @@ struct Decoder {
                 const float u = hope[size_t(a % E)], v = hope[size_t(b % E)];
                 return u != v ? u > v : a < b;
             });
+            for (size_t j = first; j < order.size(); j++) vague.push_back(hope[size_t(order[j] % E)] < faint);
         }
-        request([&](int e) { return hope[size_t(e % E)]; });
-    }
-
-    // Asks for the experts in `order`, those with a small share without their last bits.
-    template <class F> void request(F&& share) {
-        vague.assign(order.size(), 0);
-        for (size_t i = 0; faint > 0 && i < order.size(); i++) vague[i] = share(order[i]) < faint;
         m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 

@@ -882,7 +882,9 @@ struct Hybrid : Branched {
             const float s = chance[size_t(u % N)], t = chance[size_t(v % N)];
             return s != t ? s > t : u < v;
         });
-        request([&](int e) { return e % N == E ? 1.f : chance[size_t(e % N)]; });
+        vague.assign(1, 0);
+        for (size_t i = 1; i < order.size(); i++) vague.push_back(chance[size_t(order[i] % N)] < faint);
+        m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 
     // What the gate before the experts has let through for the last row, and what has come out, for foresee().

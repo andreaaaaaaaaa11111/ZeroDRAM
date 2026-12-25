@@ -17,7 +17,9 @@ from test_engine import same, tokens
 from zerodram.large import repack
 
 SHAPES = dict(large=(synthetic.large, dict(dim=256, hidden=512, experts=32, layers=2, head=64, heads=4)),
-              small=(synthetic.large, dict(share=.15)), deep=(synthetic.deep, {}), hybrid=(hybrids.hybrid, {}))
+              small=(synthetic.large, dict(share=.15)),
+              deep=(synthetic.deep, dict(dim=256, hidden=1024, ratios=(0, 4), positions=320)),
+              hybrid=(hybrids.hybrid, dict(dim=256, hidden=1024, looks=(0, 1), positions=320)))
 
 
 def states(m, ids):
@@ -102,6 +104,8 @@ class Packed(unittest.TestCase):
                         self.assertTrue(np.isfinite(got).all())
                         if not share:
                             self.assertTrue(same(got, want))
+                        else:
+                            self.assertTrue(memory > 1 or not same(got, want))
                     if name == 'large' and memory == 1:
                         self.assertLess(moved[1], .9 * moved[0])
             for share in -.1, 1.1:

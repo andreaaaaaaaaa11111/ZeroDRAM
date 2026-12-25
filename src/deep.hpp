@@ -524,7 +524,7 @@ struct Deep : Branched {
         join();
     }
 
-    std::vector<float> hope4;
+    std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
 
     // Asks for the experts that this layer and the next ones will probably take, from the state that is there now.
     void foresee(int l) {
@@ -532,7 +532,7 @@ struct Deep : Branched {
         const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
                   many = (n + FEW - 1) / FEW;
         std::vector<int> pick(size_t(layers * n * T));
-        std::vector<float> sure(pick.size());
+        std::vector<float> sure(pick.size()), much(pick.size());
         z.pool.run(layers * many, [&](int task, int id) {
             Arena& s = z.arena[size_t(id)];
             const int i = task / many, first = task % many * FEW, c = std::min(FEW, n - first);
@@ -567,6 +567,7 @@ struct Deep : Branched {
                 if (f.hash) std::fill_n(score[r], E, 0.f);
                 const auto decide = [&](const float* by, const float* real) {
                     choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real);
+                    std::copy_n(share, T - 1, &much[to]);
                 };
                 decide(score[r], nullptr);
                 if (loose && !f.hash)
@@ -574,12 +575,17 @@ struct Deep : Branched {
             }
         });
         order.clear();
+        vague.clear();
         const int N = E + 1;
         for (int i = 0; i < layers; i++) {
             hope4.assign(size_t(N), 0);
+            part4.assign(size_t(N), 0);
             for (int j = i * n * T; j < (i + 1) * n * T; j++)
-                if (pick[size_t(j)] >= 0 && pick[size_t(j)] < E)
-                    hope4[size_t(pick[size_t(j)])] = std::max(hope4[size_t(pick[size_t(j)])], sure[size_t(j)] + 1e-9f);
+                if (const size_t e = size_t(pick[size_t(j)]); pick[size_t(j)] >= 0 && e < size_t(E)) {
+                    hope4[e] = std::max(hope4[e], sure[size_t(j)] + 1e-9f);
+                    part4[e] = std::max(part4[e], much[size_t(j)]);
+                }
+            part4[size_t(E)] = m.d.scale; // all tokens use it
             const size_t from = order.size();
             order.push_back((l + i) * N + E);
             for (int e = 0; e < E; e++)
@@ -588,14 +594,15 @@ struct Deep : Branched {
                 const float s = hope4[size_t(u % N)], t = hope4[size_t(v % N)];
                 return s != t ? s > t : u < v;
             });
+            for (size_t j = from; j < order.size(); j++) vague.push_back(part4[size_t(order[j] % N)] < faint);
         }
-        request([&](int e) { return e % N == E ? 1.f : hope4[size_t(e % N)]; });
+        m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 
     // ------------------------------------------------------------------------------------------------ a pass
     void pass(const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
-        faint = direct ? m.rough : 0;
+        faint = direct ? m.rough * m.d.scale : 0;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
         Branched::begin();
