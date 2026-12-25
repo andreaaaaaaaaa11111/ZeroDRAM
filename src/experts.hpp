@@ -51,6 +51,8 @@ public:
     bool near(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) >= COMING; }
     // A pass does without this expert, see zd_prefer. It may come when there is nothing else to read.
     void want(int e);
+    // In a pass with many rows those that are needed by so few of them are not worth a read.
+    void spare(float rows);
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
     // more: other rows of the pass take it, too, and this is not the first time.
     const uint8_t* take(int e, bool more = false);
@@ -132,6 +134,8 @@ private:
         int frame = -1;
     };
 
+    static bool idle_wish(const Entry& e) { return !e.wishes && !e.hope && !e.pins; } // nobody needs it now
+
     struct Frame {
         int expert = -1;
         uint32_t pages = 0; // that take memory
@@ -167,6 +171,7 @@ private:
     bool bring(int id, bool hold);
     struct Desk;
     bool expand(int id, bool test, Desk&);
+    bool vain(int id) const;
     bool likely(int id) const;
     int distance(int id) const;
     float worth(int id) const;
@@ -222,6 +227,7 @@ private:
     // A pass with many rows needs most experts, one layer after the other. So the readers go ahead of it, a few layers.
     static constexpr int CROWD = 64, AHEAD = 2;
     int crowd = 0;           // its rows. 0: it has only a few
+    float bar = 0;           // the part of them that must need an expert, see spare()
     bool again = false;      // the next pass is like this one
     int front = -1;          // its layer, and
     int seer = -1;           // the one that the readers look at, counted on over the end of a pass

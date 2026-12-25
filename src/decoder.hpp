@@ -97,6 +97,7 @@ struct Decoder {
     int total = 0;              // length of the prompt in the prompt domain, otherwise 0
     bool direct = false;        // a few rows, multiplied with packed weights
     bool loose = false;         // the pass has only a few rows and prefers experts that are in memory, see zd_prefer
+    bool thrifty = false;       // it has many rows and does without experts that count little, see spare()
     float faint = 0;           // experts with smaller shares do without their last bits, also only then, see zd_rough
     std::atomic<bool> broken{false};
     Row few[FEW] = {};
@@ -328,6 +329,65 @@ struct Decoder {
             if (!near(best[i]) && std::find(expert, expert + K, best[i]) == expert + K) m.store->want(first + best[i]);
     }
 
+    // zd_prefer in a pass with many rows, for example a prompt: experts that are not in memory and count little for all rows
+    // together are not read, up to SPARE of all shares for a margin of 1. The rows that wanted them take the best ones of
+    // the others. pick, share: [rows][T], the first K of a row are its experts. gone: as above. again(row, gone): this row
+    // chooses once more. null: this is only a forecast.
+    static constexpr float SPARE = .1f;
+    std::vector<float> weight;
+
+    template <class F>
+    void spare(int first, int T, int* pick, const float* share, const uint8_t* gone, F&& again) {
+        const int E = int(m.h.experts), K = int(m.h.top);
+        weight.assign(size_t(E), 0);
+        double all = 0;
+        for (int r = 0; r < n; r++)
+            for (int i = r * T; i < r * T + K; i++)
+                if (pick[i] >= 0) {
+                    weight[size_t(pick[i])] += share[i];
+                    all += share[i];
+                }
+        std::vector<uint8_t> out(size_t(E), 0); // those that nobody takes
+        std::vector<uint8_t> must(size_t(E), 0); // the answer begins after a row with a result, so this one gets its experts
+        for (int r = 0; r < n; r++)
+            for (int i = r * T; i < r * T + K && line[size_t(r)].hidden; i++)
+                if (pick[i] >= 0) must[size_t(pick[i])] = 1;
+        std::vector<int> far;
+        for (int e = 0; e < E; e++) {
+            const bool near = m.store->near(first + e);
+            if (weight[size_t(e)] > 0 && !near && !must[size_t(e)]) far.push_back(e);
+            out[size_t(e)] = (gone && gone[e]) || !(near || weight[size_t(e)] > 0);
+        }
+        std::sort(far.begin(), far.end(), [&](int a, int b) {
+            const float u = weight[size_t(a)], v = weight[size_t(b)];
+            return u != v ? u < v : a < b;
+        });
+        double left = double(m.prefer * SPARE) * all;
+        int64_t others = std::count(out.begin(), out.end(), 0);
+        int last = -1;
+        for (int e : far) {
+            if (others == K || (left -= weight[size_t(e)]) < 0) break;
+            out[size_t(e)] = 1;
+            others--;
+            last = e;
+        }
+        if (last < 0) return;
+        m.store->spare(float(weight[size_t(last)] / all) * float(n * K));
+        const auto wrong = [&](int i) { return pick[i] >= 0 && out[size_t(pick[i])]; };
+        if constexpr (std::is_null_pointer_v<std::decay_t<F>>) {
+            for (int r = 0; r < n; r++)
+                for (int i = r * T; i < r * T + K; i++)
+                    if (wrong(i)) pick[i] = -1;
+        } else
+            rows([&](int r, int c, Arena&) {
+                for (const int end = r + c; r < end; r++) {
+                    bool some = false;
+                    for (int i = r * T; i < r * T + K; i++) some |= wrong(i);
+                    if (some) again(r, out.data());
+                }
+            });
+    }
+
     void prefer(const float* score, const uint8_t* gone, int first, int* expert, float* share, bool want) {
         prefer(score, first, expert, want, [&](const float* v) { choose(v, 1, gone, expert, share, score); });
     }
@@ -401,6 +461,10 @@ struct Decoder {
         rows([&](int r, int c, Arena&) { choose(score + size_t(r) * size_t(E), c, m.without(l), pick + r * K, share + r * K); });
         for (int r = 0; r < n && loose; r++)
             prefer(score + size_t(r) * size_t(E), m.without(l), l * E, pick + r * K, share + r * K, true);
+        if (thrifty)
+            spare(l * E, K, pick, share, m.without(l), [&](int r, const uint8_t* gone) {
+                choose(score + size_t(r) * size_t(E), 1, gone, pick + r * K, share + r * K);
+            });
         mixture(l, E, pick, share, more);
     }
 
@@ -505,6 +569,7 @@ struct Decoder {
             some(0, count);
         else
             rows([&](int r, int c, Arena&) { some(r, c); });
+        if (thrifty) spare(l * E, K, pick, share, m.without(l), nullptr); // then it is one layer
         order.clear();
         vague.clear();
         for (int i = 0; i < layers; i++) {
@@ -1466,6 +1531,7 @@ struct Decoder {
 
     void pass(Spill* spill, const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        thrifty = m.prefer > 0 && !direct && m.store && m.store->scarce();
         faint = direct ? m.rough : 0;
         const int L = int(m.h.layers), qp = A / R;
         if (m.feed) m.feed->start(0);

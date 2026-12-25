@@ -19,7 +19,8 @@ uint32_t checksum(const uint8_t* p, size_t n) { return crc32c(p, n); }
 // What a reader needs for packed experts.
 struct Store::Desk {
     Tight pack;
-    Map copy; // if the file is not mapped
+    Map copy;          // if the file is not mapped
+    bool left = false; // it has stopped before the end, see vain()
 };
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
@@ -159,6 +160,11 @@ void Store::want(int id) {
     if (wanted.size() == 256) wanted.erase(wanted.begin(), wanted.begin() + 128);
     wanted.push_back(id);
     work.notify_one();
+}
+
+void Store::spare(float rows) {
+    std::lock_guard<std::mutex> g(lock);
+    if (crowd) bar += .25f * (rows / float(crowd) - bar);
 }
 
 const uint8_t* Store::take(int id, bool more) {
@@ -423,9 +429,16 @@ bool Store::bring(int id, bool hold) {
     return !hold;
 }
 
+// Is it a waste of time to read the rest of this expert? It was foreseen, but no layer needs it, and others wait.
+bool Store::vain(int id) const {
+    std::lock_guard<std::mutex> g(lock);
+    return !crowd && !first.empty() && idle_wish(entry[size_t(id)]);
+}
+
 // Reads what is missing of a packed expert, the last bits only if they are wanted, and unpacks each part as soon as it is
-// there. False: it is damaged.
+// there. False: it is damaged, or it is not worth it, and `left` is set.
 bool Store::expand(int id, bool test, Desk& d) {
+    d.left = false;
     static const size_t page = size_t(sysconf(_SC_PAGESIZE));
     const ExpertFile& f = files[id];
     Entry& e = entry[size_t(id)];
@@ -467,8 +480,13 @@ bool Store::expand(int id, bool test, Desk& d) {
     if (good && !rough) {
         d.pack.head(out);
         for (int i = 0; good && i < parts / 2; i++) {
+            if ((d.left = vain(id))) break;
             wait(d.pack.begin(i), d.pack.end(i), size_t(f.most()));
             good = d.pack.unpack(i, out, test);
+        }
+        if (d.left) {
+            leave();
+            return false;
         }
         good = good && (!test || check(id, out, d.pack.plain()));
         reads.fetch_add(1, std::memory_order_relaxed);
@@ -516,7 +534,7 @@ void Store::sure(bool good) const {
 static int rank(const auto& e) { return e.wishes ? 2 : e.hope ? 1 : 0; }
 
 // Will a pass with many rows need it, and how many layers later? If three rows are expected, it does in 19 of 20 cases.
-bool Store::likely(int id) const { return rate[size_t(id)] * float(crowd) >= 3; }
+bool Store::likely(int id) const { return rate[size_t(id)] >= std::max(3 / float(crowd), bar); }
 int Store::distance(int id) const {
     const int l = id / layer;
     return l > front ? l - front : l - front + int(entry.size()) / layer;
@@ -807,11 +825,16 @@ void Store::read(Desk& own) {
                         ok = !test || check(id, p, f.bytes);
                     }
                 } catch (...) {}
-                if (!source) break;
-                source->drop(id);
+                if (source) source->drop(id);
+                if (!source || own.left) break;
                 if (!ok) source->forget(id); // it has arrived damaged
             }
             g.lock();
+            if (own.left) {
+                if (idle_wish(e)) break;
+                own.left = false; // somebody needs it now
+                continue;
+            }
             if (ok && e.rough && e.full && !stop) { // somebody has asked for the last bits in the meantime
                 ok = false;
                 e.good = true;
@@ -831,9 +854,12 @@ void Store::read(Desk& own) {
             e.state = IN;
             here++;
         } else {
-            failed = true;
-            trouble = lost;
-            if (!lost.empty()) { // its frame is free again
+            const bool left = std::exchange(own.left, false);
+            if (!left) {
+                failed = true;
+                trouble = lost;
+            }
+            if (left || !lost.empty()) { // its frame is free again
                 e.state = OUT;
                 e.rough = e.full = false;
                 frame[size_t(e.frame)].expert = -1;

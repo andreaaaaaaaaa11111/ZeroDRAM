@@ -518,6 +518,10 @@ struct Deep : Branched {
                 prefer(s, l * (E + 1), pick + r * T, true, [&](const float* v) { decide(v, s); });
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
+        if (thrifty && !f.hash)
+            spare(l * (E + 1), T, pick, share, m.without(l), [&](int r, const uint8_t* gone) {
+                choose(f, gone, line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
+            });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
         m.store->sure(!broken);
@@ -574,9 +578,10 @@ struct Deep : Branched {
                     prefer(score[r], (l + i) * (E + 1), &pick[to], false, [&](const float* v) { decide(v, score[r]); });
             }
         });
+        const int N = E + 1;
+        if (thrifty && !m.deep[size_t(l)].hash) spare(l * N, T, pick.data(), much.data(), m.without(l), nullptr); // then it is one layer
         order.clear();
         vague.clear();
-        const int N = E + 1;
         for (int i = 0; i < layers; i++) {
             hope4.assign(size_t(N), 0);
             part4.assign(size_t(N), 0);
@@ -602,6 +607,7 @@ struct Deep : Branched {
     // ------------------------------------------------------------------------------------------------ a pass
     void pass(const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        thrifty = m.prefer > 0 && !direct && m.store && m.store->scarce();
         faint = direct ? m.rough * m.d.scale : 0;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);

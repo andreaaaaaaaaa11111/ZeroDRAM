@@ -869,6 +869,7 @@ struct Hybrid : Branched {
                 for (int j = 0; j < n; j += CHUNKS) times(router, p, s, j, std::min(CHUNKS, n - j), 1, 1, second(j) + p * R, int(wb), false);
             });
             single([&](int j, Arena&) { best(j, second(j)); });
+            if (thrifty) spare(l * N, T, guess.data(), sure.data(), m.without(l), nullptr);
         }
         // A share that is just large enough may be too small in the end.
         const float least = 1.25f * m.skip;
@@ -919,6 +920,9 @@ struct Hybrid : Branched {
             share[r * T + T - 1] = vgetq_lane_f32(sigmoid(vdupq_n_f32(score[E])), 0);
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
+        if (thrifty)
+            spare(l * (E + 1), T, pick, share, m.without(l),
+                  [&](int r, const uint8_t* gone) { choose(second(r), 1, gone, pick + r * T, share + r * T); });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
         m.store->sure(!broken);
@@ -969,6 +973,7 @@ struct Hybrid : Branched {
 
     void pass(const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        thrifty = m.prefer > 0 && !direct && m.store && m.store->scarce();
         faint = direct ? m.rough : 0;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);

@@ -70,8 +70,8 @@ def parts():
 
 
 def prefers(case, path):
-    """Tokens that take the experts in memory instead of better ones: this can change their states if the memory is small,
-    but nothing else."""
+    """Tokens that take the experts in memory instead of better ones, and prompts that do without those that count little:
+    this can change their states if the memory is small, but nothing else."""
     ids = tokens(1, 100)
 
     def run(m):
@@ -84,8 +84,16 @@ def prefers(case, path):
     for memory, prefer in (0, 1), (1, 0), (1, 1), (1, 100):
         with case.subTest(prefer=prefer, memory=memory), zd.Model(path, 2, 0, memory, prefer=prefer) as m:
             many, few = run(m)
-            case.assertTrue(same(many, want[0]) and np.isfinite(few).all())
-            case.assertEqual(same(few, want[1]), not ((memory or synthetic.PACKED) and prefer))
+            case.assertTrue(np.isfinite(many).all() and np.isfinite(few).all())
+            free = not ((memory or synthetic.PACKED) and prefer)
+            case.assertEqual(same(many, want[0]), free)
+            if free:
+                case.assertTrue(same(few, want[1]))
+    # The few tokens after an exact prompt.
+    with zd.Model(path, 2, 0, 1) as m, m.session(100) as s:
+        case.assertTrue(same(s.append(ids[:40]), want[0]))
+        case.assertFalse(m.dll.zd_prefer(m.h, 1))
+        case.assertFalse(same(np.stack([s.append([t]) for t in ids[40:]]), want[1]))
     for x in -1, 101:
         with case.assertRaises(zd.Error):
             zd.Model(path, prefer=x)
@@ -581,7 +589,7 @@ class Engine(Tools):
             least = m.stats()['least']
         before = parts()
         with zd.Model(path, 2, 0, least + .3 * os.path.getsize(path)) as m, m.session(100) as s:
-            for seed in range(6):
+            for seed in range(10):
                 s.rewind(0)
                 s.append(tokens(seed, 5))
                 self.assertLessEqual(parts(), before)
