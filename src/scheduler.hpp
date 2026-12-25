@@ -112,6 +112,7 @@ public:
     void end();
 
     int context() const { return limits.context; }
+    int longest() const { return fits; } // the same without a wish: what the model and the memory allow
 
     zd_model* helper() const { return draft; }
 
@@ -199,6 +200,7 @@ private:
     zd_model* m;
     Limits limits;
     int64_t unit = 0;
+    int fits = 0; // tokens of the longest conversation
     std::vector<std::unique_ptr<Seat>> seat;
     bool less();
     uint64_t clock = 0;

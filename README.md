@@ -237,7 +237,7 @@ The C interface is [include/zerodram.h](include/zerodram.h).
   per token. It only reads; the conversations are the only thing that is written. An external or old disk is much slower.
 * **Long files take time.** Qwen4 35B reads about 240 tokens per second on the MacBook Air, and Qwen3 30B 300, so ten pages take
   about 21 or 17 seconds. The page begins with it while you write. A conversation can have 65,536 tokens with Qwen4, about 120 pages, and
-  32,768 with Qwen3.
+  32,768 with Qwen3. With a limit of 2 GB it is 12,384 with Qwen4. The chat page compresses a chat before that.
 * **Measured** on one MacBook Air and on virtual machines with Linux. The Mac has 16 GB. The limit keeps the program within 4 GB or less there,
   but a computer that has only 8 GB was not at hand. The GPU part runs on NVIDIA GPUs only, not on that of a Mac. There is no version for
   Windows. In WSL 2 the program for Linux should work, but that was not tried.

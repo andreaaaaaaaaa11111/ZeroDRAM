@@ -43,7 +43,8 @@ What is left is a buffer for experts.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models. DeepSeek V4 and Qwen4 change their states with every token, so they keep them
-  in memory. There is always room for one conversation of 8,192 tokens, and longer ones or more of them take it from the experts. The
+  in memory. There is always room for one conversation of 8,192 tokens, and longer ones or more of them take it from the experts. So a small
+  limit also decides how long a conversation can be: with Qwen4 12,384 tokens with 2 GB, 52,576 with 2.5, and all 65,536 with 3. The
   server keeps the states of conversations that wait for the next question, too, but in no more than an eighth of this memory.
 * **Long prompts borrow.** A pass with thousands of tokens needs up to 180 MB for their numbers, a pass with a single one nearly
   nothing. So this part of the limit holds experts, too. A long prompt gets it at once, and gives it back with the first new token.

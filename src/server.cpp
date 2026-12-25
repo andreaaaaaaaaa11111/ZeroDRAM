@@ -562,7 +562,8 @@ private:
                yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
                yes(h ? h->chosen : !s.memory) + trade + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
-               "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," + n("sessions", s.limits.sessions) +
+               "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," +
+               n("longest", h ? h->scheduler->longest() : 0) + "," + n("sessions", s.limits.sessions) +
                ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
                quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
                (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";

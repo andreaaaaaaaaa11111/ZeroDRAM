@@ -105,15 +105,19 @@ Scheduler::Scheduler(zd_model* model, Limits l, zd_model* small) : m(model), lim
     int64_t v[13];
     zd_info(m, v);
     unit = v[9];
-    limits.context = l.context > 0 ? int(std::min<int64_t>(l.context, v[6])) : int(v[6]);
-    need(limits.sessions > 0 && limits.sessions <= ROWS / 2 && limits.context >= 16 && limits.queue > 0,
+    fits = int(v[6]);
+    need(limits.sessions > 0 && limits.sessions <= ROWS / 2 && (!l.context || l.context >= 16) && limits.queue > 0,
          "invalid limits");
     if (draft) {
         zd_info(draft, v);
         unit += v[9];
         need(draft->h.vocab == m->h.vocab && m->text.same(draft->text), "the draft model has other tokens");
-        limits.context = int(std::min<int64_t>(limits.context, v[6]));
+        fits = int(std::min<int64_t>(fits, v[6]));
     }
+    // Conversations of files of kinds 3 and 4 never go to a temporary file. So the memory decides how long one can be.
+    if (m->shape && m->feed)
+        for (const size_t all = m->store->spare(); fits > R && m->shape->room(fits) > all;) fits = (fits - 1) / R * R;
+    limits.context = l.context ? std::min(l.context, fits) : fits;
     thread = std::thread([this] { work(); });
 }
 

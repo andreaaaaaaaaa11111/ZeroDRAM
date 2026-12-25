@@ -344,7 +344,7 @@ const WORDS = {
     ahead: 'the model reads it: {0}%', known: 'read already', advised: 'Recommended for this computer', rated: 'here about {0} tokens per second', news: 'What is new',
     full: 'The conversation is full. Start a new one, or allow longer ones in the panel of the engine.', cached: '{0} of it are the weights in the cache of the system, which takes them back when it needs room.', tokens: '{0} tokens', speed: '{0} per second', first: 'the first after {0}', found: '{0}% of the experts were in memory',
     model: 'Model', models: 'Models', none: 'No model is open', opening: 'Opening the model', opens: 'Opening {0}', inside: '{0} weights in a file of {1}', lazy: 'Only what is needed comes into memory, the rest waits on the disk', slow: 'The first answer is the slowest one', seek: 'Looking for the right experts', asked: 'Reading the question', search: 'Looking for the right passages', memory: 'Memory of the program',
-    of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
+    of: 'of {0}', limit: 'Limit', automatic: 'Automatic', nolimit: 'no limit', least: 'least {0}', fits: 'With this memory limit a conversation can have {0} tokens. A higher limit allows longer ones.', most: 'all, {0}', close: 'Close', parameters: 'Weights', file: 'File', experts: 'Experts in memory',
     maphint: 'Every row is a layer, every cell an expert. Lit: in memory. Bright: just used.', cell: 'Layer {0}, expert {1}: {2}', here: 'in memory', away: 'on the disk',
     rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', tradehint: 'Faster: it mostly uses the group of experts that is in memory already and waits less for the disk. Answers can change a bit.', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads', others: 'For other programs', othershint: 'Programs that know the interface of OpenAI can use the open model at this address.',
@@ -406,7 +406,7 @@ const WORDS = {
     ahead: 'il modello lo legge: {0}%', known: 'già letto', advised: 'Consigliato per questo computer', rated: 'qui circa {0} token al secondo', news: 'Novità',
     full: 'La conversazione è piena. Iniziane una nuova, o permetti chat più lunghe nel pannello del motore.', cached: 'Di questi, {0} sono i pesi nella cache del sistema, che se li riprende quando gli serve spazio.', tokens: '{0} token', speed: '{0} al secondo', first: 'il primo dopo {0}', found: '{0}% degli esperti era già in memoria',
     model: 'Modello', models: 'Modelli', none: 'Nessun modello aperto', opening: 'Apro il modello', opens: 'Apro {0}', inside: '{0} di pesi in un file di {1}', lazy: 'In memoria entra solo quello che serve, il resto aspetta sul disco', slow: 'La prima risposta è la più lenta', seek: 'Cerco gli esperti giusti', asked: 'Leggo la domanda', search: 'Cerco i passi giusti nel file', memory: 'Memoria del programma',
-    of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
+    of: 'di {0}', limit: 'Limite', automatic: 'Automatico', nolimit: 'nessun limite', least: 'minimo {0}', fits: 'Con questo limite di memoria una conversazione può avere {0} token. Un limite più alto ne permette di più lunghe.', most: 'tutta, {0}', close: 'Chiudi', parameters: 'Pesi', file: 'File', experts: 'Esperti in memoria',
     maphint: 'Ogni riga è uno strato, ogni cella un esperto. Accesa: in memoria. Brillante: appena usata.', cell: 'Strato {0}, esperto {1}: {2}', here: 'in memoria', away: 'sul disco',
     rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', tradehint: 'Più veloce: usa soprattutto il gruppo di esperti già in memoria e aspetta meno il disco. Le risposte possono cambiare un po’.', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread', others: 'Per altri programmi', othershint: 'I programmi che conoscono l\'interfaccia di OpenAI possono usare il modello aperto a questo indirizzo.',
@@ -1826,7 +1826,7 @@ function panel(all) {
       cut.onchange = () => change({[by]: +cut.value ? steps[cut.value] : 0});
       const place = location.origin + '/v1', copier = tool('copy', t('copy'), () => copy(place, copier));
       const n = m.note || {}, fact = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)], longest = e.settings.context;
-      const length = h('select', {'aria-label': t('context'), id: 'longest'}, ...[...new Set([10, 11, 12, 13, 14, 15, 16, 17].map(i => 2 ** i).filter(x => x < m.positions).concat(m.positions, longest))]
+      const length = h('select', {'aria-label': t('context'), id: 'longest'}, ...[...new Set([10, 11, 12, 13, 14, 15, 16, 17].map(i => 2 ** i).filter(x => x < e.settings.longest).concat(e.settings.longest, longest))]
         .sort((a, b) => a - b).map(x => h('option', {value: x}, number(x))));
       length.value = longest;
       length.onchange = () => change({context: +length.value});
@@ -1842,7 +1842,7 @@ function panel(all) {
         h('section', {}, h('h3', {}, t('rate'), h('span', {class: 'num', id: 'speed'})), h('canvas', {id: 'rate'}), h('dl', {class: 'facts', id: 'facts'})),
         h('section', {}, h('h3', {}, t('model')), h('dl', {class: 'facts'}, fact(t('parameters'), amount(m.weights)), fact(t('file'), bytes(m.bytes)), fact(t('context'), e.fixed ? number(longest) : length),
           fact(t('threads'), e.settings.threads), fact(t('kernels'), e.settings.kernels), fact(t('licence'), n.license), fact(t('origin'), n.origin && link(n.origin, n.origin.split('/').slice(-1)[0]))),
-          e.fixed && h('p', {class: 'small'}, t('fixed'))),
+          e.settings.longest < m.positions && h('p', {class: 'small'}, t('fits', number(e.settings.longest))), e.fixed && h('p', {class: 'small'}, t('fixed'))),
         h('section', {}, h('h3', {}, t('others')), h('p', {class: 'small'}, t('othershint')), h('div', {class: 'address'}, h('code', {}, place), copier)),
       ].filter(Boolean));
       if (m.experts) {

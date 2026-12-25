@@ -20,7 +20,10 @@ format with a message.
 * **Corrected:** Qwen4 sometimes read a whole chat again from the beginning, 7 to 17 seconds instead of 1 to 2. It happened after edited
   questions and other branches: of several conversations that begin alike the engine took the one with most in common, although that one
   could not go back to the place. `cached_tokens` now counts only what is really used again.
-* `POST /engine/tokens` counts the tokens of texts and conversations, for programs.
+* **Corrected:** With a limit below 3 GB a long conversation of Qwen4 ended with an error after it had been read for minutes, because its
+  states did not fit. Now the server knows how long one can be (12,384 tokens with 2 GB), says so at once, and the page compresses before.
+* `POST /engine/tokens` counts the tokens of texts and conversations, for programs. `longest` in `GET /engine`: the longest conversation that
+  the model and the memory allow.
 
 ## 3.0.1
 

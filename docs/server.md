@@ -101,12 +101,13 @@ panel of the engine if it fits. All of it happens on the page, without another m
 
 ### Long chats
 
-There is a longest conversation, 65,536 tokens for Qwen4 or about 120 pages, and a model needs time to read a long one again. So a chat that
-gets long is compressed.
+There is a longest conversation, and a model needs time to read a long one again. For Qwen4 it has 65,536 tokens, about 120 pages, and with a
+memory limit below 3 GB less: 12,384 with 2 GB. So a chat that gets long is compressed.
 
 * When 70% of the room is used and nobody waits, the model writes notes: what you want, what was decided, names, numbers, dates, code that is
-  in use, what is open. It has the chat in mind at that moment and only has to write, which takes half a minute to a minute with Qwen4. Then it
-  reads the notes and the last messages ahead, so the next answer begins as quickly as ever.
+  in use, what is open. It has the chat in mind at that moment and only has to write, which takes half a minute to a minute with Qwen4, and
+  more than three minutes with a limit of 2 GB. Then it reads the notes and the last messages ahead, so the next answer begins as quickly
+  as ever.
 * From then on it gets the notes and the last messages, whole. The page looks for each question into the older messages and the files among
   them, and puts what has to do with it next to the question, word for word. It begins with that while you write: then the first word of the
   answer came after 0.7 seconds, and after 2.3 when the question was pasted and sent at once.
@@ -158,7 +159,7 @@ And there is the engine itself:
 | address | meaning |
 | --- | --- |
 | `GET /health` | memory, sessions and work of the engine. In `memory`, `process` is what the process takes now, and `returned` what the engine has given back of its buffer because other programs needed it |
-| `GET /engine` | the same, with the model and the settings |
+| `GET /engine` | the same, with the model and the settings. `context`: the longest conversation in tokens, `longest`: the longest that the model and the memory allow |
 | `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `prefer`, `skip`, `threads`, `context`. The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |
 | `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are |
