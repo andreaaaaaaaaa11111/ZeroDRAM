@@ -605,4 +605,9 @@ experts 35 % (of which a third was waiting for the disk), n-grams 6 %.
   conversation counts that needs the least reading, and `cached_tokens` says what is really used again. It hits edited questions and several answers at once, too.
 * The fair test is a conversation written after all of this: 27 of 28 with notes and passages, 27 with the notes alone, 28 with the whole chat.
 * Known limit: with an old long file in a compressed chat the page first asks the model for words to look for. That took 7 s with Qwen3 30B.
+* **Fault, since 3.0: with a limit below 3 GB a long conversation of kind 4 failed after minutes** ("does not fit into the memory limit" at 18,900 tokens with 2 GB),
+  while the page counted on 65,536. `Scheduler::fits` is the longest that has room with four states: 8,256 tokens with 1 GB, 12,384 with 2, 52,576 with 2.5, all with 3.
+  With 2 GB in the app: 9,293 -> 2,868 tokens by itself, but the notes took 205 s, as it writes 4 to 5 tokens per second.
+* A long chat hardly slows Qwen4 down (8.59 GB): 26 to 30 tokens per second at 840 tokens, 23 to 25 at 8,800, 20 to 24 at 28,000, 19.5 to 20 at 47,000. About 20 KB per token.
+* The Intel half of the app under Rosetta gives the same answer with the real Qwen4, but it needs 35 s for what the other half does in 2.3.
 * Next: marks every 8,192 tokens or so for kind 4 (30 MB each), so an edited question far back in a long chat is not read from the beginning.
