@@ -531,44 +531,44 @@ struct Deep : Branched {
 
     // zd_prefer in a pass with many rows, for example a prompt: experts that are not in memory and count little for all rows
     // together are not read, up to a tenth of all shares for a margin of 1. The rows that wanted them take the best ones of
-    // the others. pick, given: [rows][T], the experts of the rows and their shares. drop: receives those that nobody takes, with those that
-    // are `gone` anyway. False: there are no others.
+    // the others. pick, given: [rows][T], the experts of the rows and their shares. drop: receives those that nobody takes,
+    // also those that are `gone` anyway. False: there are no others.
     bool thrifty = false;
     std::vector<uint8_t> drop;
 
     bool thin(int first, int T, const int* pick, const float* given, const uint8_t* gone) {
-        const int E = int(m.h.experts), K = int(m.h.top);
-        std::vector<float> sum(size_t(E), 0);
+        const int E = int(m.h.experts), top = int(m.h.top);
+        std::vector<float> weigh(size_t(E), 0);
         std::vector<uint8_t> must(size_t(E), 0); // a row with a result gets its experts, as the answer begins after it
         double all = 0;
         for (int r = 0; r < n; r++)
-            for (int i = r * T; i < r * T + K; i++)
+            for (int i = r * T; i < r * T + top; i++)
                 if (const size_t e = size_t(pick[i]); pick[i] >= 0) {
-                    sum[e] += given[i];
+                    weigh[e] += given[i];
                     all += double(given[i]);
                     must[e] |= line[size_t(r)].hidden != nullptr;
                 }
         std::vector<int> far;
         drop.assign(size_t(E), 0);
         for (int e = 0; e < E; e++) {
-            const bool near = m.store->near(first + e), used = sum[size_t(e)] > 0;
+            const bool near = m.store->near(first + e), used = weigh[size_t(e)] > 0;
             if (used && !near && !must[size_t(e)]) far.push_back(e);
             drop[size_t(e)] = (gone && gone[e]) || !(near || used);
         }
         std::sort(far.begin(), far.end(), [&](int a, int b) {
-            const float u = sum[size_t(a)], v = sum[size_t(b)];
+            const float u = weigh[size_t(a)], v = weigh[size_t(b)];
             return u != v ? u < v : a < b;
         });
         double left = .1 * double(m.prefer) * all;
         int64_t others = std::count(drop.begin(), drop.end(), 0);
         int last = -1;
         for (int e : far) {
-            if (others == K || (left -= double(sum[size_t(e)])) < 0) break;
+            if (others == top || (left -= double(weigh[size_t(e)])) < 0) break;
             drop[size_t(e)] = 1;
             others--;
             last = e;
         }
-        if (last >= 0) m.store->spare(float(double(sum[size_t(last)]) / all) * float(n * K));
+        if (last >= 0) m.store->spare(float(double(weigh[size_t(last)]) / all) * float(n * top));
         return last >= 0;
     }
 
