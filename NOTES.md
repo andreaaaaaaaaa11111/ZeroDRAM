@@ -635,3 +635,29 @@ All with a part of the file (45 to 65 % of the experts, `--local`), limit 6.5 GB
 * **The GPU of the Mac, second try** (`one.mm`): one 32-bit product for two inputs, 8 blocks for 32 threads, sums all right: 0.108 ms per expert against 0.170 with four
   fast cores and 0.585 with one, 0.100 with both (85 GB/s, the memory is the limit). An empty round trip takes 0.08 ms with a shared event, 0.16 without. For V4
   that is 3 to 5 % of a token, for prompts the matrix unit is faster (see above).
+
+## 3.2: a GPU beside the computer (idea of the user; Dec 25, 09:50 to 12:10)
+
+The question was how to use a GPU for a model that does not fit there without waiting for the bus all the time. Answer: move the inputs of an expert (4 KB) and its
+results (16 KB), not its weights (10 MB), and let every expert be computed where it is. Branch v33, programs in `v33/`.
+
+* **Who is on the GPU**: those with the most uses over a longer time (half-life 128 tokens and 16 x the usual share), while the memory of the computer follows the last
+  tokens (half-life 8). With both half-lives at 8, or without exchanges, the disk reads 30 to 60 % more. `tiers.cpp` with a trace of the complete V4 (768 tokens of README.it.md):
+
+  | experts in memory | on the GPU | MB from the disk per token |
+  | --- | --- | --- |
+  | 4.4 GB (limit 8) | - | 1,438 |
+  | 7.4 GB (limit 11) | - | 1,190 |
+  | 20.5 GB (limit 24) | - | 680 |
+  | 20.5 GB | 11.5 GB | 435 |
+  | 32 GB | - | 461 |
+  | 20.5 GB | 23 GB | 291 |
+  | 36 GB | 21 GB | 143 |
+
+  So a GPU with 12 GB is worth as much as 12 GB more memory. 57 % of the uses are on the GPU, 1.6 experts move per token. Hardly anything changes with the margin (1.2 to 3),
+  the half-life (64 to 256), the prior (4 to 16) or the number of moves (4 to 100 per token; 2 is a bit worse).
+* **On a real one** (NVIDIA L4, PCIe 3, 12 threads of a Xeon with 2.2 GHz, disk 0.5 GB/s; `card.py`, `warm.py`, results in `v33/results.txt`): all tests right, the
+  states of the complete V4 have the same checksum with and without the GPU. If everything a token needs is at hand: 197 ms without, 144 ms with 12 GB of the GPU, 136 ms with 21 GB.
+  So 130 ms are not experts but the rest, which the processor does alone. On a real text 1.47 s and 71 reads, all of it waiting for this slow disk.
+* The next step for PCs would be the attention on the GPU, too: 3.3 GB, and then a token takes perhaps 30 ms and the disk.
+* The units of Colab were nearly gone (1.03), so there was no time for more.
