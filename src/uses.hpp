@@ -8,13 +8,14 @@
 namespace zd {
 class Uses {
 public:
-    explicit Uses(size_t experts = 0) : v(experts) {}
+    // Old uses count half after so many single tokens.
+    explicit Uses(size_t experts = 0, float half = 8) : v(experts), half_(half) {}
 
     void add(int e, float rows) { v[size_t(e)] += unit * rows; }
 
     // A pass with so many tokens begins. New uses get larger instead of old ones smaller.
     void fade(int tokens) {
-        unit *= std::exp2(std::pow(float(tokens), .7f) / 8);
+        unit *= std::exp2(std::pow(float(tokens), .7f) / half_);
         if (unit > 1e20f) {
             for (float& x : v) x /= unit;
             unit = 1;
@@ -24,8 +25,11 @@ public:
     // Only for comparing them.
     float operator[](int e) const { return v[size_t(e)]; }
 
+    // As a number of uses.
+    float now(int e) const { return v[size_t(e)] / unit; }
+
 private:
     std::vector<float> v;
-    float unit = 1;
+    float half_, unit = 1;
 };
 } // namespace zd

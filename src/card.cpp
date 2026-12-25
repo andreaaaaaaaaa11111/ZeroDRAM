@@ -7,28 +7,39 @@ using namespace zd;
 
 namespace {
 // The library for NVIDIA GPUs lies beside this one. It is another file, because it needs the driver of the GPU.
-void* driver() {
+template <class F> F* driver(const char* name) {
     std::string path;
     if (const char* p = std::getenv("ZERODRAM_CUDA"))
         path = p;
     else {
         Dl_info here;
-        need(dladdr(reinterpret_cast<void*>(driver), &here) && here.dli_fname, "cannot find the library for the GPU");
+        need(dladdr(reinterpret_cast<void*>(helper), &here) && here.dli_fname, "cannot find the library for the GPU");
         path = here.dli_fname;
         const size_t end = path.rfind('/');
         path = (end == std::string::npos ? "./" : path.substr(0, end + 1)) + "libzerodram_cuda.so";
     }
     void* p = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!p) fail(("cannot use a GPU: " + std::string(dlerror())).c_str());
-    return p;
+    F* f = reinterpret_cast<F*>(dlsym(p, name)); // The library stays, because it cannot be unloaded safely.
+    need(f, "this library for the GPU is another version");
+    return f;
 }
 } // namespace
 
-Card::Card(zd_model& model, int number, int64_t memory)
-    : m(model), library(driver()), pool(std::clamp(m.threads, 1, 8)) {
+std::unique_ptr<Aide> zd::helper(const zd_model& m, int number, int64_t memory) {
     const Header& h = m.h;
-    const auto start = reinterpret_cast<decltype(&zd_gpu)>(dlsym(library, "zd_gpu"));
-    need(start, "this library for the GPU is another version");
+    const ExpertFile* e = m.at<ExpertFile>(h.expert);
+    std::vector<uint32_t> bytes;
+    for (int64_t i = 0; i < h.layers * (h.experts + m.shared); i++) bytes.push_back(uint32_t(e[i].room()));
+    const AideModel o{int(h.dim), int(h.hidden), int(bytes.size()), h.kind == 3, m.d.limit, bytes.data(), memory};
+    Aide* a = nullptr;
+    sure(driver<decltype(zd_aide)>("zd_aide")(&o, number, &a));
+    return std::unique_ptr<Aide>(a);
+}
+
+Card::Card(zd_model& model, int number, int64_t memory) : m(model), pool(std::clamp(m.threads, 1, 8)) {
+    const Header& h = m.h;
+    const auto start = driver<decltype(zd_gpu)>("zd_gpu");
     const int G = int(h.kv), S = m.hd / 4;
     const auto matrix = [](const Matrix& w) {
         return GpuMatrix{w.t.grid, w.t.k, w.t.panels, w.unit, w.base};
@@ -93,7 +104,7 @@ Card::Card(zd_model& model, int number, int64_t memory)
     for (int64_t i = 0; i < h.vocab; i++) tokens[m.where[i]] = uint32_t(i);
 }
 
-Card::~Card() { delete gpu; } // The library stays, because it cannot be unloaded safely.
+Card::~Card() { delete gpu; }
 
 // One thread copies less than a third of what the GPU can receive in the same time.
 void Card::fetch(int e, uint8_t* to) {

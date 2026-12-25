@@ -8,6 +8,7 @@
 #include "gpu.hpp"
 #include "uses.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -341,18 +342,24 @@ __device__ void multiply(const byte* p, int inputs, const word* x, int wide, con
 enum { SET, ADD, GATE }; // what happens with the results
 
 // The numbers of a column for N rows as FP32: times the scales of row and column, plus the bias of the column. GATE: 16
-// hidden units, silu(gate)*up-mean, from 16 columns each.
+// hidden units, silu(gate)*up*size-mean, from 16 columns each. With sizes the gate and what it multiplies have a limit.
 template <int USE>
 __device__ inline void finish(const byte* p, float unit, float base, const int* v, int rows, const float* scale,
-                              const half* halves, const float* mean, float* out, size_t stride) {
+                              const half* halves, const float* mean, float* out, size_t stride, const half* size = nullptr,
+                              float limit = 0) {
     const int t = threadIdx.x;
     const half* side = reinterpret_cast<const half*>(p) - 2 * R;
     const float s = __half2float(side[t]) * unit, b = __half2float(side[R + t]) * base;
     for (int r = 0; r < rows; r++, out += stride) {
         const float f = fmaf(float(v[r]), scale[r] * s, b);
         if constexpr (USE == GATE) {
-            const float up = __shfl_sync(~0u, f, (t + 16) % 32);
-            if (t < 16) out[t] = f * sigmoid(f) * up - (mean ? mean[t] : __half2float(halves[t]));
+            float gate = f, up = __shfl_sync(~0u, f, (t + 16) % 32);
+            if (t >= 16) continue;
+            if (size) {
+                gate = fminf(gate, limit);
+                up = fmaxf(fminf(up, limit), -limit) * __half2float(size[t]);
+            }
+            out[t] = gate * sigmoid(gate) * up - (mean ? mean[t] : __half2float(halves[t]));
         } else
             out[t] = USE == ADD ? out[t] + f : f;
     }
@@ -385,11 +392,13 @@ struct Group { // rows that use an expert
 };
 
 // A record for every expert: places of the panels of both matrices, unit and base of both, means of the hidden units in
-// half precision.
+// half precision, and perhaps their sizes.
 struct Experts {
     const byte* pool;
     const word* record;
     int words, panels[2], inputs[2];
+    bool sized;
+    float limit;
 };
 
 // Block: a panel of matrix PART (x) for a group (y).
@@ -402,12 +411,13 @@ __global__ void expert(Experts e, const Group* group, Codes in, float* out, int 
     const word* record = e.record + size_t(g.expert) * e.words;
     const byte* at = e.pool + size_t(record[(PART ? e.panels[0] : 0) + p]) * 16;
     const float* unit = reinterpret_cast<const float*>(record + P);
+    const half* mean = reinterpret_cast<const half*>(unit + 4) + p * 16;
     int v[N];
     multiply<N>(at, e.inputs[PART], in.code + column, in.wide, in.zero + column, g.count, room, v);
     if (threadIdx.x < R)
-        finish<PART ? SET : GATE>(at, unit[PART], unit[2 + PART], v, g.count, in.scale + column,
-                                  reinterpret_cast<const half*>(unit + 4) + p * 16, nullptr,
-                                  out + size_t(g.first) * stride + p * (PART ? R : 16), stride);
+        finish<PART ? SET : GATE>(at, unit[PART], unit[2 + PART], v, g.count, in.scale + column, mean, nullptr,
+                                  out + size_t(g.first) * stride + p * (PART ? R : 16), stride,
+                                  e.sized ? mean + e.inputs[1] : nullptr, e.limit);
 }
 
 // The best experts of every row by their number, and their shares. Those with a share below `least` get the number -1 and
@@ -456,6 +466,18 @@ __global__ void gather(Codes from, const int* row, int slots, int groups, Codes 
     if (blockIdx.y) return;
     to.scale[i] = from.scale[r];
     to.zero[i] = from.zero[r];
+}
+
+// The same from rows as the computer has them: from [rows][inputs/4], with their scales and zero points.
+__global__ void deal(const word* from, const float* scale, const int* zero, const int* row, int slots, int groups, Codes to) {
+    const int i = blockIdx.x * T + threadIdx.x;
+    if (i >= slots || row[i] < 0) return;
+    const int r = row[i];
+    for (int g = blockIdx.y * 16; g < min(groups, int(blockIdx.y) * 16 + 16); g++)
+        to.code[size_t(g) * to.wide + i] = from[size_t(r) * groups + g];
+    if (blockIdx.y) return;
+    to.scale[i] = scale[r];
+    to.zero[i] = zero[r];
 }
 
 // ----------------------------------------------------------------------------------------------------------- attention
@@ -783,7 +805,96 @@ struct Pinned { // of the computer, for copies
     }
 };
 
-class Device final : public Gpu {
+struct Stream {
+    cudaStream_t s = nullptr;
+
+    ~Stream() {
+        if (s) cudaStreamDestroy(s);
+    }
+};
+
+// Reaches a GPU with this number.
+class Worker {
+protected:
+    int number;
+    std::string title;
+    Stream stream;
+
+    explicit Worker(int device) : number(device) {
+        int count = 0;
+        if (cudaGetDeviceCount(&count) != cudaSuccess || count <= device)
+            throw std::runtime_error("there is no NVIDIA GPU with this number, or no driver for it");
+        check(cudaSetDevice(device));
+        cudaDeviceProp info;
+        check(cudaGetDeviceProperties(&info, device));
+        title = std::string("cuda (") + info.name + ")";
+        check(cudaStreamCreate(&stream.s));
+    }
+
+    // Memory that this program can use.
+    static size_t free_memory() {
+        size_t left, all;
+        check(cudaMemGetInfo(&left, &all));
+        return left - std::min(left / 16, size_t(512) << 20); // other programs need some, too
+    }
+
+    template <class Fn> const char* guard(Fn&& f) const {
+        try {
+            check(cudaSetDevice(number));
+            f();
+            return nullptr;
+        } catch (const std::exception& e) {
+            static thread_local std::string message;
+            message = e.what();
+            return message.c_str();
+        }
+    }
+
+    template <class... A, class... B> void launch(void (*kernel)(A...), int x, int y, int threads, const B&... b) {
+#ifdef ZD_EMULATE
+        emulate(x, y, threads, [&] { kernel(A(b)...); });
+#else
+        kernel<<<dim3(unsigned(x), unsigned(y)), unsigned(threads), 0, stream.s>>>(A(b)...);
+        check(cudaGetLastError());
+#endif
+    }
+
+    void up(void* to, const void* from, size_t n) {
+        check(cudaMemcpyAsync(to, from, n, cudaMemcpyHostToDevice, stream.s));
+    }
+
+    void down(void* to, const void* from, size_t n) {
+        check(cudaMemcpyAsync(to, from, n, cudaMemcpyDeviceToHost, stream.s));
+    }
+};
+
+// An expert as the file has it, see struct ExpertHead: units and bases, means and perhaps sizes, places of the panels.
+struct Laid {
+    const byte* p;
+    size_t bytes, head;
+    int panels;
+    const word* at;
+
+    Laid(const byte* b, size_t size, int dim, int hidden, bool sized)
+        : p(b), bytes(size), head(size_t(16 + (sized ? 4 : 2) * hidden)), panels((2 * hidden + dim) / R),
+          at(reinterpret_cast<const word*>(b + head)) {}
+
+    size_t start(int i) const { return i < panels ? size_t(at[i]) * 16 - 128 : bytes; }
+
+    // The panels from i on that fit into `room` bytes: the one after them.
+    int end(int i, size_t room) const {
+        int q = i + 1;
+        while (q < panels && start(q + 1) - start(i) <= room) q++;
+        return start(q) - start(i) <= room ? q : i;
+    }
+
+    // Those from i to q lie at this place of the pool now.
+    void place(word* record, int i, int q, size_t to) const {
+        for (int j = i; j < q; j++) record[j] = word((to + start(j) + 128 - start(i)) / 16);
+    }
+};
+
+class Device final : public Gpu, Worker {
 public:
     Device(const GpuModel& model, int device);
     ~Device() override;
@@ -862,42 +973,6 @@ private:
         }
     };
 
-    struct Stream {
-        cudaStream_t s = nullptr;
-
-        ~Stream() {
-            if (s) cudaStreamDestroy(s);
-        }
-    };
-
-    template <class Fn> const char* guard(Fn&& f) {
-        try {
-            check(cudaSetDevice(number));
-            f();
-            return nullptr;
-        } catch (const std::exception& e) {
-            message = e.what();
-            return message.c_str();
-        }
-    }
-
-    template <class... A, class... B> void launch(void (*kernel)(A...), int x, int y, int threads, const B&... b) {
-#ifdef ZD_EMULATE
-        emulate(x, y, threads, [&] { kernel(A(b)...); });
-#else
-        kernel<<<dim3(unsigned(x), unsigned(y)), unsigned(threads), 0, stream.s>>>(A(b)...);
-        check(cudaGetLastError());
-#endif
-    }
-
-    void up(void* to, const void* from, size_t n) {
-        check(cudaMemcpyAsync(to, from, n, cudaMemcpyHostToDevice, stream.s));
-    }
-
-    void down(void* to, const void* from, size_t n) {
-        check(cudaMemcpyAsync(to, from, n, cudaMemcpyDeviceToHost, stream.s));
-    }
-
     void wait() {
         check(cudaStreamSynchronize(stream.s));
         sent = 0;
@@ -939,9 +1014,7 @@ private:
     void run(int count, const Group* group, int slots, int N);
 
     GpuModel m;
-    int number, most = 0;
-    std::string title, message;
-    Stream stream;
+    int most = 0;
     size_t used = 0, size_ = 0; // bytes of a chunk
     int D, M, H, G, A, W, E, K; // as in the engine. A: dimensions of all heads, W: of a row with keys and values
 
@@ -993,15 +1066,7 @@ template <class U> void spot(U*& p, size_t& at, byte* base, size_t n) {
     at += (n * sizeof(U) + 255) / 256 * 256;
 }
 
-Device::Device(const GpuModel& model, int device) : m(model), number(device) {
-    int count = 0;
-    if (cudaGetDeviceCount(&count) != cudaSuccess || count <= device)
-        throw std::runtime_error("there is no NVIDIA GPU with this number, or no driver for it");
-    check(cudaSetDevice(device));
-    cudaDeviceProp info;
-    check(cudaGetDeviceProperties(&info, device));
-    title = std::string("cuda (") + info.name + ")";
-    check(cudaStreamCreate(&stream.s));
+Device::Device(const GpuModel& model, int device) : Worker(device), m(model) {
     for (Stage& s : stage) check(cudaEventCreateWithFlags(&s.done, cudaEventDisableTiming));
     D = m.dim;
     M = m.hidden;
@@ -1011,9 +1076,7 @@ Device::Device(const GpuModel& model, int device) : m(model), number(device) {
     W = A + 2 * G * m.head;
     E = m.experts;
     K = m.top;
-    size_t left, all;
-    check(cudaMemGetInfo(&left, &all));
-    const size_t space = left - std::min(left / 16, size_t(512) << 20); // other programs need some, too
+    const size_t space = free_memory();
     size_t limit = m.memory ? std::min(space, size_t(m.memory)) : space;
 
     // The dense weights, as they are in the file.
@@ -1216,29 +1279,24 @@ void Device::bring(int id) {
     s.busy = false;
     const size_t bytes = m.bytes[id];
     m.fetch(m.self, id, b);
-    // As in struct ExpertHead: units and bases, means, places.
-    const int P = (2 * M + D) / R;
-    const word* at = reinterpret_cast<const word*>(b + 16 + 2 * M);
+    const Laid from(b, bytes, D, M, false);
     std::vector<word> record(static_cast<size_t>(words));
-    const auto start = [&](int p) { return p < P ? size_t(at[p]) * 16 - 128 : bytes; };
     e.chunks = 0;
     try {
-        for (int p = 0; p < P;) {
-            int q = p + 1;
-            while (q < P && start(q + 1) - start(p) <= size_) q++;
-            if (e.chunks == PARTS || start(q) - start(p) > size_) throw std::runtime_error("an expert is too large");
+        for (int p = 0, q; p < from.panels; p = q) {
+            q = from.end(p, size_);
+            if (e.chunks == PARTS || q == p) throw std::runtime_error("an expert is too large");
             const word c = chunk();
             e.chunk[e.chunks++] = c;
-            up(pool.p + size_t(c) * size_, b + start(p), start(q) - start(p));
-            for (int i = p; i < q; i++) record[size_t(i)] = word((size_t(c) * size_ + start(i) + 128 - start(p)) / 16);
-            p = q;
+            up(pool.p + size_t(c) * size_, b + from.start(p), from.start(q) - from.start(p));
+            from.place(record.data(), p, q, size_t(c) * size_);
         }
     } catch (...) {
         free_.insert(free_.end(), e.chunk, e.chunk + e.chunks);
         e.chunks = 0;
         throw;
     }
-    std::memcpy(&record[size_t(P)], b, size_t(16 + 2 * M));
+    std::memcpy(&record[size_t(from.panels)], b, from.head);
     // The head of the expert is not needed any more.
     std::memcpy(b, record.data(), size_t(words) * 4);
     up(records.p + size_t(id) * size_t(words) * 4, b, size_t(words) * 4);
@@ -1382,7 +1440,7 @@ void Device::crowd(int l, int n) {
 // Both products of some groups, whose results go to the first `slots` places. N: rows of a block. 0: the groups have one row
 // each, and its inputs are those of the layer.
 void Device::run(int count, const Group* group, int slots, int N) {
-    const Experts e{pool.p, reinterpret_cast<const word*>(records.p), words, {2 * M / R, D / R}, {D, M}};
+    const Experts e{pool.p, reinterpret_cast<const word*>(records.p), words, {2 * M / R, D / R}, {D, M}, false, 0};
     const Codes& from = N ? mine : in;
     if (N > 1)
         launch(expert<8, 0>, e.panels[0], count, 32, e, group, from, units, M);
@@ -1509,15 +1567,215 @@ const char* Device::select(const int8_t* digits, const GpuQuery* query, int rows
         }
     });
 }
-} // namespace
 
-extern "C" const char* zd_gpu(const GpuModel* m, int device, Gpu** out) {
+// ----------------------------------------------------------------------------------- some experts for a computer, see Aide
+class Helper final : public Aide, Worker {
+public:
+    Helper(const AideModel& model, int device)
+        : Worker(device), m(model), sizes(m.bytes, m.bytes + m.count), D(m.dim), M(m.hidden) {
+        m.bytes = sizes.data();
+        check(cudaStreamCreate(&road.s));
+        size_t largest = 0;
+        for (int e = 0; e < m.count; e++) largest = std::max(largest, size_t(m.bytes[e]));
+        // Chunks: a panel with 13 bits per weight has to fit.
+        widest = size_t(std::max(D, M)) * 60;
+        size_ = (std::max({4 * widest, size_t(1) << 18}) + 255) / 256 * 256;
+        words = (2 * M + D) / R + 4 + (m.sized ? M : M / 2);
+        const size_t space = free_memory(), list = size_t(m.count) * size_t(words) * 4;
+        const auto fixed = [&](size_t limit) { // everything besides the experts. More rows at once need more
+            int n = 2048;
+            while (n > 256 && list + plan(n, nullptr) > limit / 8) n /= 2;
+            return list + plan(n, nullptr);
+        };
+        const size_t least = fixed(0) + 8 * parts(largest) * size_, limit = m.memory ? std::max(least, size_t(m.memory)) : space;
+        if (space < least) throw std::runtime_error("the GPU does not have enough free memory for experts");
+        used = fixed(std::min(limit, space));
+        work = Memory(used - list);
+        plan(most_, work.p);
+        records = Memory(list);
+        size_t all = 0;
+        for (int e = 0; e < m.count; e++) all += parts(m.bytes[e]);
+        const size_t chunks = std::min((std::min(limit, space) - used) / size_, all);
+        pool = Memory(chunks * size_);
+        used += chunks * size_;
+        for (size_t i = chunks; i--;) free_.push_back(word(i));
+        there.resize(size_t(m.count));
+        outbox = Pinned(sent);
+        inbox = Pinned(size_t(most_) * size_t(D) * 4);
+        stage = Pinned(largest + size_t(words) * 4);
+    }
+
+    ~Helper() override {
+        for (const Stream* s : {&stream, &road})
+            if (s->s) cudaStreamSynchronize(s->s);
+    }
+
+    const char* name() override { return title.c_str(); }
+
+    int most() override { return most_; }
+
+    void stats(int64_t out[2]) override {
+        out[0] = int64_t(used);
+        out[1] = here;
+    }
+
+    bool fits(int id) override { return parts(m.bytes[id]) <= free_.size(); }
+
+    const char* bring(int id, const byte* p) override {
+        return guard([&] {
+            const Laid from(p, m.bytes[id], D, M, m.sized);
+            const auto send = [&](void* to, const void* b, size_t n) {
+                check(cudaMemcpyAsync(to, b, n, cudaMemcpyHostToDevice, road.s));
+            };
+            std::vector<word>& its = there[size_t(id)];
+            word* const record = reinterpret_cast<word*>(stage.p);
+            byte* const copy = stage.p + size_t(words) * 4;
+            try {
+                for (int i = 0, q; i < from.panels; i = q) {
+                    q = from.end(i, size_);
+                    if (q == i || free_.empty()) throw std::runtime_error("the memory of the GPU is full");
+                    const size_t c = free_.back(), at = from.start(i), n = from.start(q) - at;
+                    its.push_back(word(c));
+                    free_.pop_back();
+                    std::memcpy(copy + at, p + at, n);
+                    send(pool.p + c * size_, copy + at, n);
+                    from.place(record, i, q, c * size_);
+                }
+                std::memcpy(record + from.panels, p, from.head);
+                send(records.p + size_t(id) * size_t(words) * 4, record, size_t(words) * 4);
+                check(cudaStreamSynchronize(road.s));
+            } catch (...) {
+                cudaStreamSynchronize(road.s);
+                drop(id);
+                throw;
+            }
+            here++;
+        });
+    }
+
+    void drop(int id) override {
+        std::vector<word>& its = there[size_t(id)];
+        here -= !its.empty();
+        free_.insert(free_.end(), its.begin(), its.end());
+        its.clear();
+    }
+
+    const char* start(const byte* codes, const float* scale, const int32_t* zero, int rows, AideJob* job, int jobs) override {
+        return guard([&] {
+            int all = 0, eights = 0;
+            for (const AideJob* j = job; j < job + jobs; j++) all += j->count, eights += (j->count + 7) / 8;
+            const int N = 2 * eights < all ? 8 : 1; // rows of a block. Blocks that are nearly empty are not worth it
+            int places = 0, groups = 0, count = 0;
+            const Input to = lay(outbox.p), its = lay(input);
+            number_.assign(size_t(rows), -1); // only the rows that somebody needs go there
+            const auto send = [&](int row) {
+                int& n = number_[size_t(row)];
+                if (n < 0) {
+                    n = count++;
+                    to.scale[n] = scale[row];
+                    to.zero[n] = zero[row];
+                    std::memcpy(to.code + size_t(n) * size_t(D / 4), codes + size_t(row) * size_t(D), size_t(D));
+                }
+                return n;
+            };
+            for (AideJob* j = job; j < job + jobs; j++) {
+                j->place = places;
+                const int c = (j->count + N - 1) / N * N;
+                if (places + c > most_) throw std::runtime_error("too many rows for the GPU");
+                for (int k = 0; k < c; k++) to.row[places + k] = k < j->count ? send(j->row[k]) : -1;
+                for (int k = 0; k < c; k += N) to.group[groups++] = {j->expert, places + k, std::min(N, j->count - k), places + k};
+                places += c;
+            }
+            up(input, outbox.p, size_t(reinterpret_cast<byte*>(to.code) - outbox.p) + size_t(count) * size_t(D));
+            launch(deal, (places + T - 1) / T, (D / 4 + 15) / 16, T, its.code, its.scale, its.zero, its.row, places, D / 4, mine);
+            const Experts e{pool.p, reinterpret_cast<const word*>(records.p), words, {2 * M / R, D / R}, {D, M}, m.sized, m.limit};
+            if (N > 1)
+                launch(expert<8, 0>, e.panels[0], groups, 32, e, its.group, mine, units, M);
+            else
+                launch(expert<1, 0>, e.panels[0], groups, T, e, its.group, mine, units, M);
+            launch(quantise, places, 1, T, units, M, M, nullptr, nullptr, inner);
+            if (N > 1)
+                launch(expert<8, 1>, e.panels[1], groups, 32, e, its.group, inner, results, D);
+            else
+                launch(expert<1, 1>, e.panels[1], groups, T, e, its.group, inner, results, D);
+            down(inbox.p, results, size_t(places) * size_t(D) * 4);
+        });
+    }
+
+    const char* finish(const float** out) override {
+        *out = reinterpret_cast<const float*>(inbox.p);
+        return guard([&] { check(cudaStreamSynchronize(stream.s)); });
+    }
+
+private:
+    struct Input { // of a call, one after the other. The codes are the last ones
+        int* row;
+        Group* group;
+        float* scale;
+        int* zero;
+        word* code;
+    };
+
+    size_t parts(size_t bytes) const { return bytes / (size_ - widest) + 1; } // so many chunks are enough for an expert
+
+    Input lay(byte* p) {
+        Input o;
+        size_t at = 0;
+        spot(o.row, at, p, size_t(most_));
+        spot(o.group, at, p, size_t(most_));
+        spot(o.scale, at, p, size_t(most_));
+        spot(o.zero, at, p, size_t(most_));
+        spot(o.code, at, p, size_t(most_) * size_t(D / 4));
+        sent = at;
+        return o;
+    }
+
+    // Working space for so many places, from p on. Returns its size.
+    size_t plan(int n, byte* p) {
+        size_t at = 0;
+        const auto codes = [&](Codes& c, int inputs) {
+            c.wide = n;
+            spot(c.code, at, p, size_t(inputs / 4) * size_t(n));
+            spot(c.scale, at, p, size_t(n));
+            spot(c.zero, at, p, size_t(n));
+        };
+        most_ = n;
+        lay(nullptr);
+        spot(input, at, p, sent);
+        codes(mine, D);
+        spot(units, at, p, size_t(n) * size_t(M));
+        codes(inner, M);
+        spot(results, at, p, size_t(n) * size_t(D));
+        return at;
+    }
+
+    AideModel m;
+    std::vector<uint32_t> sizes; // its bytes
+    int D, M, most_ = 0, words = 0;
+    Stream road; // for experts that come while the others are used
+    size_t size_ = 0, widest = 0, used = 0, sent = 0; // bytes of a chunk, of a panel at most, in use, of the inputs
+    Memory work, records, pool;
+    Pinned outbox, inbox, stage;
+    std::vector<int> number_; // of a row among those that are sent, or -1
+    std::vector<word> free_;
+    std::vector<std::vector<word>> there; // chunks of every expert
+    std::atomic<int> here{0};
+    byte* input = nullptr;
+    Codes mine{}, inner{};
+    float *units = nullptr, *results = nullptr;
+};
+
+template <class U, class Model, class Base> const char* made(const Model* m, int device, Base** out) {
     static std::string message;
     try {
-        *out = new Device(*m, device);
+        *out = new U(*m, device);
         return nullptr;
     } catch (const std::exception& e) {
         message = e.what();
         return message.c_str();
     }
 }
+} // namespace
+
+extern "C" const char* zd_gpu(const GpuModel* m, int device, Gpu** out) { return made<Device>(m, device, out); }
+extern "C" const char* zd_aide(const AideModel* m, int device, Aide** out) { return made<Helper>(m, device, out); }

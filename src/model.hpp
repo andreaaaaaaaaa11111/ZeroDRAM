@@ -173,6 +173,7 @@ class Spill;
 class Store;
 struct HistoryShape;
 class Card;
+struct Aide;
 
 // Panels of a matrix that lie in one piece of the file.
 struct Part {
@@ -377,6 +378,7 @@ struct zd_model {
     zd::Matrix first{}; // large models: the token table of the input, if it is another one. It stays in the file
     zd::Index seat;
     int hd = zd::HD;                  // dimensions of a head
+    std::unique_ptr<zd::Aide> aide;   // some of the experts, on a GPU
     std::unique_ptr<zd::Store> store; // the experts
     std::unique_ptr<zd::Codes> codes;
     zd::GuessFile guesses{};
@@ -449,7 +451,7 @@ struct zd_model {
     void enter(int layer);
     // Makes the sines and cosines of these positions available.
     void reach(int positions);
-    // graphics: the weights will be on a GPU, so only experts stay in memory.
+    // graphics: a GPU will compute. If it has all weights, files of kind 2, only experts stay in memory.
     void open(const char* path, int64_t memory, bool graphics = false);
     zd_model();
     ~zd_model();

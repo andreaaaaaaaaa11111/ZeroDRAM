@@ -498,7 +498,7 @@ struct Deep : Branched {
     void experts(int l) {
         DeepLayer& f = m.deep[size_t(l)];
         const int E = int(m.h.experts), T = slots;
-        copied = plain;
+        copied = kept();
         begin(f, 1);
         copied = false;
         float* score = reinterpret_cast<float*>(extra);

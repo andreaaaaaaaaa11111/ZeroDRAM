@@ -9,6 +9,9 @@ inline void sure(const char* error) {
     if (error) fail(error);
 }
 
+// Some experts on a GPU, for a model that the computer runs itself.
+std::unique_ptr<Aide> helper(const zd_model& m, int number, int64_t memory);
+
 // One caller at a time, see zd_model::pass.
 class Card {
 public:
@@ -27,7 +30,6 @@ private:
     void fetch(int expert, uint8_t* to);
 
     zd_model& m;
-    void* library;
     Gpu* gpu = nullptr;
     std::vector<uint32_t> bytes, tokens;
     Pool pool; // for copies

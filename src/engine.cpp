@@ -460,12 +460,12 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     }
     least = space(threads);
     if (source) {
-        need(!graphics, "a GPU needs the complete file, and the download has only begun");
+        need(!graphics || shared, "a GPU needs the complete file, and the download has only begun");
         need(E, "the download of this model has only begun");
         if (!memory) memory = h.bytes + h.bytes / 4 + 2 * least; // room for everything, but not as a mapping
     }
-    // Packed experts cannot be used where they lie in the file.
-    if (h.storage && large && !memory) {
+    // Packed experts cannot be used where they lie in the file, and those that go to a GPU leave the memory.
+    if (((h.storage && large) || (graphics && shared)) && !memory) {
         const int64_t all = int64_t(sysconf(_SC_PHYS_PAGES)) * sysconf(_SC_PAGESIZE);
         memory = std::min(2 * h.bytes, all / 4 * 3) + 2 * least;
     }
@@ -871,7 +871,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
             batch *= 2;
             slots = 4;
         }
-        const double share = graphics ? 0 : std::max(0., double(memory - least) / sum);
+        const double share = graphics && !shared ? 0 : std::max(0., double(memory - least) / sum);
         // Evenly spread, so reading overlaps with computing.
         for (size_t i = 0; i < piece.size(); i++) {
             const size_t n = room(piece[i]);
@@ -1055,8 +1055,10 @@ zd_model* open_model(const char* path, int threads, int flags, int64_t memory, i
         m->fault = flags & ZD_FAULT;
         m->isa = flags & ZD_SCALAR ? scalar_isa() : flags & ZD_NEON || !sme_isa() ? neon_isa() : sme_isa();
         m->open(path, memory, gpu >= 0);
-        if (gpu >= 0) {
-            need(m->h.kind < 3, "this model does not run on a GPU yet");
+        if (gpu >= 0 && m->shared) {
+            m->aide = helper(*m, gpu, gpu_memory);
+            m->store->share(*m->aide);
+        } else if (gpu >= 0) {
             need(m->h.kind == 2, "only files of large models can use a GPU");
             m->card.reset(new Card(*m, gpu, gpu_memory));
             m->batch = (*m->card)->rows();
@@ -1166,7 +1168,7 @@ int zd_info(const zd_model* m, int64_t* o) {
     return 0;
 }
 
-const char* zd_tier(const zd_model* m) { return m->card ? (*m->card)->name() : m->isa->name; }
+const char* zd_tier(const zd_model* m) { return m->card ? (*m->card)->name() : m->aide ? m->aide->name() : m->isa->name; }
 
 zd_session* zd_session_open(zd_model* m, int cap) {
     zd_session* s = nullptr;
@@ -1558,6 +1560,12 @@ int zd_stats(zd_model* m, int64_t* o) {
         o[8] = v[2];
         o[10] = v[0];
         o[11] = v[3];
+    }
+    if (m->aide) {
+        int64_t v[2];
+        m->aide->stats(v);
+        o[10] = v[0];
+        o[11] = m->store->lifted();
     }
     std::lock_guard<std::mutex> g(m->lock);
     o[0] = m->h.bytes;

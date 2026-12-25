@@ -11,8 +11,12 @@
 // The experts of files with storage 1 are packed. They always get copies: who reads one unpacks its first parts while the
 // others are on their way. An expert that counts little for a token can do without the last bits of its weights, if it is not
 // in memory (zd_rough): then a third less is read. They follow when it counts more for another token.
+//
+// The memory of a GPU can hold experts besides the buffer. Those that are used most over a longer time move there and are
+// computed there, and the buffer has room for others.
 #pragma once
 #include "feed.hpp"
+#include "gpu.hpp"
 #include "model.hpp"
 #include "source.hpp"
 #include "tight.hpp"
@@ -47,8 +51,14 @@ public:
     bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
-    // The same if it is on its way.
+    // The same if it is on its way, or on the GPU.
     bool near(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) >= COMING; }
+    // Is it on the GPU? This does not change between plan() and release(), which says that the pass has its results.
+    bool far(int e) const { return entry[size_t(e)].state.load(std::memory_order_relaxed) == FAR; }
+    void release(int e);
+    // From now on experts move to this GPU.
+    void share(Aide&);
+    int64_t lifted() const { return lifts.load(std::memory_order_relaxed); } // so many so far
     // A pass does without this expert, see zd_prefer. It may come when there is nothing else to read.
     void want(int e);
     // In a pass with many rows those that are needed by so few of them are not worth a read.
@@ -116,7 +126,7 @@ public:
     }
 
 private:
-    enum State : uint8_t { OUT, QUEUED, COMING, IN };
+    enum State : uint8_t { OUT, QUEUED, COMING, IN, FAR };
 
     struct Entry {
         std::atomic<State> state{OUT};
@@ -181,6 +191,8 @@ private:
     bool next(int& id, bool& extra);
     bool ahead(int& id);
     void read(Desk&);
+    float value(int id) const;
+    void lift();
 
     const std::shared_ptr<Source> source;
     int file;
@@ -244,5 +256,15 @@ private:
     std::string trouble; // the reason if it is the network: the next pass may try again
     std::vector<std::unique_ptr<Desk>> desk;
     std::vector<std::thread> reader;
+    // For the GPU.
+    Aide* aide = nullptr;
+    Uses steady;               // like `use`, with a longer memory
+    std::vector<float> normal; // the share of the tokens of any text that take an expert
+    int moves = 0;             // so many experts may be exchanged now, a few for every pass
+    bool cramped = false;      // it has no more room
+    std::string lame;          // why it does not work any more
+    std::atomic<int64_t> lifts{0};
+    std::condition_variable news;
+    std::thread mover;
 };
 } // namespace zd

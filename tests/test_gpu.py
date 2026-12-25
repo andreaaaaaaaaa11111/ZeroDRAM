@@ -10,8 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
+import hybrids
+import synthetic
 import zerodram as zd
 from synthetic import SHAPES
+from test_deep import history
 from test_engine import VOCAB, Tools, results, same, tokens
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,6 +119,42 @@ class Gpu(Tools):
             self.assertEqual(len(some[-1]), 0)
             some.pop(0).close()
             self.assertTrue(same(some[-1].append(ids), want))
+
+
+class SomeExperts(unittest.TestCase):
+    """The computer runs a model, and the GPU has the experts that are used most (files of kinds 3 and 4)."""
+    SHAPES = (dict(hidden=64, positions=2048), dict(dim=256, hidden=320, experts=64, top=6, layers=3))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def test_same_bits(self):
+        """Wherever an expert is, and also while they are exchanged."""
+        for kind, make in (('deep', synthetic.deep), ('hybrid', hybrids.hybrid)):
+            path = Path(self.folder.name) / f'{kind}.zdram'
+            make(path, 9, positions=2048, calm=True)
+            ids = tokens(9, 700)
+            with zd.Model(path, 3) as m, m.session(700) as s:
+                want = np.concatenate([zd.run([(s, ids[i:i + 100])])[0] for i in range(0, 700, 100)])
+            with zd.Model(path, 1, 0, 1, gpu=0, gpu_memory=1) as m:
+                least, all_ = m.stats()['gpu'], (m.experts + 1) * m.layers
+            for number, (memory, more) in enumerate(((0, None), (1, None), (0, 0), (1, 0), (1, all_ // 2))):
+                limit = 0 if more is None else least + more * CHUNK
+                with self.subTest(kind=kind, memory=memory, more=more), \
+                        zd.Model(path, 1 + number % 3, 0, memory, gpu=0, gpu_memory=limit) as m:
+                    self.assertIn('cuda', m.tier)
+                    history(self, m, ids, want, np.random.default_rng(number), 2 if memory else 5)
+                    count = m.stats()['experts_copied']
+                    self.assertGreater(count, 7)
+                    if more is None:
+                        self.assertLessEqual(count, all_)
+                    else:
+                        self.assertLessEqual(m.stats()['gpu'], limit)
 
 
 if __name__ == '__main__':

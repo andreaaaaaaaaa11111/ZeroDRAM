@@ -22,6 +22,13 @@ int64_t file_size(const std::string& path) {
     Source::Now now; // it is still on its way
     return Source::look(path, now) && now.ready() ? now.bytes : 0;
 }
+
+// Do all weights go to a GPU? Only those of large models do, the newer ones leave it a part of their experts.
+bool travels(const std::string& path) {
+    Header h{};
+    std::ifstream f(path, std::ios::binary);
+    return f.read(reinterpret_cast<char*>(&h), sizeof h) && h.kind == 2;
+}
 } // namespace
 
 const char* const KIND_NAME[5] = {"exact", "compact", "large", "deep", "hybrid"};
@@ -33,7 +40,7 @@ int64_t installed() {
 
 Host::Host(const Settings& s, int talks) : settings(s) {
     Settings& a = settings;
-    if (const int64_t half = installed() / 2; !a.memory && a.gpu < 0 && half && file_size(a.model) > half) {
+    if (const int64_t half = installed() / 2; !a.memory && half && file_size(a.model) > half && (a.gpu < 0 || !travels(a.model))) {
         a.memory = half;
         a.ram |= !Cipher::usable();
         chosen = true;

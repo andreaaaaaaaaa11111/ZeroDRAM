@@ -105,7 +105,9 @@ struct Decoder {
     uint8_t* codes = nullptr; // packed inputs of the next product
     // Layers of experts.
     uint8_t* plain = nullptr; // [n][D]: the codes before they are packed. Null: not needed
-    bool copied = false;      // the next product fills it
+    bool copied = false;      // the next product fills it, or `raw`
+    std::vector<uint8_t> raw; // the same for a few rows, if a GPU needs them, and their zero points
+    int32_t origin[FEW] = {};
     uint8_t* extra = nullptr; // other working space, see crowd() and couple()
     float* shelf = nullptr;   // memory that nobody needs while the experts work, for so many rows of their results
     size_t shelves = 0;
@@ -164,12 +166,23 @@ struct Decoder {
                 const size_t at = size_t(direct ? r + i : i);
                 uint8_t* o = to.codes + at * size_t(k);
                 (m.compact ? zd::encode<false> : zd::encode<true>)(v + size_t(i) * size_t(stride), o, size_t(k), q);
+                if (copied && direct) {
+                    std::memcpy(raw.data() + at * size_t(k), o, size_t(k));
+                    origin[at] = q.zero;
+                }
                 if (direct) few[at] = halve(o, k, q.zero, o, to.rest + at * size_t(k), to.xs + at * size_t(k / 4));
             }
             if (direct) return;
             m.isa->pack(a.codes, c, size_t(k), codes + size_t(r) * size_t(k));
             if (copied) std::memcpy(plain + size_t(r) * size_t(k), a.codes, size_t(c) * size_t(k));
         });
+    }
+
+    // Do the experts need the codes of their inputs besides the packed ones?
+    bool kept() {
+        if (!direct) return plain; // the last layer of a long pass can have a few rows
+        if (m.aide) raw.resize(size_t(FEW) * size_t(D));
+        return bool(m.aide);
     }
 
     // Code - zero as a sum of two signed bytes.
@@ -343,6 +356,7 @@ struct Decoder {
     struct Job {
         int expert, first, count; // users
         const uint8_t* at = nullptr;
+        bool away = false; // it is on the GPU
     };
 
     std::vector<Job> job;
@@ -433,6 +447,7 @@ struct Decoder {
             vague[i] = std::all_of(its, its + job[i].count, [&](const User& u) { return u.share < faint; });
         }
         m.store->plan(order.data(), crew.data(), int(order.size()), vague.data());
+        for (Job& j : job) j.away = m.aide && m.store->far(j.expert);
         if (direct)
             couple(more);
         else
@@ -546,7 +561,39 @@ struct Decoder {
         int before;  // so many chores must be added before this place is free
         int lap;     // how often the places had begun again
         const float* from;
+        int trip = -1, spot = 0; // if a GPU computes it: with which others, and its number among them
     };
+
+    // Many rows of experts that are on the GPU: it gets as many chores at once as there is room for, and the next ones when
+    // the results of these have been fetched.
+    struct Trip {
+        std::vector<AideJob> job;
+        int left = 0; // chores whose results are still there
+    };
+
+    std::vector<Trip> trips;
+    std::vector<int> theirs; // the rows of all users
+
+    void travel() {
+        trips.clear();
+        if (std::none_of(job.begin(), job.end(), [](const Job& j) { return j.away; })) return;
+        theirs.resize(user.size());
+        for (size_t i = 0; i < user.size(); i++) theirs[i] = user[i].row;
+        int full = m.aide->most();
+        for (Chore& t : chore) {
+            const Job& j = job[size_t(t.job)];
+            if (!j.away) continue;
+            const int c = (t.count + 7) / 8 * 8;
+            if (full + c > m.aide->most()) {
+                trips.emplace_back();
+                full = 0;
+            }
+            full += c;
+            t.trip = int(trips.size()) - 1;
+            t.spot = trips.back().left++;
+            trips.back().job.push_back({j.expert, t.count, &theirs[size_t(j.first + t.at)], 0});
+        }
+    }
 
     std::vector<Chore> chore;
     std::vector<uint8_t> stage; // of the chores: OPEN, then READY, or FAILED
@@ -577,6 +624,40 @@ struct Decoder {
         }
         const int all = int(chore.size());
         stage.assign(size_t(all), OPEN);
+        travel();
+        std::vector<int32_t> zero;
+        for (int r = 0; r < n && !trips.empty(); r++) zero.push_back(m.isa->bias - shift[size_t(r)]);
+        std::mutex door;
+        std::condition_variable next;
+        int trip = 0;                 // the one that the GPU has now
+        const float* there = nullptr; // its results
+        std::string wrong;
+        const auto check = [&](const char* error) {
+            if (!error) return;
+            broken = true;
+            if (wrong.empty()) wrong = error;
+        };
+        const auto send = [&] {
+            Trip& o = trips[size_t(trip)];
+            there = nullptr;
+            check(m.aide->start(plain, scale.data(), zero.data(), n, o.job.data(), int(o.job.size())));
+        };
+        if (!trips.empty()) send();
+        const auto back = [&](const Chore& t, float* to) { // the results of a chore from there
+            Trip& o = trips[size_t(t.trip)];
+            const float* from;
+            {
+                std::unique_lock<std::mutex> g(door);
+                next.wait(g, [&] { return trip == t.trip; });
+                if (!there && !broken) check(m.aide->finish(&there));
+                from = broken ? nullptr : there;
+            }
+            if (from) std::memcpy(to, from + size_t(o.job[size_t(t.spot)].place) * size_t(D), size_t(t.count) * size_t(D) * 4);
+            std::lock_guard<std::mutex> g(door);
+            if (--o.left || ++trip == int(trips.size())) return;
+            if (!broken) send();
+            next.notify_all();
+        };
         std::atomic<int> due{0}; // the chore that is added next
         std::atomic<bool> adding{false};
         const auto add = [&](const Chore& t, const float* y) {
@@ -616,22 +697,28 @@ struct Decoder {
             Arena& a = z.arena[size_t(id)];
             Chore& t = chore[size_t(i)];
             const Job& j = job[size_t(t.job)];
-            const uint8_t* p = broken ? nullptr : ask(j.expert, t.at);
+            const uint8_t* p = nullptr;
+            if (j.away)
+                back(t, a.sent);
+            else if (!broken)
+                p = ask(j.expert, t.at);
             if (p) chunk(expert(p), &user[size_t(j.first + t.at)], t.count, a);
-            const bool last = __atomic_sub_fetch(&undone[size_t(t.job)], 1, __ATOMIC_RELAXED) == 0;
+            const bool last = __atomic_sub_fetch(&undone[size_t(t.job)], 1, __ATOMIC_RELAXED) == 0, good = p || (j.away && !broken);
             if (p) m.store->drop(j.expert, !last);
+            if (j.away && last) m.store->release(j.expert);
             // Not their turn: they are put aside as soon as there is room.
             t.from = a.sent;
-            if (p && patient([&](int v) { return v == i || v >= t.before; }) != i) {
+            if (good && patient([&](int v) { return v == i || v >= t.before; }) != i) {
                 float* o = shelf + size_t(t.place) * size_t(D);
                 std::memcpy(o, a.sent, size_t(t.count) * size_t(D) * 4);
                 t.from = o;
             }
-            __atomic_store_n(&stage[size_t(i)], p ? READY : FAILED, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&stage[size_t(i)], good ? READY : FAILED, __ATOMIC_SEQ_CST);
             drain();
             // Its own memory is free again if these results were added from there.
             if (t.from == a.sent) patient([&](int v) { return v > i; });
         });
+        if (!wrong.empty()) fail(wrong.c_str());
     }
 
     Expert expert(const uint8_t* p) const { return {p, D, M, m.h.kind == 3}; }
@@ -717,9 +804,21 @@ struct Decoder {
         };
 
         static const uint8_t none = 0;
-        const int J = int(job.size()), most = std::min(J, m.store->fit());
+        // The GPU computes its experts at the same time.
+        const auto far = std::stable_partition(job.begin(), job.end(), [](const Job& j) { return !j.away; });
+        std::vector<AideJob> sent;
+        int rows[FEW * 32];
+        for (auto j = far; j != job.end(); ++j) {
+            for (int k = j->first; k < j->first + j->count; k++) rows[k] = user[size_t(k)].row;
+            sent.push_back({j->expert, j->count, rows + j->first, 0});
+        }
+        if (!sent.empty()) {
+            const char* error = m.aide->start(raw.data(), scale.data(), origin, n, sent.data(), int(sent.size()));
+            if (error) fail(error);
+        }
+        const int J = int(far - job.begin()), most = std::min(J, m.store->fit());
         // Those that are in memory come first.
-        std::stable_partition(job.begin(), job.end(), [&](const Job& j) { return m.store->ready(j.expert); });
+        std::stable_partition(job.begin(), far, [&](const Job& j) { return m.store->ready(j.expert); });
         std::unique_ptr<Live[]> live(new Live[size_t(most)]);
         const int32_t no[FEW] = {};
         for (int from = 0; from < J; from += most) {
@@ -805,12 +904,26 @@ struct Decoder {
         }
         if (broken) return;
         float share[FEW * 32] = {}; // 0: left out
+        const float* from[FEW * 32];
+        for (int i = 0; i < N; i++) from[i] = out + size_t(i) * size_t(D);
         for (const Job& j : job)
             for (int k = j.first; k < j.first + j.count; k++) share[user[size_t(k)].row * K + user[size_t(k)].slot] = user[size_t(k)].share;
+        if (!sent.empty()) {
+            const float* there;
+            if (const char* error = m.aide->finish(&there)) fail(error);
+            for (size_t i = 0; i < sent.size(); i++) {
+                const Job& j = far[ptrdiff_t(i)];
+                for (int k = 0; k < j.count; k++) {
+                    const User& u = user[size_t(j.first + k)];
+                    from[u.row * K + u.slot] = there + size_t(sent[i].place + k) * size_t(D);
+                }
+                m.store->release(j.expert);
+            }
+        }
         each(n, [&](int r, Arena&) {
             float* o = x + size_t(r) * size_t(D);
             for (int k = 0; k < K; k++) {
-                const float *y = out + size_t(r * K + k) * size_t(D), s = share[r * K + k];
+                const float *y = from[r * K + k], s = share[r * K + k];
                 for (int d = 0; d < D && s; d += 4) vst1q_f32(o + d, vfmaq_n_f32(vld1q_f32(o + d), vld1q_f32(y + d), s));
             }
         });
@@ -1521,7 +1634,7 @@ struct Decoder {
             product(f.m[1], 1, [&](int p, Arena& a, int r, int c) {
                 times(f.m[1], p, a, r, c, f.so, f.so, x + size_t(r) * size_t(D) + p * R, D, true);
             });
-            copied = plain;
+            copied = kept();
             input(l, true);
             copied = false;
             if (m.h.experts) {

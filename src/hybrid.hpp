@@ -157,7 +157,7 @@ struct Hybrid : Branched {
     // The input of a block, from the gate before it. keep: the experts need its codes.
     void gate(const Gate& f, Matrix& down, Matrix& up, bool keep) {
         look(f, down, up, true);
-        copied = keep && plain;
+        copied = keep && kept();
         encode(D, D, [&](int r, int c, Arena&, Range* v) {
             for (int i = r; i < r + c; i++) {
                 float* o = y + size_t(i) * size_t(D);

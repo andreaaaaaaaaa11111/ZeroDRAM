@@ -74,7 +74,9 @@ Store::~Store() {
         stop = true;
     }
     work.notify_all();
+    news.notify_all();
     for (auto& t : reader) t.join();
+    if (mover.joinable()) mover.join();
     if (file >= 0) close(file);
 }
 
@@ -108,6 +110,7 @@ void Store::plan(const int* expert, const int* rows, int count, const uint8_t* r
             Entry& e = entry[size_t(expert[i])];
             ask(expert[i]);
             use.add(expert[i], rows ? float(rows[i]) : 1.f);
+            if (aide) steady.add(expert[i], rows ? float(rows[i]) : 1.f);
             e.wishes++;
             e.count++;
             e.turn = turns++;
@@ -217,6 +220,7 @@ void Store::clear(int tokens, bool more) {
     if (!buffer.n) return;
     if (source) source->clear(tokens);
     std::lock_guard<std::mutex> g(lock);
+    if (!lame.empty()) fail(lame.c_str());
     passes++;
     if (!trouble.empty()) {
         failed = false;
@@ -239,15 +243,92 @@ void Store::clear(int tokens, bool more) {
     soon.clear();
     weigh();
     use.fade(tokens);
+    steady.fade(tokens);
     breathe();
     busy = true;
     if (crowd) work.notify_all();
 }
 
 void Store::rest() {
+    if (const float* none; aide) aide->finish(&none); // it may still work for a pass that has failed
     std::lock_guard<std::mutex> g(lock);
     busy = false;
     ended = now();
+    if (!aide) return;
+    moves = std::min(moves + 4 + crowd / 16, 32);
+    news.notify_one();
+}
+
+void Store::release(int id) {
+    uses.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> g(lock);
+    if (Entry& e = entry[size_t(id)]; e.wishes) e.wishes--;
+}
+
+void Store::share(Aide& a) {
+    need(buffer.n, "a GPU for experts needs a memory limit");
+    std::lock_guard<std::mutex> g(lock);
+    aide = &a;
+    steady = Uses(entry.size(), 128);
+    normal = rate;
+    mover = std::thread([this] { lift(); });
+}
+
+// How much it helps to have it on the GPU: its uses by the texts so far, which begin like any other one.
+float Store::value(int id) const { return steady.now(id) + 16 * normal[size_t(id)]; }
+
+// Moves the expert that is used most from the buffer to the GPU. If there is no more room, the one that is used least there
+// goes, but it should be much worse, as it has to be read again when a token needs it. Together they need as few reads as one
+// buffer of both sizes.
+void Store::lift() {
+    std::unique_lock<std::mutex> g(lock);
+    while (!stop) {
+        int up = -1, down = -1;
+        for (const Frame& f : frame) {
+            if (f.expert < 0) continue;
+            const Entry& e = entry[size_t(f.expert)];
+            if (e.state == IN && !e.pins && !e.wishes && !e.rough && (up < 0 || value(f.expert) > value(up))) up = f.expert;
+        }
+        if (up >= 0) cramped = !aide->fits(up);
+        if (up >= 0 && cramped && moves > 0) {
+            for (int i = 0; i < int(entry.size()); i++) {
+                const Entry& e = entry[size_t(i)];
+                if (e.state == FAR && !e.wishes && !e.hope && (down < 0 || value(i) < value(down))) down = i;
+            }
+            if (down >= 0 && value(up) < 2 * value(down) + .1f) down = -1;
+        }
+        if (up < 0 || (cramped && down < 0)) {
+            news.wait(g);
+            continue;
+        }
+        if (down >= 0) {
+            moves--;
+            entry[size_t(down)].state = OUT;
+            here--;
+        }
+        Entry& e = entry[size_t(up)];
+        e.pins++;
+        g.unlock();
+        if (down >= 0) aide->drop(down);
+        const bool room = aide->fits(up); // else another one has to go, too
+        const char* const error = room ? aide->bring(up, where(up)) : nullptr;
+        g.lock();
+        // A pass that has asked for it wants it here.
+        while (room && !error && !stop && (e.pins > 1 || e.wishes)) news.wait_for(g, std::chrono::milliseconds(1));
+        e.pins--;
+        if (error) {
+            lame = std::string("the GPU does not work: ") + error;
+            return;
+        }
+        if (!room || stop) continue;
+        evict(up);
+        e.state = FAR;
+        here++;
+        lifts.fetch_add(1, std::memory_order_relaxed);
+        filled = 0; // there is room for others
+        work.notify_one();
+        done.notify_all(); // see lend()
+    }
 }
 
 Store::Clock::time_point Store::now() {
@@ -386,7 +467,7 @@ void Store::leave(std::unique_lock<std::mutex>& g) {
         const int id = gone.back();
         gone.pop_back();
         Entry& e = entry[size_t(id)];
-        if (e.state != OUT) continue; // it is back already
+        if (e.state != OUT && e.state != FAR) continue; // it is back already
         const bool firm = e.held;
         if (firm) loose(id);
         g.unlock();
@@ -654,7 +735,7 @@ void Store::give(size_t bytes, Who who) {
 
 void Store::map(uint8_t* out) const {
     std::lock_guard<std::mutex> g(lock);
-    for (const Entry& e : entry) *out++ = uint8_t((!buffer.n || e.state == IN ? 128 : 0) | (e.count & 127));
+    for (const Entry& e : entry) *out++ = uint8_t((!buffer.n || e.state >= IN ? 128 : 0) | (e.count & 127));
 }
 
 // Finds a frame for an expert. Called with the lock.
@@ -853,6 +934,7 @@ void Store::read(Desk& own) {
             e.good = true;
             e.state = IN;
             here++;
+            if (aide && !cramped) news.notify_one();
         } else {
             const bool left = std::exchange(own.left, false);
             if (!left) {
