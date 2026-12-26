@@ -88,7 +88,8 @@ taken over bit by bit. Only the attention and the token tables are rounded, with
 
 ```bash
 hf download openai/gpt-oss-20b --local-dir model --include '*.json' '*.safetensors' --exclude 'original/*' 'metal/*'
-python gptoss.py make model gpt-oss-20b.zdram
+python gptoss.py measure model inputs.npz samples.npz          # arrays of tokens, some thousand: what the matrices get
+python gptoss.py make model gpt-oss-20b.zdram inputs.npz
 python gptoss.py check model gpt-oss-20b.zdram texts.npz        # arrays of tokens: its answers and those of the original
 ```
 

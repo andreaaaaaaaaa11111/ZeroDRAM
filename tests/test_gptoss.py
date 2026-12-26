@@ -62,8 +62,11 @@ class Conversion(unittest.TestCase):
             folder = Path(d)
             original(folder)
             w = gptoss.Weights(folder)
-            m = gptoss.model(w, Namespace(fine=.005, last=.002, first=.002, cache=8))
-            experts = [gptoss.one(w, i, e) for i in range(3) for e in range(32)]
+            rng = np.random.default_rng(2)
+            seen = gptoss.measure(w, [rng.integers(0, 544, 200) for _ in range(4)])
+            self.assertAlmostEqual(seen['often'].sum(1).max(), 4)
+            m = gptoss.model(w, Namespace(fine=.005, last=.002, first=.002, cache=8), seen)
+            experts = [gptoss.one(w, i, e, m['layers'][i]['z2']) for i in range(3) for e in range(32)]
             write_large(folder / 'm.zdram', m, experts, 1024)
             text = np.random.default_rng(1).integers(0, 544, 300)
             source = gptoss.Original(w)
@@ -74,32 +77,35 @@ class Conversion(unittest.TestCase):
             far = np.abs(a - b).max(1) / np.abs(a).max(1)
             kl, same = gptoss.compare(a, b)
             # The engine rounds the inputs of every matrix to 8 bits, and random weights make such errors larger with every layer.
+            print(f'far {np.median(far):.4f}, KL {kl.mean():.4f}, same {same.mean():.3f}')
             self.assertLess(np.median(far), .1)
             self.assertLess(kl.mean(), .1)
             self.assertGreater(same.mean(), .85)
             self.exact(folder, w)
             with self.assertRaisesRegex(ValueError, 'as small as they get'):
                 repack(folder / 'm.zdram', folder / 'packed.zdram')
-            self.same(folder, w, text)
+            self.same(w, text, seen)
 
-    def same(self, folder, w, text):
+    def same(self, w, text, seen):
         """Without any rounding the reference of the engine's tests and that of the converter give the same."""
         source, r = gptoss.Original(w), None
         real, gptoss.grid = gptoss.grid, lambda w, step, threads=4: (w.astype('d'), np.zeros((len(w) // 4, w.shape[1] // 32)), np.ones(w.shape[1]))
         try:
-            m = gptoss.model(w, Namespace(fine=.01, last=.01, first=.01, cache=8))
+            m = gptoss.model(w, Namespace(fine=.01, last=.01, first=.01, cache=8), seen)
         finally:
             gptoss.grid = real
 
         def matrix(i, e, name):
             x, bias = source.matrix(i, e, name)
+            if name == 'gate_up':
+                bias = bias + x.astype('d') @ m['layers'][i]['z2']
             order = gptoss.columns(len(x) // 2) if name == 'gate_up' else np.arange(len(x))
             return x[order].T.astype('d'), None, np.ones(len(x)), bias[order].astype('d')
         m['experts'] = [(matrix(i, e, 'gate_up'), matrix(i, e, 'down'), np.zeros(96)) for i in range(3) for e in range(32)]
         r = synthetic.LargeReference(m)
         r.store = lambda x, bits: x
         r.product = lambda x, w: (x @ w[0]) * w[2] + w[3]
-        got, (want,) = r.run(text), source.run([text])
+        got, (want,) = r.run(text) * seen['z'][1], source.run([text])
         self.assertLess(np.median(np.abs(got - want).max(1) / np.abs(want).max(1)), .001)
 
     def exact(self, folder, w):
