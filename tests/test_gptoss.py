@@ -77,7 +77,7 @@ class Conversion(unittest.TestCase):
             self.assertLess(kl.mean(), .1)
             self.assertGreater(same.mean(), .85)
             self.exact(folder, w)
-            with self.assertRaisesRegex(zd.Error, 'as small as they get'):
+            with self.assertRaisesRegex(ValueError, 'as small as they get'):
                 repack(folder / 'm.zdram', folder / 'packed.zdram')
             self.same(folder, w, text)
 
