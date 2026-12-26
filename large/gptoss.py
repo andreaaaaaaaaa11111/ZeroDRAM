@@ -16,6 +16,7 @@ import mmap
 import struct
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -321,6 +322,7 @@ def main():
     p.add_argument('--cache', type=int, default=8, help='bits of the numbers that the engine keeps for every token')
     p.add_argument('--positions', type=int, default=131072)
     o = p.parse_args()
+    warnings.filterwarnings('ignore', '.*encountered in matmul', RuntimeWarning)  # NumPy with Apple's library: false alarms
     w = Weights(o.folder)
     with np.load(o.data) as t:
         data = {k: t[k] for k in t}
