@@ -21,7 +21,7 @@ Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. I
 | --- | --- | --- | --- | --- |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 1 GB, meglio 6 o 8 | nuovo: ragiona prima o risponde subito, e i testi lunghi quasi non lo rallentano |
 | [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB, o 104 | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
-| [**gpt-oss 20B**](https://huggingface.co/dgjy/gpt-oss-20b-ZeroDRAM) di OpenAI | 20,9 miliardi | 11,5 GB | @@least, meglio 8 | ragionamento, matematica e codice. Quasi identico all'originale, e veloce con 8 GB |
+| [**gpt-oss 20B**](https://huggingface.co/dgjy/gpt-oss-20b-ZeroDRAM) di OpenAI | 20,9 miliardi | 11,5 GB | 1 GB, meglio 8 | ragionamento, matematica e codice. Quasi identico all'originale, e veloce con 8 GB |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Il più veloce dei grandi e un download più piccolo: buono per cominciare |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
