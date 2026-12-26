@@ -36,6 +36,10 @@ jobs:
         run: ./app.sh dist && echo "ZERODRAM_APP=$PWD/dist/ZeroDRAM.app" >> "$GITHUB_ENV"
       - run: PYTHONPATH=../python python -m unittest -v
         working-directory: tests
+      - run: PYTHONPATH=../python python -m unittest -v test_engine test_deep test_hybrid test_source test_light # with packed experts
+        working-directory: tests
+        env:
+          ZERODRAM_STORAGE: 1
       - run: python -m pip install . && cd / && python -c "import zerodram; print(zerodram.__file__)"
   linux: # the programs for download, for Linux from 2022 on
     runs-on: ${{ matrix.os }}
@@ -76,5 +80,5 @@ jobs:
       - run: python -m pip install numpy jinja2
       - run: ./build.sh
       - run: ./build.sh checked -g -O1 -fsanitize=${{ matrix.check }} -fno-sanitize-recover=all -fno-omit-frame-pointer -Wno-pass-failed
-      - run: ZERODRAM_PROGRAM=../checked/zerodram PYTHONPATH=../python python -m unittest -v test_server test_program test_library
+      - run: ZERODRAM_PROGRAM=../checked/zerodram PYTHONPATH=../python python -m unittest -v test_server test_program test_library test_source test_light
         working-directory: tests
