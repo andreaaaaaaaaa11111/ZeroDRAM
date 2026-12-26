@@ -1,4 +1,5 @@
 """The converter for gpt-oss, with a small model of random weights in the format of the original."""
+import importlib.util
 import json
 import struct
 import sys
@@ -49,7 +50,7 @@ def original(folder, seed=0, D=128, H=6, G=3, E=32, M=96, L=3, V=544):
     head = json.dumps(names).encode()
     (folder / 'model.safetensors').write_bytes(struct.pack('<Q', len(head)) + head + b''.join(data))
     (folder / 'config.json').write_text(json.dumps(dict(
-        num_attention_heads=H, num_key_value_heads=G, head_dim=64, num_hidden_layers=L, hidden_size=D, intermediate_size=M, vocab_size=V,
+        model_type='gpt_oss', num_attention_heads=H, num_key_value_heads=G, head_dim=64, num_hidden_layers=L, hidden_size=D, intermediate_size=M, vocab_size=V,
         rope_theta=150000, rms_norm_eps=1e-5, sliding_window=128, num_experts_per_tok=4, num_local_experts=E, swiglu_limit=7.0,
         hidden_act='silu', tie_word_embeddings=False, layer_types=['sliding_attention', 'full_attention'] * (L // 2) + ['sliding_attention'] * (L % 2),
         rope_scaling=dict(beta_fast=32.0, beta_slow=1.0, factor=32.0, original_max_position_embeddings=4096, rope_type='yarn', truncate=False))))
@@ -121,6 +122,37 @@ class Conversion(unittest.TestCase):
                     self.assertTrue(np.array_equal(got * scale[:, None], x))
         finally:
             dll.zd_close(h)
+
+
+@unittest.skipUnless(importlib.util.find_spec('torch') and importlib.util.find_spec('transformers'), 'needs torch and transformers')
+class Published(unittest.TestCase):
+    def test_transformers(self):
+        """The reference of the converter gives what the published code gives."""
+        import torch
+        from transformers import AutoConfig, AutoModelForCausalLM
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            original(folder)
+            w = gptoss.Weights(folder)
+            source = gptoss.Original(w)
+            model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(folder), attn_implementation='eager').float().eval()
+            state = {}
+            for name in model.state_dict():
+                part = name.split('.')[-1]
+                if part in ('gate_up_proj', 'down_proj'):
+                    layer = int(name.split('.')[2])
+                    state[name] = np.stack([source.matrix(layer, e, part[:-5])[0].T for e in range(32)])
+                else:
+                    state[name] = w(name)
+            model.load_state_dict({k: torch.tensor(np.ascontiguousarray(v)) for k, v in state.items()})
+            text = np.random.default_rng(1).integers(0, 544, 300)
+            with torch.no_grad():
+                want = model(torch.tensor(text)[None], use_cache=False).logits[0].float().numpy()
+            got = source.scores(source.run([text])[0])
+            far = np.abs(want - got).max(1) / np.abs(want).max(1)
+            print(f'against transformers: median {np.median(far):.1e}, worst {far.max():.1e}')
+            self.assertLess(np.median(far), 1e-4)
+            self.assertLess(far.max(), .01)
 
 
 if __name__ == '__main__':

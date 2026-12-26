@@ -1,0 +1,21 @@
+name: original
+# The converter for gpt-oss has a reference of its own. This compares it with the code that everybody uses.
+on:
+  push:
+    branches: [v34]
+  pull_request:
+    paths: [large/gptoss.py, tests/test_gptoss.py, .github/workflows/original.yml]
+permissions:
+  contents: read
+jobs:
+  gptoss:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy jinja2 transformers && python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: ./build.sh
+      - run: PYTHONPATH=../python python -m unittest -v test_gptoss
+        working-directory: tests
