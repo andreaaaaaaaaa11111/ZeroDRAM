@@ -704,3 +704,14 @@ Ideas of the user: a "fingerprint" of every expert, prediction of whole groups 5
   after its spread: .072 -> .008 with the same bits, .0035 with 1.6 bits more.
 * **63 % of the energy of what the attention gets is constant**: a few dimensions are always far from zero. Without their mean and with steps after the spread .026 -> .004.
 * All together .013.
+* The real file: .0067 in the answers of 16 conversations (`check3.py`), .055 in the marks and questions before them, .023 all together. The estimate of .013 came from the ends of
+  conversations, so it was too good for whole ones. A model hardly learns to expect a question, so differences there say little.
+* **Who stays in memory** (`routes.py`, `policy.cpp`: 14,320 tokens, 390 of 768 experts fit): a half-life of 8 tokens gives 8.4 reads per token, LRU 8.7, 16 tokens 9.4, perfect foresight 3.4.
+  Mixtures and the subject of the conversation bring nothing.
+* The 4-bit numbers have an entropy of 3.78 bits, stored 4.16 with their scales (`entropy.py`): packing without loss would save 8 to 9 % and cost 5 to 6 ms of a fast core per expert. Not done.
+* **Forecasts that learn** (`walk.py`, one token after the other, a fixed text): 8 GB 38.7 -> 33.2 ms and 5.8 -> 3.0 reads per token, 6 GB 84.3 -> 68.4 and 16.0 -> 10.5, 4 GB 173 -> 151 and
+  35 -> 27. In **whole answers of the server** only 6 % (8 GB) and 4 % (6 GB), with 46 % and 31 % less reading: the misses come later, so the processor waits for more of them.
+  Measure answers, not only tokens. What could bring more: read the sure ones earlier, not fewer.
+* **The same file on a free Colab machine** without a GPU (2 cores, 12 GB): `colab.sh`, 14 minutes; on the MacBook Air 2.5. `hf download --include A B` takes B for a file name: write
+  `--include` before every pattern. A `git pull` in the terminal is quick, but tmux still shows its name while the next command runs.
+* The tests on GitHub took 46 minutes on the Mac with an Intel processor, 2,380 seconds of them tests. In shares (`tests/share.py`) three machines need about 20.
