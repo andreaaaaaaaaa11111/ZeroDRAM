@@ -10,8 +10,11 @@ format with a message.
 * **Still lighter copies**, for experiments: `zerodram get NAME --light MB --for it,en,code` rounds the experts again that the chosen kinds of texts hardly
   ask for, while the original comes from the network. That costs more quality than we had hoped, so the page does not offer it.
   [What it costs](docs/large.md#lighter-copies).
-* **A cool Mac.** `--power cool` computes on slow cores or at a lower clock, `auto` does so before the computer gets warm, and the app does it by
-  itself on a notebook. @@POWER@@ The answers are the same, bit for bit. [Power and heat](docs/results.md#power-and-heat).
+* **A cool Mac without pauses.** `--power auto` keeps the hottest place of the chip at 58 °C, `cool` at 52: the engine asks the sensors, measures its own
+  power, and uses as many fast and slow cores as that allows. The app does so by itself on a notebook. On a MacBook Air without a fan Qwen4 then
+  writes 26 tokens per second at first and 17.6 on average over two minutes, never above 58 °C; at full power it is 30 at 76 °C. The answers are the
+  same, bit for bit. [Power and heat](docs/results.md#power-and-heat).
+* **Threads that wait for each other let their cores sleep.** That saves 9% of the energy, at the same speed.
 * **It gets to know what you do.** A small file next to a model remembers how often this computer has used every expert, and nothing about the texts. The
   experts of your own subjects are in memory first: with 8 GB the first word of Qwen4 comes after 0.96 instead of 1.30 seconds. With 4 or
   5 GB there is hardly a difference.
@@ -27,6 +30,8 @@ format with a message.
 * **NVIDIA GPUs help with Qwen4 and DeepSeek V4.** The experts that are used most stay on the card and are computed there, and only their inputs and results
   travel. When all that a token needs is at hand, an L4 with 12 GB for experts brings a token of DeepSeek V4 from 197 to 144 milliseconds. Otherwise the
   room on the card counts like more memory. The answers are the same, bit for bit.
+* **Downloads wait for the network.** When it is away for some minutes, a download goes on by itself afterwards, also while a model is used that
+  is not complete yet.
 * **A preview of pages and pictures.** Next to HTML and SVG in an answer there is a button that shows the result, in a frame that can reach neither the
   chat nor the network.
 * `bench/power.py` and `bench/heat.m` measure energy, speed and temperature, for everybody with a Mac.

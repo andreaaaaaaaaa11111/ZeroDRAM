@@ -43,15 +43,15 @@ the sliders next to a model. The experts that are used least make room for those
 but at least three quarters of it; then 10 GB of the disk stay free. How slow this is depends on the network and on how much is missing:
 [results](results.md#a-part-of-the-file). `zerodram get` without `--disk` completes the file later.
 
-**A lighter copy** is the other way to a smaller file, and the better one: a whole model that needs no network, with coarser weights for the
-experts that count least. The computer makes it while the original arrives, and keeps nothing else:
+**A packed copy** of DeepSeek V4 has the same weights in 104 instead of 114 GB, and gives the same answers. The computer packs the experts
+again while they arrive, and keeps nothing else:
 
 ```bash
-zerodram get deepseek-v4-flash --light 70000 --for it,en,code      # a copy of about 70 GB, for these kinds of texts
+zerodram get deepseek-v4-flash --light 104000
 ```
 
-In the page it is the first choice behind the button with the sliders, for models with which we have measured what it costs. How it works and
-what it costs: [large.md](large.md#lighter-copies).
+In the page it is the first choice behind the button with the sliders. A smaller number, or another large model, gives a lighter copy: its experts are rounded
+again, and that costs more quality than it seems. The page does not offer that. How it works and what it costs: [large.md](large.md#lighter-copies).
 
 Without a network, `--local` (or the box on the page) uses only the experts that are on the disk: the best ones of them take the place of
 those that are missing. This is for emergencies. The answers get clearly worse, even if 90% of the file are there.
@@ -181,7 +181,7 @@ And there is the engine itself:
 | `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `prefer`, `skip`, `threads`, `context`, `power` (`full`, `auto`, `cool`). The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |
 | `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are. `copy`: this is a lighter copy with so many bytes, and `kinds` is what it is for |
-| `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, with `"disk"` at most so many bytes stay on the disk. `{"light": "deepseek-v4-flash", "bytes": 70000000000, "kinds": ["it", "code"]}` makes a lighter copy. `{"stop": …}` stops both, `{"remove": "qwen3-30b.zdram"}` deletes the file |
+| `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, with `"disk"` at most so many bytes stay on the disk. `{"light": "deepseek-v4-flash", "bytes": 104000000000}` makes a [packed or lighter copy](large.md#lighter-copies), with `"kinds": ["it", "code"]` for these texts. `{"stop": …}` stops both, `{"remove": "qwen3-30b.zdram"}` deletes the file |
 | `GET /view` | the empty frame for previews |
 | `POST /read` | the text of the document or picture in the body. The header `X-Name` has the name of the file, encoded as in an address. The answer is a line of JSON for each page, as soon as it is read: `{"page": 1, "pages": 3, "text": "…", "seen": true}`, with `seen` if the text was recognised in a picture |
 | `POST /engine/tokens` | how many tokens texts have: `{"texts": ["…", "…"]}` gives `{"tokens": [12, 7]}`. With `messages`, as for a chat, also `prompt_tokens`, the whole conversation as the model gets it |

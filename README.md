@@ -3,8 +3,8 @@
 Large language models on computers with little memory. *([Italiano](README.it.md))*
 
 **Qwen4 35B, a chat model with 35 billion weights, in 4 GB of memory, or in 2. DeepSeek V4 Flash, with 284 billion, in 4 GB.** On your own
-computer, without a graphics card, without the internet after the download. On a MacBook Air, Qwen4 writes 21 to 25 tokens per second in
-8 GB, 15 in 4 GB and 5.5 in 2 GB. DeepSeek V4 is slow in so little memory, about 4 seconds for a token, and has not been tried on a Mac yet.
+computer, without a graphics card, without the internet after the download. On a MacBook Air, Qwen4 writes 29 tokens per second in 8 GB, 15 in
+4 GB and 5.5 in 2 GB, or 16 to 26 with the chip kept below 60 °C. DeepSeek V4 is slow in so little memory: 1.3 tokens per second in 8 GB.
 
 **[App for the Mac](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip)** ·
 **[Program for Linux](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest)** ·
@@ -19,7 +19,7 @@ The memory limit changes the speed and never the answer, not by one bit. The pro
 | model | weights | file | runs with | good for |
 | --- | --- | --- | --- | --- |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 billion | 17.8 GB | 1 GB, better 6 to 8 | new: thinks first or answers at once, and long texts hardly slow it down |
-| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 billion | 114 GB | 4 GB, better 64 or more | the hardest questions, with patience or a lot of memory |
+| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 billion | 114 GB, or 104 | 4 GB, better 64 or more | the hardest questions, with patience or a lot of memory |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30.5 billion | 10.7 GB | 1 GB, better 4 to 8 | almost everything, in many languages. The quickest of the large ones and a smaller download: a good start |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8.2 billion | 3.6 GB | 4 GB | thinks before it answers: mathematics, logic |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) by NVIDIA | 8.2 billion | 4.3 GB | 5 GB | the same, and can also answer at once |
@@ -52,9 +52,13 @@ ZeroDRAM reads the file for them, with the text recognition of macOS, or with Te
 does not see the picture itself: it knows the words in it, and on a Mac a few words about what it shows. It reads the file while you write
 your question. Of a file that is too long, such as a book, it gets the passages that have to do with the question, and the page shows them.
 
-**A cool Mac.** @@COOL@@
+**A cool Mac.** On a notebook the app keeps the chip at 55 to 60 °C. It asks the sensors, and uses as many fast and slow cores as that allows,
+without pauses. A MacBook Air without a fan then writes 26 tokens per second with Qwen4 35B at first and about 17 in long answers. At full power it is
+30, at 76 °C ([power and heat](docs/results.md#power-and-heat)). In the panel you can also choose *full* or *cool*, in the terminal with `--power`. The answers are the same.
 
-**Little room on the disk.** @@ROOM@@
+**Little room on the disk.** With `--disk MB`, or the size that you choose in the page, only the experts of a large model that you use most stay
+on the disk. The others come from the network when an answer needs them, so it is the same answer. And DeepSeek V4 can have 104 instead
+of 114 GB: the same weights, packed better by your own computer.
 
 **Long chats.** A chat never gets full. When it has used 70% of its room, the model writes notes about the old messages, by itself and while
 nobody waits. Then it goes on with the notes and the last messages, and what a question needs of the old ones comes back word for word. You
@@ -63,18 +67,18 @@ room, and a button to compress at once. [How much the model remembers](docs/serv
 
 ## How much memory, how fast
 
-Qwen4 35B on a MacBook Air (M4, 16 GB, no fan):
+Qwen4 35B on a MacBook Air (M4, 16 GB, no fan), at full power:
 
 | limit | memory it takes | tokens per second | first token after | read from the SSD per token |
 | --- | --- | --- | --- | --- |
-| 8 GB | 8.1 GB | 21 to 25 | 0.7 to 1.2 s | 33 to 61 MB |
+| 8 GB | 8.2 GB | 25 to 31 | 0.4 to 0.9 s | 27 MB |
 | 6 GB | 6.3 GB | 21 | 1.2 s | 59 MB |
 | 4 GB | 4.1 GB | 15 | 1.5 s | 116 MB |
 | 3 GB | 3.3 GB | 11 | 1.6 s | 173 MB |
 | 2 GB | 2.1 GB | 5.5 | 1.7 s | 401 MB |
 | 1 GB | 1.2 GB | 1.5 | 2.3 s | 1405 MB |
 
-A server that stays open answers eight questions. The memory is what the computer gets back when the program ends, with everything: weights,
+A server that stays open answers eight questions, with 8 GB in version 3.2 and with the other limits in 3.0. The memory is what the computer gets back when the program ends, with everything: weights,
 conversations, tokenizer, program. The Activity Monitor shows less, because macOS does not count the experts in memory for the program:
 they are pages of the file. If other programs need memory, ZeroDRAM gives some of its own back and gets slower. While another program read
 large files at 2 GB per second, as a backup may do, Qwen4 wrote 7 tokens per second with 8 GB, and Qwen3 30B 16 to 31.
@@ -94,7 +98,7 @@ Qwen3 30B on the same computer:
 
 DeepSeek V4 Flash always needs 3.3 GB, and reads 10 MB for every expert that is not in memory. On a virtual machine with an Intel Xeon a token
 took 0.75 seconds with a limit of 24 GB, and 0.23 with the whole file in memory. On another one with a slow disk, 250 MB per second, it took
-3.6 seconds with a limit of 8 GB and 4.2 with 4 GB. On a Mac it has not been tried: the file did not fit on the disk of ours.
+3.6 seconds with a limit of 8 GB and 4.2 with 4 GB. On the MacBook Air it takes 0.7 to 0.8 seconds with 8 GB.
 
 The 8B models have no experts: every token needs all weights. So they are quick only with a limit as large as their file, and otherwise about
 as fast as the disk reads the rest of it.

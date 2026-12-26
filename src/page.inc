@@ -410,7 +410,7 @@ const WORDS = {
     lighter: 'Lighter', partial: 'A part of it', lighthint: 'All of the model is on the disk and works without the network. What you need least is rounded more.',
     agrees: 'In our tests it chose the same word as the original {0} times out of 100.', packed: 'All of it', packhint: 'The same weights in fewer bytes. The answers are the same, and it works without the network.',
     passes: 'All of the original comes over the network ({0}). Only the copy stays on the disk.',
-    dry: 'waiting for the network', subject: 'What do you use it for most?', lightcopy: 'Lighter copy: {0} instead of {1}', lightens: 'Making it lighter',
+    dry: 'waiting for the network', subject: 'What do you use it for most?', lightcopy: 'Lighter copy: {0} instead of {1}', lightens: 'Making it lighter', tightcopy: 'The same weights in {0} instead of {1}', tightens: 'Packing',
     subjects: {it: 'Italian', en: 'English', eu: 'Other European languages', ru: 'Russian', zh: 'Chinese, Japanese, Korean', ar: 'Arabic, Turkish, Hindi', code: 'Code', math: 'Mathematics'},
     power: 'Power', cool: 'Cool', whole: 'Full', cooling: 'cool now',
     autohint: 'Fast for short answers. Before the computer gets warm it goes on more slowly, with less energy.',
@@ -484,7 +484,7 @@ const WORDS = {
     lighter: 'Più leggero', partial: 'Solo una parte', lighthint: 'Tutto il modello sta sul disco e funziona senza rete. Quello che ti serve di meno viene arrotondato di più.',
     agrees: 'Nelle prove ha scelto la stessa parola dell’originale {0} volte su 100.', packed: 'Completo', packhint: 'Gli stessi pesi in meno byte. Le risposte sono le stesse, e funziona senza rete.',
     passes: 'Dalla rete passa tutto l’originale ({0}). Sul disco resta solo la copia.',
-    dry: 'aspetto la rete', subject: 'Per cosa lo usi di più?', lightcopy: 'Copia leggera: {0} invece di {1}', lightens: 'Alleggerimento',
+    dry: 'aspetto la rete', subject: 'Per cosa lo usi di più?', lightcopy: 'Copia leggera: {0} invece di {1}', lightens: 'Alleggerimento', tightcopy: 'Gli stessi pesi in {0} invece di {1}', tightens: 'Impacchettamento',
     subjects: {it: 'Italiano', en: 'Inglese', eu: 'Altre lingue europee', ru: 'Russo', zh: 'Cinese, giapponese, coreano', ar: 'Arabo, turco, hindi', code: 'Codice', math: 'Matematica'},
     power: 'Potenza', cool: 'Fresco', whole: 'Massima', cooling: 'ora fresco',
     autohint: 'Veloce nelle risposte brevi. Prima che il computer si scaldi continua più piano, con meno energia.',
@@ -1629,7 +1629,7 @@ function progress() {
     const card = document.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
     if (!card) continue;
     card.querySelector('.track i').style.width = m.done / goal(m) * 100 + '%';
-    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : m.copy ? t('lightens') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : m.dry ? ' · ' + t('dry') : '');
+    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : m.copy ? t(tight(m) ? 'tightens' : 'lightens') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : m.dry ? ' · ' + t('dry') : '');
   }
   const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + goal(m), 0);
   const share = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
@@ -1666,6 +1666,7 @@ function erase(file, name, size, mine) {
 }
 const lightest = m => (m.light || '').split(' ').filter(Boolean).map(s => s.split(':').map(Number)); // measured: GB, how often the same word
 const packed = m => lightest(m)[0]?.[1] === 100; // the same weights
+const tight = m => packed(m) && m.copy >= lightest(m)[0][0] * 1e9;
 const ways = (m, first) => h('div', {class: 'pick', role: 'radiogroup', 'aria-label': t('size')}, ...[[packed(m) ? 'packed' : 'lighter', resize], ['partial', partly]].map(([name, f], i) =>
   h('button', {type: 'button', role: 'radio', 'aria-checked': String(first === !i), onclick: () => f(m)}, t(name))));
 function resize(m) { // a lighter copy, or only the experts that are used most stay on the disk
@@ -1712,7 +1713,7 @@ function card(m) { // of the list, or a file that nobody knows
   load.disabled = short > 0 && !part && !m.copy && !lightest(m).length;
   return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker), m === best && h('span', {class: 'advised'}, t('advised'))), m.id && h('p', {}, m[LANG] || m.en),
     h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes), (here || now) && settings.rates?.[m.file] && ' · ' + t('rated', number(settings.rates[m.file]))),
-    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.copy > 0 && h('p', {class: 'small num'}, t('lightcopy', bytes(m.copy), bytes(m.bytes))), m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
+    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.copy > 0 && h('p', {class: 'small num'}, t(tight(m) ? 'tightcopy' : 'lightcopy', bytes(m.copy), bytes(m.bytes))), m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
     m.error ? h('p', {class: 'problem'}, m.error) : here || held ? '' : usable(m) && m.state !== 'checking' ? h('p', {class: 'small'}, t('already')) : !moving(m) && short > 0 && h('p', {class: 'small'}, part ? t('partroom', bytes(most)) : t('noroom', bytes(short)))),
   !fixed && h('div', {class: 'acts'}, here || held ? [uses, m.experts && tool('tune', t('size'), () => resize(m)), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.done || m.bytes, !m.id))]
     : moving(m) ? [uses, tool('pause', t('pause'), () => order({stop: m.id}))] : [uses, load, m.experts && tool('tune', t('size'), () => resize(m)), m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
