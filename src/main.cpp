@@ -30,8 +30,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   Without a limit the system keeps the weight file in its cache, or half of the memory of the
                   computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
---gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
---gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one. With Qwen4 and
+                  DeepSeek V4 it has the experts that are used most, and the processor computes the others
+--gpu-memory MB   limit for what is on the GPU
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
                   Fewer weights are read, so answers are faster with little memory, but not as good. The file
                   names a share as well, and the larger one counts

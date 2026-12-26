@@ -78,7 +78,8 @@ class Model:
     threads: used by one call, by default a good number for the computer. The result never depends on it.
     memory: 0, or a limit in bytes for weights and working space. The other weights are read from the file in every
     pass. flags=DISK: conversations stay in an encrypted temporary file, those of models with experts only when the
-    limit has no more room. gpu: number of an NVIDIA GPU, for large models. gpu_memory: 0, or a limit in bytes for what
+    limit has no more room. gpu: number of an NVIDIA GPU, for large models. Those of the kinds deep and hybrid keep only
+    the experts there that are used most, and the processor does the rest. gpu_memory: 0, or a limit in bytes for what
     is there. skip: experts with a smaller share in a result are left out, which gives up some quality for speed. The
     file names a share as well, and the larger one counts. prefer: an expert that is not in memory must be better by so
     much, for example 1. rough: one with a smaller share is read without the last bits of its weights, if they are packed.

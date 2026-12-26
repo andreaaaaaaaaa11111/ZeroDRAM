@@ -123,7 +123,6 @@ class Gpu(Tools):
 
 class SomeExperts(unittest.TestCase):
     """The computer runs a model, and the GPU has the experts that are used most (files of kinds 3 and 4)."""
-    SHAPES = (dict(hidden=64, positions=2048), dict(dim=256, hidden=320, experts=64, top=6, layers=3))
 
     @classmethod
     def setUpClass(cls):

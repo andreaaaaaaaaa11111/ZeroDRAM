@@ -96,13 +96,29 @@ and leaves everything to the system.
 
 ## On a GPU
 
-`--gpu` runs all products and the conversations on an NVIDIA GPU. The library for it (`src/cuda.cu`) is built if `nvcc` is there. The
-weights stay packed in its memory and are unpacked in the registers of the GPU while they are multiplied. `--gpu-memory` limits what
-it takes, and here too the experts that are used least make room. They come again from the memory of the computer or, with `--memory`,
-from the disk.
+`--gpu` runs all products and the conversations of Qwen3-30B-A3B, Nemotron and DeepSeek-R1 on an NVIDIA GPU. The library for it
+(`src/cuda.cu`) is built if `nvcc` is there. The weights stay packed in its memory and are unpacked in the registers of the GPU while they
+are multiplied. `--gpu-memory` limits what it takes, and here too the experts that are used least make room. They come again from the
+memory of the computer or, with `--memory`, from the disk.
 
 The arithmetic is the same as on the CPU: integers until one fixed step at the end of every product, and single precision without
 shortcuts for the rest. So a conversation can start on a GPU and go on with a CPU, and the tests compare both bit for bit.
+
+### A GPU beside the computer
+
+DeepSeek V4 is five to ten times as large as the memory of a GPU for games, so most of it has to stay outside. If the weights traveled to
+the GPU when they are needed, it would wait nearly all the time: a token of V4 needs 258 experts with 10 MB each. So with V4 and Qwen4
+nothing travels that is large. The memory of the GPU is a second home for experts, and **every expert is computed where it is**:
+
+* The GPU has the experts that are used most, as many as fit (`--gpu-memory` limits this). Those that follow are in the memory of the
+  computer, the others on the disk.
+* The computer does everything else, the attention, the routers, and the experts in its own memory. At the same time the GPU
+  computes its own. Only the input of a layer goes there and the results come back: for V4 4 KB, and 16 KB per expert.
+* Experts change their place in the background, while tokens are computed. The buffer of the computer follows the last few tokens, the GPU
+  looks further back: there a use counts half after 128 tokens. An expert that comes must have been used twice as much as the one that goes,
+  and at most four go there after a token. In a simulation with real texts both together read as little from the disk as a single memory of
+  the same size.
+* The results are added in the same order as always. So the GPU changes the speed and not a single bit of the answer.
 
 ## How the file is made
 
@@ -161,7 +177,7 @@ decoder of its own (`src/deep.hpp`):
 
 The compressor (`large/deepseek.py`) keeps the states of 1.1 million tokens for the original and for the compressed model in main memory,
 73 GB, and works on one layer at a time: an A100 with 80 GB needs 1.8 hours. The original weights have only 4 bits, so what is
-rounded here was rounded before. This version runs on the CPU, not on a GPU yet.
+rounded here was rounded before.
 
 ## Qwen4
 
