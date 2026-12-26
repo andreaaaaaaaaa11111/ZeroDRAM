@@ -83,5 +83,14 @@ python qwen4.py join model --parts parts --out qwen4-35b.zdram --name Qwen4-35B-
 python qwen4.py compare model --keep last.pt --file qwen4-35b.zdram
 ```
 
+**gpt-oss-20b and gpt-oss-120b** need no GPU and no samples, only numpy and a few minutes. Their experts have 4 bits in the original already and are
+taken over bit by bit. Only the attention and the token tables are rounded, with 16 bits in the original and 6 to 7 here:
+
+```bash
+hf download openai/gpt-oss-20b --local-dir model --include '*.json' '*.safetensors' --exclude 'original/*' 'metal/*'
+python gptoss.py make model gpt-oss-20b.zdram
+python gptoss.py check model gpt-oss-20b.zdram texts.npz        # arrays of tokens: its answers and those of the original
+```
+
 `compress.py compare model --data texts.npz --file qwen3-30b.zdram` lets the engine itself answer the test texts, and with `--gguf FILE`
 it measures GGUF files. `--after 4` takes other texts than `run` does.
