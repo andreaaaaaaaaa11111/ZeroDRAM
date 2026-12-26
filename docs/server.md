@@ -43,6 +43,16 @@ the sliders next to a model. The experts that are used least make room for those
 but at least three quarters of it; then 10 GB of the disk stay free. How slow this is depends on the network and on how much is missing:
 [results](results.md#a-part-of-the-file). `zerodram get` without `--disk` completes the file later.
 
+**A lighter copy** is the other way to a smaller file, and the better one: a whole model that needs no network, with coarser weights for the
+experts that count least. The computer makes it while the original arrives, and keeps nothing else:
+
+```bash
+zerodram get deepseek-v4-flash --light 70000 --for it,en,code      # a copy of about 70 GB, for these kinds of texts
+```
+
+In the page it is the first choice behind the button with the sliders, for models with which we have measured what it costs. How it works and
+what it costs: [large.md](large.md#lighter-copies).
+
 Without a network, `--local` (or the box on the page) uses only the experts that are on the disk: the best ones of them take the place of
 those that are missing. This is for emergencies. The answers get clearly worse, even if 90% of the file are there.
 

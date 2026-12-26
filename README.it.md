@@ -159,6 +159,9 @@ zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style
                                         folder. Without it: the one for downloads
 zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
                                         A large one can be used before all of it is there
+zerodram light MODEL COPY --size MB [--for KINDS]
+                                        a lighter copy of a model with experts: those that some kinds of texts hardly
+                                        need get coarser weights
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -171,8 +174,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   Without a limit the system keeps the weight file in its cache, or half of the memory of the
                   computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
---gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
---gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one. With Qwen4 and
+                  DeepSeek V4 it has the experts that are used most, and the processor computes the others
+--gpu-memory MB   limit for what is on the GPU
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
                   Fewer weights are read, so answers are faster with little memory, but not as good. The file
                   names a share as well, and the larger one counts
@@ -188,6 +192,15 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
                   used least are missing, and come from the network when they are needed. This happens without
                   this option, too, if the disk has not enough room for all of a file but for three quarters of it
+--light MB        get, for models with experts: this computer makes a lighter copy with about so many MB while the file
+                  comes from the network, and keeps nothing else. It is a whole model that needs no network. Its answers
+                  are not the same as those of the file: how close they are depends on the size and on --for
+--for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
+                  more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
+                  Japanese and Korean, ar other ones, code, math
+--power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
+                  lower clock: slower, with 40 to 75% of the energy) or auto (full until the
+                  computer would get warm, then cool for a while). The answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model

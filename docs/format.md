@@ -186,3 +186,31 @@ the large models. The rest follows the network:
   192 bits. Every two numbers are one of 1,024 pairs that a book in the file lists. Ten bits say which one, and those for the next pair begin
   three bits later, so neighbours share seven bits. The encoder finds the ring with the smallest error by dynamic programming. A row takes 24
   bytes in place of 256.
+
+## Lighter copies, and files next to a model
+
+A copy that this program has made lighter ([large.md](large.md#lighter-copies)) is a file like any other. At byte 3072, which is empty in
+other files, it says what it was made of:
+
+| bytes | type | meaning |
+| --- | --- | --- |
+| 0 | 8 characters | `ZDLIGHT1` |
+| 8 | int64 | bytes of the original |
+| 16 | 32 bytes | its SHA-256 |
+| 48 | int64 | the size that was asked for |
+| 56 | 16 × float32 | how much each kind of texts has counted: it, en, eu, ru, zh, ar, code, math, and room for others |
+| 120 | float32 | an estimate of the harm: 1 is that of a step that is 1.5 times as large everywhere |
+
+While it is being made its name is `NAME.zdram.light`, and a note at its end says how far it is.
+
+`NAME.zdram.part` is a file that has not arrived completely, see [server.md](server.md#a-part-of-a-model-is-enough).
+
+`NAME.zdram.uses` says how often this computer has used every expert. It can be deleted at any time.
+
+| bytes | type | meaning |
+| --- | --- | --- |
+| 0 | 8 characters | `ZDUSES01` |
+| 8 | int64 | bytes of the model: notes for another file are not used |
+| 16 | int64 | number of experts, layer by layer |
+| 24 | float64 | tokens that were counted. An old one counts half after 30,000 others |
+| 32 | float32 each | how many of them have used every expert |
