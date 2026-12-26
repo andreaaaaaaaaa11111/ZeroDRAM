@@ -451,17 +451,25 @@ struct Deep : Branched {
     }
 
     // ------------------------------------------------------------------------------------------------ experts
+    // What the scores of the router count when the experts are chosen.
+    void worth(const DeepLayer& f, const float* score, float* w) const {
+        for (int e = 0; e < int(m.h.experts); e += 4) {
+            const F x = soft(vld1q_f32(score + e));
+            vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
+        }
+    }
+
     // The experts of a row from the scores of the router, by number, and their shares. -1: left out. The shared one is
     // the last. sure: by how much each is better than the first one that is not taken. real: the scores for the shares, if
-    // others decide who is taken.
+    // others decide who is taken. missed: added to what decides, see Foresight.
     void choose(const DeepLayer& f, const uint8_t* gone, int64_t token, const float* score, int* expert, float* share,
-                float* sure, const float* real = nullptr) const {
+                float* sure, const float* real = nullptr, const float* missed = nullptr) const {
         const int E = int(m.h.experts), T = int(m.h.top);
         float v[1024], w[1024];
+        worth(f, score, w);
         for (int e = 0; e < E; e += 4) {
-            const F x = soft(vld1q_f32(score + e));
-            vst1q_f32(v + e, real ? soft(vld1q_f32(real + e)) : x);
-            vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
+            vst1q_f32(v + e, soft(vld1q_f32((real ? real : score) + e)));
+            if (missed) vst1q_f32(w + e, vaddq_f32(vld1q_f32(w + e), vld1q_f32(missed + e)));
         }
         for (int e = 0; gone && e < E; e++)
             if (gone[e]) v[e] = 0, w[e] = -std::numeric_limits<float>::infinity();
@@ -508,6 +516,11 @@ struct Deep : Branched {
         product(router, 1, [&](int p, Arena& s, int r, int c) {
             times(router, p, s, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
+        if (foretold && !f.hash) {
+            float w[1024];
+            worth(f, score + size_t(n - 1) * size_t(E), w);
+            m.foresight.learn(l, w);
+        }
         single([&](int r, Arena&) {
             const float* s = score + size_t(r) * size_t(E);
             const auto decide = [&](const float* by, const float* real) {
@@ -575,11 +588,16 @@ struct Deep : Branched {
     bool dropped(int e) const { return e >= 0 && e < int(m.h.experts) && drop[size_t(e)]; }
 
     std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
+    bool foretold = false;
 
-    // Asks for the experts that this layer and the next ones will probably take, from the state that is there now.
+    // Asks for the experts that this layer and the next ones will probably take, from the state that is there now. One that is
+    // less sure than LIMIT is not read, see Foresight: the disk is always busy here, and what is read in vain takes the
+    // place of something else.
     void foresee(int l) {
-        if (!m.store || !m.feed || !m.store->scarce()) return;
-        const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
+        static constexpr float LIMIT = 2; // measured
+        foretold = m.store && m.feed && m.store->scarce();
+        if (!foretold) return;
+        const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? Foresight::FAR : 1),
                   many = (n + FEW - 1) / FEW;
         std::vector<int> pick(size_t(layers * n * T));
         std::vector<float> sure(pick.size()), much(pick.size());
@@ -614,10 +632,21 @@ struct Deep : Branched {
             }
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((i * n + first + r) * T);
-                if (f.hash) std::fill_n(score[r], E, 0.f);
+                const float* const missed = f.hash ? nullptr : m.foresight.missed(l + i, i);
+                if (f.hash)
+                    std::fill_n(score[r], E, 0.f);
+                else if (first + r == n - 1) {
+                    float v[1024];
+                    worth(f, score[r], v);
+                    for (int e = 0; e < E; e++) v[e] += missed[e];
+                    m.foresight.tell(l + i, i, v);
+                }
                 const auto decide = [&](const float* by, const float* real) {
-                    choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real);
-                    std::copy_n(share, T - 1, &much[to]);
+                    choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real, missed);
+                    for (int k = 0; k < T - 1; k++) {
+                        sure[to + size_t(k)] = f.hash ? LIMIT : std::max(0.f, m.foresight.sure(l + i, i, sure[to + size_t(k)]));
+                        much[to + size_t(k)] = share[k];
+                    }
                 };
                 decide(score[r], nullptr);
                 if (loose && !f.hash)
@@ -637,7 +666,8 @@ struct Deep : Branched {
                     hope4[e] = std::max(hope4[e], sure[size_t(j)] + 1e-9f);
                     part4[e] = std::max(part4[e], much[size_t(j)]);
                 }
-            part4[size_t(E)] = m.d.scale; // all tokens use it
+            hope4[size_t(E)] = LIMIT; // all tokens use it
+            part4[size_t(E)] = m.d.scale;
             const size_t from = order.size();
             order.push_back((l + i) * N + E);
             for (int e = 0; e < E; e++)
@@ -646,7 +676,10 @@ struct Deep : Branched {
                 const float s = hope4[size_t(u % N)], t = hope4[size_t(v % N)];
                 return s != t ? s > t : u < v;
             });
-            for (size_t j = from; j < order.size(); j++) vague.push_back(part4[size_t(order[j] % N)] < faint);
+            for (size_t j = from; j < order.size(); j++) {
+                const size_t e = size_t(order[j] % N);
+                vague.push_back(uint8_t((part4[e] < faint ? 1 : 0) | (hope4[e] < LIMIT ? 2 : 0)));
+            }
         }
         m.store->foresee(order.data(), int(order.size()), vague.data());
     }

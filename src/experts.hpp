@@ -45,7 +45,8 @@ public:
     // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null. rough: which
     // ones are good enough without their last bits, if these are not in memory. May be null: none.
     void plan(const int* expert, const int* rows, int count, const uint8_t* rough = nullptr);
-    // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way.
+    // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way. rough: 2 is
+    // added for those that are not sure enough to be read. If they are in memory, they stay there.
     void foresee(const int* expert, int count, const uint8_t* rough = nullptr);
     // Is it better to foresee, or are all experts in memory anyway?
     bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }

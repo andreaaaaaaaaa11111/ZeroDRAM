@@ -142,6 +142,7 @@ void Store::foresee(const int* expert, int count, const uint8_t* rough) {
             Entry& x = entry[size_t(e)];
             x.hope = true;
             ask(e);
+            if (rough && rough[i] & 2) continue;
             const bool full = !rough || !rough[i];
             if (x.state != OUT && !(x.state == IN && x.rough && full)) continue;
             x.full = full;

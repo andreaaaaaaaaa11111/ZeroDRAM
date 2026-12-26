@@ -3,6 +3,7 @@
 #include "../include/zerodram.h"
 #include "errands.hpp"
 #include "feed.hpp"
+#include "foresight.hpp"
 #include "math.hpp"
 #include "pool.hpp"
 #include "text.hpp"
@@ -392,6 +393,7 @@ struct zd_model {
     // For experts that must be read: n2 and z2 of all layers, or what the gates of a hybrid model usually let through. See
     // foresee().
     zd::Map ways;
+    zd::Foresight foresight; // how good these forecasts are
     size_t resident = 0;
     // The cache of 32 positions. Compact files: bytes of all layers, places of the layers. Both kinds: most bytes and
     // usual bytes of a layer.
