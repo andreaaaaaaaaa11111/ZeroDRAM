@@ -46,7 +46,7 @@ public:
     private:
         friend class Power;
         void follow();
-        int own = 0, now = 0; // its class before, and now. 0: it stays as it is
+        [[maybe_unused]] int own = 0, now = 0; // its class before, and now. 0: it stays as it is
     };
 
     // In the middle of a pass: is it time for another step?
