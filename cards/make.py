@@ -162,16 +162,17 @@ It answers at once unless you ask for thoughts, with `--think`, or with the butt
 
 ## Memory and speed
 
-The whole file does not have to fit into memory: 3.3 GB are always needed, and the experts come from the disk when a token asks for them. Measured so far only on virtual machines:
+The whole file does not have to fit into memory: 3.3 GB are always needed, and the experts come from the disk when a token asks for them:
 
 | limit | seconds per token | machine |
 | --- | --- | --- |
-| 4 GB | 4.2 | AMD EPYC, slow disk (250 MB per second) |
-| 8 GB | 3.6 | AMD EPYC, slow disk |
-| 24 GB | 0.75 | Intel Xeon, prompts and single tokens mixed |
-| 100 GB | 0.23 | Intel Xeon, prompts and single tokens mixed |
+| 8 GB | 0.7 to 0.8 | MacBook Air M4, 16 GB, its own SSD |
+| 4 GB | 4.2 | AMD EPYC, virtual machine, slow disk (250 MB per second) |
+| 8 GB | 3.6 | AMD EPYC, virtual machine, slow disk |
+| 24 GB | 0.75 | Intel Xeon, virtual machine, prompts and single tokens mixed |
+| 100 GB | 0.23 | Intel Xeon, virtual machine, prompts and single tokens mixed |
 
-A Mac has not been measured. Every expert that is not in memory costs a read of 10 MB, so with little memory expect several seconds per token.
+Every expert that is not in memory costs a read of 10 MB, so the speed of the disk decides.
 
 ## How close to the original
 
@@ -204,7 +205,7 @@ On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight que
 
 | limit | tokens per second | first token |
 | --- | --- | --- |
-| 8 GB | 21 to 25 | 0.8 to 1.2 s |
+| 8 GB | 25 to 31 | 0.4 to 0.9 s |
 | 6 GB | 21 | 1.2 s |
 | 4 GB | 15 | 1.5 s |
 | 3 GB | 11 | 1.6 s |
@@ -250,6 +251,46 @@ Measured on a MacBook Air (M4), with whole answers to eight questions. The two f
 How close they are to the originals, compared with files for llama.cpp: [docs/results.md]({github}/blob/main/docs/results.md).
 ''')
 
+CARDS['gpt-oss-20b-ZeroDRAM'] = dict(
+    name='gpt-oss 20B', id='gpt-oss-20b', memory=8000, version='3.3', maker='OpenAI', origin='openai/gpt-oss-20b',
+    front=dict(licence='apache-2.0', languages='en, it, de, fr, es', tags='moe, ssd-offload, reasoning, chat'),
+    files=['gpt-oss-20b.zdram'],
+    licence='Licence: Apache-2.0, like the original, see `LICENSE`. The original comes with a `USAGE_POLICY`, which is here too. Changes: all weights outside of the experts are rounded, and the file has another form.',
+    body='''# gpt-oss 20B for ZeroDRAM
+
+The open model of OpenAI with **21 billion weights in 8 GB of memory**, on a normal computer without a graphics card. One file of 11.5 GB instead of 13.8, for [ZeroDRAM]({github}).
+
+It is strong in reasoning, mathematics and code, and hardly different from the original: its experts are kept bit by bit.
+
+A token needs only 4 of the 32 experts in each of the 24 layers. ZeroDRAM reads them from the SSD when they are needed, foresees the next ones, and keeps those in memory that are used most.
+
+{use}
+It answers at once unless you ask for thoughts, with `--think`, or with the button in the chat page.
+
+## Memory and speed
+
+On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight questions, with 8 seconds between them:
+
+| limit | tokens per second | first token after |
+| --- | --- | --- |
+| 8 GB | 17 to 36, on average 31 | 0.8 s |
+| 6 GB | 8 to 23, on average 13 | 1.5 s |
+| 4 GB | about 6 | 1.8 s |
+
+An expert has 13 MB, so this model is quick with 8 GB and slow with less. With little memory [Qwen3 30B](https://huggingface.co/{account}/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) and [Qwen4 35B](https://huggingface.co/{account}/Qwen4-35B-A3B-ZeroDRAM) are quicker. The limit changes the speed and never the answer. The file has to lie on a fast SSD inside of the computer.
+
+## How close to the original
+
+*Divergence*: how far the predicted probabilities are from those of the original (0: equal). 16 conversations that the file was not made with:
+
+| | divergence | same most likely token | loss of the original | loss of this file |
+| --- | --- | --- | --- | --- |
+| the answers | 0.007 | 97.2% | 1.306 | 1.306 |
+| what stands before them: marks, system message, question | 0.055 | 88.3% | 5.180 | 5.219 |
+
+The difference comes from the inputs of every matrix, which ZeroDRAM rounds to 8 bits, and from the weights outside of the experts, which have 6 to 9 bits. This file was not tested with an exam. All measurements: [docs/results.md]({github}/blob/main/docs/results.md#gpt-oss-20b).
+''')
+
 sums = {}
 for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sums.txt')):
     h, f = line.split()
@@ -269,6 +310,10 @@ for repo, c in CARDS.items():
         foot = foot.replace('[HuggingFaceTB/SmolLM2-360M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct)',
                             '[SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) and [SmolLM2-360M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct)'
                             ).replace('The file works', 'The files work').replace(', so answers differ from those of the original.', ', so answers differ from those of the originals.')
+    if repo.startswith('gpt-oss'):
+        old = f'These are **not the original weights**. The weights of [{c["origin"]}](https://huggingface.co/{c["origin"]}) were rounded and fitted anew by the [compressor of ZeroDRAM]({GITHUB}/tree/main/large), so answers differ from those of the original.'
+        assert old in foot
+        foot = foot.replace(old, f'This is **not the original file**. The experts of [{c["origin"]}](https://huggingface.co/{c["origin"]}) are kept bit by bit, all other weights were rounded by the [converter of ZeroDRAM]({GITHUB}/tree/main/large), so answers can differ from those of the original.')
     os.makedirs(repo, exist_ok=True)
     text = card(front, c['body'].format(use=USE.format(**x), **x) + '\n' + foot)
     assert '{' not in text, repo

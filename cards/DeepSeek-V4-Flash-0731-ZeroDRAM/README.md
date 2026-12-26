@@ -10,7 +10,7 @@ tags: [zerodram, low-memory, moe, ssd-offload, reasoning, chat]
 
 # DeepSeek V4 Flash for ZeroDRAM
 
-A model with **284 billion weights that runs in 24 GB of memory**, without a graphics card. One file of 114 GB instead of 167, for [ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM).
+A model with **284 billion weights that runs in 4 GB of memory**, slowly, without a graphics card. One file of 114 GB instead of 167, for [ZeroDRAM](https://github.com/andreaaaaaaaaa11111/ZeroDRAM).
 
 A token needs only 3% of the model, 258 of its 11,008 experts and what all tokens share. The rest stays on the disk. So the speed depends on the disk and on the memory you give it, and with little memory it takes patience. If you want quick answers on a small computer, take [Qwen3 30B](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM).
 
@@ -32,14 +32,17 @@ It answers at once unless you ask for thoughts, with `--think`, or with the butt
 
 ## Memory and speed
 
-The whole file does not have to fit into memory: 3.3 GB are always needed, and the experts come from the disk when a token asks for them. Measured so far only on a virtual machine with an Intel Xeon, with prompts and single tokens mixed:
+The whole file does not have to fit into memory: 3.3 GB are always needed, and the experts come from the disk when a token asks for them:
 
-| limit | seconds per token |
-| --- | --- |
-| 24 GB | 0.75 |
-| 100 GB | 0.23 |
+| limit | seconds per token | machine |
+| --- | --- | --- |
+| 8 GB | 0.7 to 0.8 | MacBook Air M4, 16 GB, its own SSD |
+| 4 GB | 4.2 | AMD EPYC, virtual machine, slow disk (250 MB per second) |
+| 8 GB | 3.6 | AMD EPYC, virtual machine, slow disk |
+| 24 GB | 0.75 | Intel Xeon, virtual machine, prompts and single tokens mixed |
+| 100 GB | 0.23 | Intel Xeon, virtual machine, prompts and single tokens mixed |
 
-A Mac, and less than 24 GB, have not been measured. Every expert that is not in memory costs a read of 10 MB, so with little memory expect several seconds per token.
+Every expert that is not in memory costs a read of 10 MB, so the speed of the disk decides.
 
 ## How close to the original
 
