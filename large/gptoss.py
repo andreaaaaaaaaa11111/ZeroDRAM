@@ -78,8 +78,10 @@ def one(w, layer, e):
 
 def grid(w, step, threads=4):
     """Rounds a matrix [inputs, columns]. step [columns]: one of the numbers t*(2y+1). The numbers y follow the rule that saves a
-    bit (src/round.cpp). Returns the numbers, the kinds of their blocks and the step."""
+    bit (src/round.cpp). Returns the numbers, the kinds of their blocks and the step. That is larger where 12 bits would not be enough
+    for the largest weight of a column."""
     k, n = w.shape
+    step = np.maximum(step, np.abs(w).max(0) / 8180.)
     out, kind = np.empty((k, n), '<i2'), np.empty((k // 4, n // 32), 'u1')
     unit, ones = np.eye(64, dtype='f'), np.ones(max(64, n), 'f')
     for a in range(0, k, 64):
