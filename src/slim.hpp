@@ -35,6 +35,7 @@ public:
         int64_t bytes = 0, done = 0; // of the original, and those of them that have been used
         Wish wish;
         bool working = false, whole = false;
+        bool dry = false;  // nothing arrives at the moment. It tries again and again
         double speed = 0;  // bytes of the original per second
         std::string error; // why it has stopped
         // An estimate for a complete copy: how much further from the model as it was before any compression its answers are,
@@ -106,6 +107,7 @@ private:
     float harm = 0;
 
     std::atomic<bool> quit{false};
+    std::atomic<bool> dry{false}, begun{false}; // the last word of the network was a failure; it has sent something
     std::mutex lock;
     bool working = true, whole = false;
     int64_t used = 0, moved = 0;

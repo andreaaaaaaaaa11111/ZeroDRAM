@@ -265,6 +265,7 @@ Slim::Now Slim::now() {
     n.error = error;
     const double t = clock();
     if (t > times.front().first + .2) n.speed = double(moved - times.front().second) / (t - times.front().first);
+    n.dry = working && dry && n.speed <= 0;
     if (t > times.back().first + .5) {
         times.emplace_back(t, moved);
         if (times.size() > 40) times.pop_front();
@@ -306,9 +307,16 @@ void Slim::get(int64_t at, int64_t n, uint8_t* to, bool again) {
     if (cache && !again && cache->read(at, n, to)) return;
     std::string why;
     const int64_t from = at;
-    if (pull(at, from + n, [&] { return !quit; }, [&](const char* p, int64_t k) { std::memcpy(to + (at - from), p, size_t(k)); },
-             [] { return 9; }, why))
-        return;
+    const auto take = [&](const char* p, int64_t k) {
+        dry = false;
+        begun = true;
+        std::memcpy(to + (at - from), p, size_t(k));
+    };
+    const auto tries = [&] {
+        dry = true;
+        return begun ? Pull::PATIENT : Pull::TRIES;
+    };
+    if (pull(at, from + n, [&] { return !quit; }, take, tries, why)) return;
     if (quit) throw Quit{};
     throw std::runtime_error("a part of the model cannot come from the network: " + why);
 }

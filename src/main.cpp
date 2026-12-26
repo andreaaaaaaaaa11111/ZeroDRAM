@@ -58,9 +58,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
                   more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
                   Japanese and Korean, ar other ones, code, math
---power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
-                  lower clock: slower, with 40 to 75% of the energy) or auto (full until the
-                  computer would get warm, then cool for a while). The answers are the same
+--power X         on a Mac with an Apple chip: full (as without this option), auto (full until the chip has 58 degrees
+                  Celsius, then as much as keeps it there) or cool (the same with 52 degrees). There are
+                  no pauses, and the answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -240,6 +240,8 @@ struct Arguments {
     }
 };
 
+constexpr char DRY[] = "  waiting for the network";
+
 // Says what a lighter copy is, and waits for it. False: it was stopped.
 bool wait(const std::function<Slim::Now()>& now) {
     const bool person = isatty(2);
@@ -255,7 +257,8 @@ bool wait(const std::function<Slim::Now()>& now) {
         if (n.speed > 0) {
             const int64_t left = int64_t(double(n.bytes - n.done) / n.speed);
             std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
-        }
+        } else if (n.dry)
+            std::fputs(DRY, stderr);
     }
 }
 
@@ -624,7 +627,8 @@ int get(const Arguments& a) {
         if (n.speed > 0) {
             const int64_t left = int64_t(double(all - n.done) / n.speed);
             std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
-        }
+        } else if (n.dry)
+            std::fputs(DRY, stderr);
         if (n.ready) std::fputs("  can be used", stderr);
     }
     std::printf("%s/%s\n", library.folder.c_str(), o.file.c_str());

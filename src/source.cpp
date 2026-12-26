@@ -21,7 +21,7 @@
 
 namespace zd {
 namespace {
-constexpr int TRIES = 6, URGENT = 5;       // without any progress, and if a pass waits
+constexpr int URGENT = 5;                  // failures in a row, if a pass waits
 constexpr int64_t RUN = 1024;              // units that one worker gets
 constexpr float HALF = 2000, MOST = 3000;  // tokens: after so many a use counts half, and the weight of all earlier ones
 constexpr char MAGIC[8] = {'Z', 'D', 'P', 'A', 'R', 'T', '0', '1'};
@@ -304,6 +304,7 @@ Source::Now Source::now() {
     n.error = error;
     const double t = clock();
     if (!checking && t > times.front().first + .2) n.speed = double(moved - times.front().second) / (t - times.front().first);
+    n.dry = n.loading && dry && n.speed <= 0;
     if (t > times.back().first + .5) {
         times.emplace_back(t, moved);
         if (times.size() > 12) times.pop_front();
@@ -357,7 +358,7 @@ void Source::take(int e, const std::atomic<bool>& stop) {
     while (!whole && x.lack) {
         if (stop || quit || failures != before) {
             x.pins--;
-            throw std::runtime_error(stop || quit ? "stopped" : "a part of the model cannot come from the network: " + error);
+            throw std::runtime_error(stop || quit ? "stopped" : "a part of the model cannot come from the network: " + reason);
         }
         want(e);
         todo.notify_all();
@@ -604,6 +605,7 @@ bool Source::fetch(const Task& t, std::string& why) {
         put(file, p, n, at);
         const int64_t from = at / UNIT, to = at + n == end ? t.to : (at + n) / UNIT;
         std::lock_guard<std::mutex> g(lock);
+        dry = false;
         moved += n;
         if (to > from) arrived(t, from, to);
         if (const double x = clock(); x > times.back().first + .5) {
@@ -613,7 +615,8 @@ bool Source::fetch(const Task& t, std::string& why) {
     };
     const auto tries = [&] {
         std::lock_guard<std::mutex> g(lock);
-        return asked(t) ? URGENT : TRIES;
+        dry = true;
+        return asked(t) ? URGENT : there ? Pull::PATIENT : Pull::TRIES;
     };
     return Pull{url, bytes}(at, end, go, take, tries, why);
 }
@@ -732,8 +735,11 @@ void Source::work() {
         if (!ok) again(); // the rest of it comes later
         // If the pass that wanted it has ended, the next one tries again.
         if (!ok && !quit && !why.empty() && (t.idle || t.pass == passes || dead)) {
-            error = why;
-            loading = false;
+            reason = why;
+            if (!loading || !urgent || dead || !there) { // else the download goes on, with more patience than a pass has
+                error = why;
+                loading = false;
+            }
             hoped.clear();
             if (!there) { // there is no such file
                 unlink((path + ".part").c_str());

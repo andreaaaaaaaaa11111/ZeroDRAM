@@ -26,6 +26,7 @@ public:
         State state = NONE;
         int64_t done = 0;
         double speed = 0; // bytes per second
+        bool dry = false; // the network is away. It tries again and again
         std::string error;
         // Can it be used? Even a part of a large model can: what is missing comes when it is needed. start: this happens as
         // soon as so many bytes are there, 0: this is not known yet. limit: no more of them stay on the disk, 0: all.

@@ -23,7 +23,7 @@ import test_server
 import zerodram as zd
 from test_engine import same, tokens
 from test_program import PROGRAM
-from test_source import UNIT, Shelf
+from test_source import UNIT, Shelf, outage
 from zerodram.convert import FIRST, HEADER
 from zerodram.core import library
 from zerodram.large import MORE
@@ -205,6 +205,20 @@ class Light(unittest.TestCase):
                     r = self.program('get')
                     self.assertIn('lighter copy', r.stdout)
                     path.unlink()
+
+    def test_same_weights(self):
+        """With enough room no weight changes: the experts are only packed, and the answers stay the same, bit for bit."""
+        whole, ids = len(Shelf.files['deep']), tokens(1, 120)
+        self.program('get', 'deep', '--light', .97 * whole / 1e6)
+        path = self.models / 'deep.zdram'
+        self.assertLess(path.stat().st_size, .97 * whole)
+        self.assertEqual(answers(path, ids).tobytes(), answers(self.folder / 'deep', ids).tobytes())
+
+    def test_outage(self):
+        size = self.size('large', .7)
+        self.program('light', self.folder / 'large', self.models / 'want', '--size', size)
+        outage(self, ['large', '--light', size])
+        self.assertEqual((self.models / 'large.zdram').read_bytes(), (self.models / 'want').read_bytes())
 
     def test_damaged(self):
         """If what every pass needs has arrived damaged nothing is made of it, and the next time all is well."""

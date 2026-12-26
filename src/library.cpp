@@ -210,6 +210,7 @@ Library::Now Library::now(const Offer& o) {
         n.state = s.working ? LOADING : !s.error.empty() || !n.error.empty() ? FAILED : PART;
         n.done = s.done;
         n.speed = s.working ? s.speed : 0;
+        n.dry = s.dry;
         n.light = s.wish.bytes;
         n.wish = s.wish;
         if (!s.error.empty()) n.error = s.error;
@@ -225,6 +226,7 @@ Library::Now Library::now(const Offer& o) {
     if (Source::Now p; Source::look(path, p)) {
         n.done = p.done;
         n.speed = p.loading ? p.speed : 0;
+        n.dry = p.dry;
         n.ready = p.ready();
         n.start = p.start;
         n.limit = p.limit;
@@ -252,8 +254,7 @@ std::string Library::describe() {
                 if (n.wish.kind[k] > 0) s += (s.back() == '[' ? "" : ",") + quote(Kinds::names()[k]);
             s += "]";
         }
-        s +=
-            (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
+        s += (n.dry ? ",\"dry\":true" : "") + (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
     }
     return s + "]}";
 }

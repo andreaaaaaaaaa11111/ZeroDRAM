@@ -13,7 +13,7 @@ R"JSON({"models": [
  "en": "The quickest of the large ones, also with little memory: answers well in many languages and writes code. The first choice with 8 GB of memory.",
  "it": "Il più veloce dei grandi, anche con poca memoria: risponde bene in molte lingue e scrive codice. La prima scelta con 8 GB di memoria."},
 {"id": "deepseek-v4-flash", "file": "deepseek-v4-flash.zdram", "name": "DeepSeek V4 Flash", "maker": "DeepSeek",
- "weights": 284000000000, "bytes": 114057232384, "experts": 11008, "base": 3554623488, "least": 4000000000, "good": 64000000000, "licence": "MIT",
+ "weights": 284000000000, "bytes": 114057232384, "experts": 11008, "base": 3554623488, "light": "104:100", "least": 4000000000, "good": 64000000000, "licence": "MIT",
  "sha256": "1bc80f5fd0492c5201f528b19c51c129c66f63e767b4fbc195a08f79705a5321",
  "origin": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731",
  "url": "https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM/resolve/main/deepseek-v4-flash.zdram",

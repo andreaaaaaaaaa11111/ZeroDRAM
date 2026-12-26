@@ -72,7 +72,7 @@ bool Pull::operator()(int64_t& at, int64_t end, const std::function<bool()>& go,
         if (why.empty()) why = "the connection has ended";
         const bool busy = why.find("error: 429") != why.npos || why.find("error: 5") != why.npos;
         if ((result == 22 && !busy) || tries >= most()) return false;
-        for (int i = 0; i < 4 << tries && go(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        for (int i = 0; i < 4 << std::min(tries, 5) && go(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
 }
 } // namespace zd
