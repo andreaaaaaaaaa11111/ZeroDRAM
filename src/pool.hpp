@@ -51,14 +51,16 @@ public:
     int size() const { return int(own.size()); }
 
     // f(block, thread) must not throw. Blocks are independent. All of them are done when this returns. One caller at a
-    // time.
-    void run(int blocks, const std::function<void(int, int)>& f) {
+    // time. small: they are done sooner than the next one is found, and those that follow each other read the same part of the
+    // memory. So a thread takes half of its share of those that are left in one go.
+    void run(int blocks, const std::function<void(int, int)>& f, bool small = false) {
         if (blocks < 2 || workers.empty()) {
             for (int b = 0; b < blocks; b++) f(b, 0);
             return;
         }
         const int64_t e = epoch.load(std::memory_order_relaxed) + 1;
         job = &f;
+        several.store(small, std::memory_order_relaxed);
         done.store(0, std::memory_order_relaxed);
         ticket.store(uint64_t(e) << 56 | uint64_t(blocks) << 28, std::memory_order_release);
         epoch.store(e, std::memory_order_release);
@@ -111,15 +113,23 @@ private:
         Own& o = own[size_t(id)];
         uint64_t first = 0, start = 0;
         int count = 0;
-        for (;; count++) {
-            if (o.leave && left(ticket.load(std::memory_order_relaxed)) <= o.leave) break;
-            const uint64_t t = ticket.fetch_add(1, std::memory_order_acquire);
-            if (left(t) <= 0) break;
+        const float share = several.load(std::memory_order_relaxed) ? .5f / (float(size()) * o.ratio) : 0;
+        for (;;) {
+            int want = 1;
+            if (o.leave || share > 0) {
+                const int rest = left(ticket.load(std::memory_order_relaxed)) - o.leave;
+                if (rest <= 0) break;
+                want = std::max(1, std::min(rest, int(share * float(rest))));
+            }
+            const uint64_t t = ticket.fetch_add(uint64_t(want), std::memory_order_acquire);
+            const int have = std::min(want, left(t));
+            if (have <= 0) break;
             if (!count) {
                 first = t;
                 start = ticks();
             }
-            (*job)(int(t & 0xfffffff), id);
+            for (int i = 0; i < have; i++) (*job)(int(t & 0xfffffff) + i, id);
+            count += have;
         }
         if (!count) return;
         o.last = pack(first >> 56, float(ticks() - start) / float(count));
@@ -132,6 +142,7 @@ private:
     alignas(128) std::atomic<uint64_t> ticket{0}; // number of the job, its blocks, the next block: 8, 28 and 28 bits
     alignas(128) std::atomic<int> done{0};        // blocks
     std::atomic<bool> tired{false};               // the caller sleeps
+    std::atomic<bool> several{false};             // the blocks of the job are small
     alignas(128) std::atomic<int64_t> epoch{0};   // number of the job
     alignas(128) std::atomic<int> slows{0};
     std::atomic<bool> stop{false};

@@ -73,10 +73,46 @@ struct Hybrid : Branched {
 
     // Results of a matrix for all rows.
     void multiply(Matrix& t, float* out, size_t stride) {
+        if (direct && t.t.grid && t.t.k > 4 * SECTION * 4 && t.t.panels < 2 * z.pool.size()) {
+            across(t, out, stride);
+            return;
+        }
         product(t, 1, [&](int p, Arena& s, int r, int c) {
             times(t, p, s, r, c, 1, 1, out + size_t(r) * stride + p * R, int(stride), false);
         });
     }
+
+    // The same for a few rows and a matrix with many inputs and few results. It has too few panels for the threads, most of
+    // which would wait for the last one, so they share its inputs, too. The sums are integers: their order does not matter.
+    void across(Matrix& t, float* out, size_t stride) {
+        const int T = z.pool.size(), parts = (t.t.k / 4 + SECTION - 1) / SECTION, row = n * R;
+        const auto some = [&](int first, int count) {
+            const size_t own = size_t(count * row) + R; // the last ones only keep the threads apart
+            sums.assign(own * size_t(T), 0);
+            z.pool.run(count * parts, [&](int i, int id) {
+                int32_t *acc = z.arena[size_t(id)].acc, *to = sums.data() + own * size_t(id) + i / parts * row;
+                grid_dot(t.t, first + i / parts, n, few, acc, i % parts, i % parts + 1);
+                for (int j = 0; j < row; j += 4) vst1q_s32(to + j, vaddq_s32(vld1q_s32(to + j), vld1q_s32(acc + j)));
+            }, true);
+            for (int p = 0; p < count; p++) {
+                int32_t* acc = sums.data() + p * row;
+                for (int i = 1; i < T; i++)
+                    for (int j = 0; j < row; j += 4)
+                        vst1q_s32(acc + j, vaddq_s32(vld1q_s32(acc + j), vld1q_s32(acc + size_t(i) * own + j)));
+                neon_floats(acc, n, t.columns(first + p, nullptr), shift.data(), scale.data(), 1, 1, out + (first + p) * R, stride, false);
+            }
+        };
+        if (!m.feed) {
+            some(0, t.t.panels);
+            return;
+        }
+        for (const zd::Part& p : t.part) {
+            t.t.base = m.feed->take(p.piece);
+            some(p.first, p.last - p.first);
+            m.feed->drop(p.piece);
+        }
+    }
+    std::vector<int32_t> sums; // of every thread
 
     // 1/sqrt(the sum of the squares times by, plus eps).
     float inverse(const float* v, int count, float by) const {
@@ -788,6 +824,7 @@ struct Hybrid : Branched {
     std::vector<int> guess;           // of all rows
     std::vector<float> sure, much;    // how sure they are, see Foresight, and their shares
     std::vector<float> chance, heavy; // the largest ones of every expert of a layer
+    std::vector<float> forecast;      // [layers][n][..]: scores of the experts, then the inputs of the routers
     bool foretold = false;
 
     // What foresee() knows of a layer: how much every number of the branches counts on average.
@@ -847,29 +884,51 @@ struct Hybrid : Branched {
             pick[T - 1] = -1;
         };
         if (direct) {
-            z.pool.run(layers, [&](int i, int id) {
-                Arena& s = z.arena[size_t(id)];
-                Matrix router = m.hybrid[size_t(l + i)].m[7]; // these weights stay in memory
+            // First the inputs of every layer. The panels of its router wait for them, and who computes the last one decides.
+            struct Early {
+                std::atomic<int> ready{0}, left{0};
                 Row row[FEW];
-                float unit[FEW], score[FEW][1024 + R];
-                for (int j = 0; j < n; j++) {
-                    float* v = s.row + size_t(j) * size_t(D);
-                    near4(l + i, j, v);
-                    const Quant q = quant(span(v, D));
-                    uint8_t* code = s.codes + j * D;
-                    zd::encode<false>(v, code, size_t(D), q);
-                    row[j] = halve(code, D, q.zero, code, s.rest + j * D, s.xs + j * (D / 4));
-                    unit[j] = q.scale;
-                }
-                for (const zd::Part& o : router.part) {
-                    router.t.base = m.feed->kept(o.piece);
-                    for (int p = o.first; p < o.last; p++) {
-                        const int32_t no[FEW] = {};
-                        tree_dot(router.t, p, n, row, s.acc);
-                        neon_floats(s.acc, n, router.columns(p, nullptr), no, unit, 1, 1, score[0] + p * R, 1024 + R, false);
+                float unit[FEW];
+            } early4[Foresight::FAR];
+            constexpr size_t WIDE = 1024 + R;
+            const int P = m.hybrid[size_t(l)].m[7].t.panels;
+            forecast.resize(size_t(layers * n) * (WIDE + size_t(D) * 3 / 4));
+            float* const score = forecast.data();
+            for (int i = 0; i < layers; i++) early4[i].left = P;
+            z.pool.run(layers * (1 + P), [&](int task, int id) {
+                Arena& s = z.arena[size_t(id)];
+                if (task < layers) {
+                    Early& e = early4[task];
+                    for (int j = 0; j < n; j++) {
+                        uint8_t* code = reinterpret_cast<uint8_t*>(score + size_t(layers * n) * WIDE) + size_t((task * n + j) * 3 * D);
+                        near4(l + task, j, s.row);
+                        const Quant q = quant(span(s.row, D));
+                        zd::encode<false>(s.row, code, size_t(D), q);
+                        e.row[j] = halve(code, D, q.zero, code, reinterpret_cast<int8_t*>(code + D), reinterpret_cast<int32_t*>(code + 2 * D));
+                        e.unit[j] = q.scale;
                     }
+                    e.ready.store(1, std::memory_order_release);
+                    e.ready.notify_all();
+                    return;
                 }
-                for (int j = 0; j < n; j++) best(i, j, score[j]);
+                const int i = (task - layers) / P, p = (task - layers) % P;
+                Early& e = early4[i];
+                for (int spin = 0; !e.ready.load(std::memory_order_acquire);)
+                    if (++spin < 5000)
+                        relax();
+                    else
+                        e.ready.wait(0, std::memory_order_acquire);
+                const Matrix& router = m.hybrid[size_t(l + i)].m[7]; // these weights stay in memory
+                Tree t = router.t;
+                for (const zd::Part& o : router.part)
+                    if (p >= o.first && p < o.last) t.base = m.feed->kept(o.piece);
+                const Side* side = reinterpret_cast<const Side*>(t.base + router.start(p));
+                const int32_t no[FEW] = {};
+                float* const to = score + size_t(i * n) * WIDE;
+                tree_dot(t, p, n, e.row, s.acc);
+                neon_floats(s.acc, n, {nullptr, side->scale, side->bias, router.unit, router.base}, no, e.unit, 1, 1, to + p * R, WIDE, false);
+                if (e.left.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    for (int j = 0; j < n; j++) best(i, j, to + size_t(j) * WIDE);
             });
         } else {
             encode(D, D, [&](int first4, int c, Arena&, Range* v) {

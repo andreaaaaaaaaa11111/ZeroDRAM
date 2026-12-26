@@ -74,7 +74,7 @@ inline void close(const int32x4_t (*sum)[8], int64_t fix, int32_t* acc) {
 
 inline int8x16_t four(const int8_t* x) { return vreinterpretq_s8_s32(vld1q_dup_s32(reinterpret_cast<const int32_t*>(x))); }
 
-void one(const Tree& t, int panel, const Row& x, int32_t* acc) {
+void one(const Tree& t, int panel, const Row& x, int32_t* acc, int from, int to) {
     int32x4_t sum[3][8] = {};
     int64_t fix = 0;
     blocks(t, panel, [&]<int B, int T>(int first, const uint8_t* group, int n, const uint8_t* p) {
@@ -102,7 +102,7 @@ void one(const Tree& t, int panel, const Row& x, int32_t* acc) {
         }
         std::memcpy(sum[T - 2], a, sizeof a);
         fix += s * REST<B, T>;
-    });
+    }, from, to);
     close(sum, fix, acc);
 }
 
@@ -134,9 +134,9 @@ template <int N> void use(const uint8_t* w, const uint8_t* group, int n, int fir
 }
 } // namespace
 
-void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
+void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc, int from, int to) {
     if (rows == 1) {
-        one(t, panel, *x, acc);
+        one(t, panel, *x, acc, from, to);
         return;
     }
     // Some blocks at a time are unpacked into the first level cache and serve all rows.
@@ -164,7 +164,7 @@ void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
                 fix[r] += s * REST<B, T>;
             }
         }
-    });
+    }, from, to);
     for (int r = 0; r < rows; r++) {
         int32x4_t own[3][8];
         for (int i = 0; i < 3; i++) std::memcpy(own[i], sum[i][r], sizeof own[i]);

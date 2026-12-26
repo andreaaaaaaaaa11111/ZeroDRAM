@@ -209,7 +209,7 @@ inline void close(const __m256i (*sum)[4], uint32_t fix, int32_t* acc) {
     }
 }
 
-void one(const Tree& t, int panel, const Row& x, int32_t* acc) {
+void one(const Tree& t, int panel, const Row& x, int32_t* acc, int from, int to) {
     static constexpr int8_t none[4] = {};
     V sum[3][8] = {};
     uint32_t fix = 0;
@@ -258,7 +258,7 @@ void one(const Tree& t, int panel, const Row& x, int32_t* acc) {
             for (int j = 0; j < 8; j++) sum[T - 2][j] = plus(sum[T - 2][j], wide(part[j]));
         }
         fix += s * uint32_t(REST<B, T>);
-    });
+    }, from, to);
     __m256i own[3][4];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 4; j++) {
@@ -301,9 +301,9 @@ void use(const uint8_t* w, const uint8_t* group, int n, int first, const Row* x,
     }
 }
 
-void dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
+void dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc, int from, int to) {
     if (rows == 1) {
-        one(t, panel, *x, acc);
+        one(t, panel, *x, acc, from, to);
         return;
     }
     constexpr int SOME = 64;
@@ -352,7 +352,7 @@ void dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
                 }
         }
         for (int r = 0; r < rows; r++) fix[r] += all[0][r] * uint32_t(REST<B, T>);
-    });
+    }, from, to);
     for (int r = 0; r < rows; r++) {
         __m256i own[3][4];
         for (int i = 0; i < 3; i++) std::memcpy(own[i], sum[i][r], sizeof own[i]);
@@ -483,7 +483,9 @@ const Kernels& best() {
 }
 } // namespace
 
-void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) { best().dot(t, panel, rows, x, acc); }
+void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc, int from, int to) {
+    best().dot(t, panel, rows, x, acc, from, to);
+}
 
 void neon_scores(const int8_t* x, int rows, size_t k, size_t next, const int8_t* w, size_t step, size_t panels,
                  int32_t* acc, size_t stride) {

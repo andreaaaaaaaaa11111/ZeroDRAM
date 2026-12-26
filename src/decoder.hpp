@@ -210,7 +210,7 @@ struct Decoder {
                     if (!direct) a.unfold(t.t, p);
                     for (int r = 0; r < n; r += CHUNKS) f(p, a, r, std::min(CHUNKS, n - r));
                 }
-            });
+            }, direct);
         };
         if (!m.feed) {
             some(0, t.t.panels);

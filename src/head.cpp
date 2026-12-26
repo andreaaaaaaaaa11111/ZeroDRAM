@@ -259,7 +259,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             // and the second one shares the decoding of the table with the first.
             const int n = 2 * c;
             const bool tree = n <= FEW && !(m->flags & ZD_SCALAR);
-            const int parts = tree ? std::max(T, std::min(8 * T, w.t.panels)) : T;
+            // Few rows: one panel after the other, see Pool::run.
             if (tree) std::fill_n(a0.rest, D, int8_t(0));
             if (tree)
                 for (int r = 0; r < n; r++)
@@ -279,6 +279,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             if (m->feed) m->feed->start(w.part[0].piece);
             for (const Part& area : w.part) {
                 if (m->feed) m->table.t.base = m->feed->take(area.piece);
+                const int count = area.last - area.first, first = area.first, parts = tree ? count : T;
                 z->pool.run(parts, [&](int part, int id) {
                     Arena& a = z->arena[size_t(id)];
                     Track* mine = track + id * c;
@@ -288,7 +289,6 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                     // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift
                     // and factor remove both.
                     const int32_t factor = tree ? 0 : m->isa->bias - 128, off = tree ? 0 : top;
-                    const int count = area.last - area.first, first = area.first;
                     for (int p = first + count * part / parts; p < first + count * (part + 1) / parts; p++) {
                         if (tree)
                             tree_dot(w.t, p, n, few, a.acc);
@@ -310,7 +310,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                                           uint32_t(p * R), y);
                         }
                     }
-                });
+                }, tree);
                 if (m->feed) m->feed->drop(area.piece);
             }
             for (int r = 0; r < c; r++) {
