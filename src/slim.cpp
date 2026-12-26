@@ -354,7 +354,7 @@ void Slim::each(int64_t n, const std::function<Made(int64_t)>& job, const std::f
 void Slim::begin() {
     if (!note.known) get(0, HEAD, note.top);
     std::memcpy(&h, note.top, sizeof h);
-    const bool good = !std::memcmp(h.magic, "ZDARBOR", 8) && h.bytes == pull.bytes && h.kind >= 2 && h.kind <= 4 && h.experts > 0 && h.experts <= 1024 &&
+    const bool good = !std::memcmp(h.magic, "ZDARBOR", 8) && h.bytes == pull.bytes && h.kind >= 2 && h.kind <= 4 && h.version != 10 && h.experts > 0 && h.experts <= 1024 &&
                       h.layers > 0 && h.layers <= 128 && h.dim > 0 && h.dim <= 8192 && h.dim % R == 0 && h.hidden > 0 && h.hidden <= 32768 &&
                       h.hidden % R == 0 && h.far >= HEAD && h.far <= h.bytes && h.expert >= HEAD;
     const int64_t n = good ? h.layers * (h.experts + (h.kind >= 3)) : 0;

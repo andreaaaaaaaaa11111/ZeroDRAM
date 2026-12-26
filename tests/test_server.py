@@ -424,6 +424,22 @@ class Exchange(unittest.TestCase):
         self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])
         self.assertEqual(self.change(memory=0, context=300)['settings']['context'], 300)
 
+    def test_channels(self):
+        """Thoughts that are messages of another channel, as gpt-oss writes them, come like those of other models."""
+        synthetic.harmonic(self.dir / 'd.zdram', np.random.default_rng(1))
+        self.assertEqual(self.change(model='d.zdram')['model']['thoughts'], 'choice')
+        talk = [dict(role='user', content='hi')]
+        for more, want in (({}, ('', 'xy')), (dict(reasoning_effort='high'), ('xy', 'xy')), (dict(reasoning_effort='none'), ('', 'xy')),
+                           (dict(reasoning_effort='high', continue_final_message=True, messages=[*talk, dict(role='assistant', content='x')]), ('', 'y')),
+                           (dict(reasoning_effort='high', messages=[*talk, dict(role='assistant', content='xy</think>xy'), *talk]), ('xy', 'xy'))):
+            with self.subTest(**more):
+                body = dict(messages=talk, temperature=0, max_tokens=40) | more
+                got = json.loads(Server.call(body)[1])['choices'][0]
+                self.assertEqual((got['message'].get('reasoning_content', ''), got['message']['content'], got['finish_reason']), (*want, 'stop'))
+                parts = [json.loads(e[6:]) for e in Server.call(body | dict(stream=True))[1].decode().split('\n\n')[:-2]]
+                parts = [p['choices'][0]['delta'] for p in parts]
+                self.assertEqual(tuple(''.join(p.get(k, '') for p in parts) for k in ('reasoning_content', 'content')), want)
+
     def test_experts(self):
         about = self.change(model='c.zdram')['model']
         for _ in range(100):

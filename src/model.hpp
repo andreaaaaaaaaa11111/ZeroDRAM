@@ -50,7 +50,7 @@ struct Header {
     int32_t zero;
     int32_t guess;      // table of likely next tokens, the last item, in units of 4096 bytes. 0: there is none
     uint8_t digest[32]; // checksum of the file with these bytes set to zero, see Seal. Kind 2: of its part up to `far`
-    // Kind 2, version 6 or 7.
+    // Kind 2, version 6, 7 or 10.
     int64_t head;         // dimensions of an attention head, 64 or 128
     int64_t experts, top; // of a layer, and how many of them a token uses. 0: ordinary layers
     int64_t far;          // from here on: what never needs to be in memory, the first token table and the experts
@@ -58,8 +58,17 @@ struct Header {
     int64_t seat;         // place of every token in it
     int64_t expert;       // [layers][experts] ExpertFile
     float share;          // an expert with a smaller share in the result for a token is left out. Below 1/top
-    int32_t rest;
+    // Version 10: how the layers differ from the others of kind 2, see Ways. window: the first layer and every second one after
+    // it see only so many of the last tokens. 0: all layers see all of them.
+    uint16_t ways, window;
 };
+
+enum Ways : uint16_t {
+    RAW = 1,     // queries and keys are not normalised
+    BOUNDED = 2, // the hidden units of an expert are g*sigmoid(g)*(u+1) with g up to GATE and u in -UP..UP
+    FOURS = 4,   // the weights of the experts are those of fours.hpp
+};
+constexpr float GATE = 7 * 1.702f, UP = 7;
 
 struct LayerFile {
     MatrixFile m[4];
@@ -297,7 +306,7 @@ struct Expert {
     const float16_t *mean, *size; // of the hidden units. size: only in files of kind 3
     Tree t[2];                    // gate/up, down
 
-    Expert(const uint8_t* p, int dim, int hidden, bool sized)
+    Expert(const uint8_t* p, int dim, int hidden, bool sized, bool fours = false)
         : h(reinterpret_cast<const ExpertHead*>(p)),
           mean(reinterpret_cast<const float16_t*>(h + 1)),
           size(sized ? mean + hidden : nullptr) {
@@ -308,6 +317,7 @@ struct Expert {
             t[i].panels = (i ? dim : 2 * hidden) / R;
             t[i].grid = at + (i ? 2 * hidden / R : 0);
             t[i].compact = true;
+            t[i].fours = fours;
         }
     }
 
@@ -418,6 +428,9 @@ struct zd_model {
     size_t most = 0, usual = 0;
 
     size_t width(int layer) const { return place[size_t(layer) + 1] - place[size_t(layer)]; }
+
+    // So many of the last tokens can a layer see. 0: all of them.
+    int sight(int layer) const { return layer % 2 ? 0 : h.window; }
 
     std::unique_ptr<zd::Feed> feed;   // with a memory limit
     std::unique_ptr<zd::Spill> spill; // with conversations in files

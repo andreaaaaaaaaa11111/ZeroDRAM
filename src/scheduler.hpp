@@ -52,6 +52,7 @@ private:
     Options o;
     std::string owner, text, ready;
     size_t sent = 0;
+    int place = 0; // see Text::next
     int32_t quit = 0;
     std::atomic<int> fed{0};
     State state = OPEN;

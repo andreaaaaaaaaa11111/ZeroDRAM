@@ -144,6 +144,7 @@ std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt, Options o, s
     std::erase_if(o.stop, [](const std::string& s) { return s.empty(); });
     auto a = std::make_shared<Answer>();
     a->numbers.prompt = int(prompt.size());
+    a->place = m->text.place(prompt);
     a->tokens = std::move(prompt);
     a->o = std::move(o);
     a->owner = std::move(owner);
@@ -776,13 +777,12 @@ void Scheduler::pass() {
 void Scheduler::add(Seat& s, int64_t t) {
     Answer& a = *s.answer;
     if (!a.numbers.written++) a.numbers.first = now() - a.start;
-    if (m->text.special(t)) {
+    const size_t before = a.text.size();
+    if (!m->text.next(t, a.place, a.text)) {
         finish(s, Answer::STOP);
         return;
     }
     s.push(t);
-    const size_t before = a.text.size();
-    m->text.decode(t, a.text);
     size_t longest = 0, cut = std::string::npos;
     for (auto& x : a.o.stop) longest = std::max(longest, x.size());
     for (auto& x : a.o.stop) cut = std::min(cut, a.text.find(x, before - std::min(before, longest - 1)));

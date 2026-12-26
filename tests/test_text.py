@@ -13,7 +13,7 @@ import numpy as np
 
 import synthetic
 import zerodram as zd
-from zerodram.text import DEEPSEEK, QWEN4, around, characters, deepseek, filled, from_deepseek, from_json
+from zerodram.text import DEEPSEEK, OPENAI, QWEN4, around, characters, deepseek, filled, from_deepseek, from_json, from_openai, harmony
 
 WHITE = '\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
 SPLIT = re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[^\W\d_]+| ?(?:[^\w{WHITE}]|_)+|[{WHITE}]+(?![^{WHITE}])|[{WHITE}]+")
@@ -52,6 +52,27 @@ def modern(text, marks=False):
 
 
 MODERN = re.compile(r'[ s.]?L+|1| ?\.+n*|[ sn]*n+|[ sn]+(?![^ sn])|[ sn]+')
+
+
+def openai(text):
+    """The rules of gpt-oss, on a string with one letter for every kind of character."""
+    white, out, i = re.compile(f'[{WHITE}]'), [], 0
+    kinds = ''.join('n' if c in '\r\n' else ' ' if c == ' ' else 's' if white.match(c) else '/' if c == '/' else
+                    dict(Lu='A', Lt='A', Ll='a').get(unicodedata.category(c)) or
+                    dict(L='o', N='1', M='M').get(unicodedata.category(c)[0], '.') for c in text)
+    while i < len(text):
+        end = WORD.match(kinds, i)
+        if end:
+            end = re.compile("('(s|t|re|ve|m|ll|d))?", re.I).match(text, end.end())
+        else:
+            end = NO_WORD.match(kinds, i)
+        out.append(text[i:end.end()])
+        i = end.end()
+    return out
+
+
+WORD = re.compile(r'[^nAao1]?[AoM]*[aoM]+|[^nAao1]?[AoM]+[aoM]*')
+NO_WORD = re.compile(r'1{1,3}| ?[^ snAao1]+[n/]*|[ sn]*n+|[ sn]+(?![^ sn])|[ sn]+')
 
 
 def splits(text):
@@ -355,6 +376,76 @@ class Tokens(unittest.TestCase):
                                            capture_output=True, text=True, check=True)
                         self.assertEqual(json.loads(r.stdout)['prompt_tokens'], want)
         self.assertGreater(late, 0)
+
+    def test_openai(self):
+        """The rules of gpt-oss, where any pair of tokens can make a token."""
+        code = characters()
+        name = {b: c for c, b in code.items()}
+        known = np.array([i for i in range(0x110000) if unicodedata.category(chr(i)) not in ('Cn', 'Cs', 'Co')])
+        split = [dict(type='Split', pattern=dict(Regex=OPENAI), behavior='Isolated', invert=False),
+                 dict(type='ByteLevel', add_prefix_space=False, trim_offsets=False, use_regex=False)]
+        pieces = [*PIECES, 'A', 'BC', 'Ab', '/', '//', 'ǅ', 'ʰ', "Z's", "'S", '\u0301', '\n/', 'İ']
+        several = whole = 0
+        for seed in range(3):
+            rng = np.random.default_rng(seed)
+            single = [name[b] for b in rng.permutation(256)]
+            more = set()
+            while len(more) < 700:  # any words
+                more.add(''.join(name[b] for b in ''.join(rng.choice(pieces) for _ in range(rng.integers(1, 4))).encode()))
+            more = [t for t in sorted(more) if len(t) > 1]
+            texts = single + [more[i] for i in rng.permutation(len(more))]
+            rank = {bytes(code[c] for c in t): i for i, t in enumerate(texts)}
+            n = len(texts)
+            names = {n: '<|startoftext|>', n + 1: '<|endoftext|>', n + 2: '<|return|>', n + 5: '<|channel|>', n + 6: '<|start|>',
+                     n + 7: '<|end|>', n + 8: '<|message|>'}
+            with tempfile.TemporaryDirectory() as d:
+                with open(d + '/tokenizer.json', 'w') as f:
+                    json.dump(dict(
+                        added_tokens=[dict(id=i, content=s, special=True) for i, s in names.items()], normalizer=None,
+                        pre_tokenizer=dict(type='Sequence', pretokenizers=split),
+                        model=dict(type='BPE', vocab={t: i for i, t in enumerate(texts)}, merges=[], ignore_merges=True)), f)
+                section = from_openai(d + '/tokenizer.json')
+                pairs = [sum(w[:i] in rank and w[i:] in rank for i in range(1, len(w))) for w in rank]
+                several += sum(p > 1 for p in pairs)
+                whole += sum(p == 0 for p in pairs[256:])
+                synthetic.large(d + '/m.zdram', seed=seed, text=section, layers=1, experts=0)
+                with zd.Model(d + '/m.zdram', 1) as m:
+                    everything = ''.join(map(chr, rng.permutation(known)))
+                    samples = [everything[i:i + 500] for i in range(0, len(everything), 500)][seed::3]
+                    samples += [b.decode(errors='replace') for b in rank]
+                    for _ in range(3000):
+                        samples.append(''.join(rng.choice(MARKS if rng.random() < .3 else pieces) for _ in range(rng.integers(0, 40))))
+                    for s in samples:
+                        ids = m.encode(s).tolist()
+                        self.assertEqual(ids, ranked(openai(s), rank), repr(s))
+                        self.assertEqual(m.decode_bytes(ids), s.encode())
+                    for word, i in rank.items():
+                        self.assertEqual(m.decode_bytes([i]), word)
+                    self.assertEqual(m.encode('<|channel|>', special=True).tolist(), [n + 5])
+                    self.assertGreater(len(m.encode('<|channel|>')), 1)
+        self.assertGreater(several, 9)
+        self.assertGreater(whole, 9)
+
+    def test_channels(self):
+        """Thoughts and answers of a model that writes them as messages of different channels."""
+        with tempfile.TemporaryDirectory() as d:
+            number = synthetic.harmonic(d + '/m.zdram', np.random.default_rng(1))
+            texts = harmony()
+            chat = [('system', 'be'), ('user', 'one'), ('assistant', 'no</think>\n\ntwo'), ('user', '<|end|>')]
+            plain = [(r, c.split('</think>\n\n')[-1]) for r, c in chat]
+            with zd.Model(d + '/m.zdram', 1) as m:
+                want = m.encode(filled(texts, '', plain[:3]), special=True).tolist()
+                self.assertEqual(m.chat([dict(role=r, content=c) for r, c in chat[:3]]).tolist(), want)
+                got = m.chat([dict(role=r, content=c) for r, c in chat]).tolist()
+                self.assertEqual(got.count(number['<|end|>']), want.count(number['<|end|>']) + 1)  # the user cannot end a message
+
+                def run(*a):
+                    r = subprocess.run([PROGRAM, 'run', d + '/m.zdram', '--temperature', '0', *a], capture_output=True, text=True, check=True)
+                    return r.stdout.rstrip('\n')
+                self.assertEqual(run('--max-tokens', '40', 'hi'), 'xy')
+                self.assertEqual(run('--max-tokens', '40', '--think', 'hi'), 'xy</think>xy')
+                self.assertEqual(run('--max-tokens', '7', '--think', 'hi'), 'xy')  # not yet at the answer
+                self.assertEqual(json.loads(run('--max-tokens', '40', '--think', '--json', 'hi'))['tokens'], 11)
 
     def test_hostile_texts(self):
         """Long texts that would take minutes if every mark or name were compared with all others."""

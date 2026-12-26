@@ -4,9 +4,9 @@ import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
-from zerodram.large import expert, repack, speeds
+from zerodram.large import BOUNDED, FOURS, GATE, RAW, UP, expert, repack, speeds
 from zerodram.large import write_large as write_plain
-from zerodram.text import characters, named, section
+from zerodram.text import characters, harmony, named, section
 
 
 PACKED = os.environ.get('ZERODRAM_STORAGE') == '1'  # all test models with many experts have packed ones
@@ -14,7 +14,7 @@ PACKED = os.environ.get('ZERODRAM_STORAGE') == '1'  # all test models with many 
 
 def write_large(path, m, experts=(), positions=32768, text=None):
     write_plain(path, m, experts, positions, text)
-    if PACKED and m['top']:  # not in its place: the smallest experts get larger
+    if PACKED and m['top'] and not m.get('ways', 0) & FOURS:  # not in its place: the smallest experts get larger
         plain = os.fspath(path) + '.plain'
         os.replace(path, plain)
         repack(plain, path)
@@ -54,6 +54,21 @@ def tokenizer(rng, vocab=1024, missing=5, modern=False, frames=()):
         return named(texts, merges, names, vocab + 1, vocab + 2, frames=frames), texts, merges
     template = "{{'<|im_start|>system\nBe brief.<|im_end|>' if x}} message['role']"
     return section(texts, merges, set(range(first)), 1, 2, template), texts, merges
+
+
+def harmonic(path, rng, vocab=1024):
+    """A model with the chat of gpt-oss. After every message it writes `xy`, first as thoughts and then as the answer."""
+    single = sorted(characters(), key=characters().get)
+    words = [*'xy', 'assistant', 'final']
+    names = ['<|return|>', '<|channel|>', '<|start|>', '<|end|>', '<|message|>']
+    texts, merges = single + words[2:], [None, None]
+    names = [(len(texts) + i, x, True) for i, x in enumerate(names)]
+    number = {x: i for i, x in enumerate(texts)} | {x: i for i, x, _ in names}
+    after, way = np.arange(vocab), [number[x] for x in ('<|message|>', *'xy', '<|end|>', '<|start|>', 'assistant', '<|channel|>', 'final')]
+    after[way] = np.roll(way, -1)
+    large(path, seed=int(rng.integers(99)), layers=1, experts=0, calm=True, after=after, vocab=vocab,
+          text=named(texts, merges, names, frames=harmony(), rules=4))
+    return number
 
 
 PATH = np.array([4 * (i % 8) + i // 8 for i in range(32)])  # columns of a panel in the order of the trellis
@@ -149,13 +164,16 @@ def grid(rng, k, n, zeros=.1, wide=.02):
 # Large models of all kinds.
 SHAPES = (dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(share=.15),
           dict(experts=64, top=8, kv=2, heads=4, dim=256, two=False),
-          dict(head=64, heads=6, kv=3, experts=96, top=2, share=.35))
+          dict(head=64, heads=6, kv=3, experts=96, top=2, share=.35),
+          dict(head=64, heads=8, ways=RAW | BOUNDED | FOURS, window=40), dict(ways=RAW, window=7), dict(ways=FOURS, share=.1))
+NUMBER = np.array([0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12])  # what the codes of 4 bits stand for
 
 
 def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512, kv=1, heads=2, head=128, experts=32,
-          top=4, two=True, text=None, theta=1e6, calm=False, share=0):
+          top=4, two=True, text=None, theta=1e6, calm=False, share=0, ways=0, window=0, after=None):
     """Writes a random large model and returns it. experts 0: ordinary layers. two: another table for the input. share: the
-    smallest one of an expert that is not left out."""
+    smallest one of an expert that is not left out. ways, window: see `write_large`. after: a permutation, the token that most
+    probably comes after every token."""
     rng = np.random.default_rng(seed)
     noise = lambda *s: rng.normal(size=s).astype('f')
     length = lambda q: np.sqrt((q.astype('d')**2).sum(0) + 1)
@@ -166,11 +184,19 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         w, kind = grid(rng, k, n, wide=0 if calm else .02)
         return w, kind, half(size * (.3 if calm else 1) * np.exp(.3 * noise(n)) / length(w)), half(.1 * noise(n))
 
+    def exact(k, n, size):
+        """Weights of 4 bits. Some columns have a wide range."""
+        code = rng.integers(0, 16, (n, k), 'u1')
+        power = rng.integers(0, 11 if not calm and n > 32 else 3, (n, k // 32), 'u1')
+        power[32:] = np.minimum(power[32:], 3)
+        w = (NUMBER[code] << np.repeat(power, 32, 1)).T.astype('i2')
+        return w, (code, power), half(size * (.3 if calm else 1) * np.exp(.3 * noise(n)) / length(w)), half(.1 * noise(n))
+
     def layer():
         m = [matrix(dim, (heads + 2 * kv) * head, 2), matrix(heads * head, dim, 1)]
         m += [matrix(dim, experts, 3)] if experts else [matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1)]
         return dict(m=m, n1=vector(dim), z1=small(dim), n2=vector(dim), z2=small(dim), ao=vector(heads * head),
-                    zo=small(heads * head), nq=vector(kv, head), nk=vector(kv, head),
+                    zo=small(heads * head), **({} if ways & RAW else dict(nq=vector(kv, head), nk=vector(kv, head))),
                     cache=rng.integers(2, 9, (kv, 2 * head // 64, 16)), **({} if experts else dict(zd=small(hidden))))
 
     def table():
@@ -178,9 +204,14 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         return w, kind, half(np.exp(.3 * noise(vocab)) / length(w)), rng.permutation(vocab)
 
     m = dict(kv=kv, heads=heads, head=head, hidden=hidden, theta=theta, speed=speeds(theta, head), eps=1e-6,
-             top=top if experts else 0, count=experts, share=share, often=rng.random((layers, experts))**4, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * 3, table=table(),
+             ways=ways, window=window, top=top if experts else 0, count=experts, share=share, often=rng.random((layers, experts))**4, norm=np.exp(.2 * noise(dim)), input=np.exp(.2 * noise(dim)) * (3 if after is None else 100), table=table(),
              first=table() if two else None, layers=[layer() for _ in range(layers)])
     w, kind, scale, _ = m['table']
+    if after is not None:
+        w, kind, _, order = m['first']
+        m['first'] = w, kind, half(1 / length(w)), order
+        m['table'] = *m['first'][:3], np.asarray(after)[order]
+        w, kind, scale = (x.copy() for x in m['table'][:3])  # what follows changes nothing
     t = vocab // 4  # see ties()
     w[:dim // 2, 2 * t:3 * t], kind[:dim // 8, t // 16:3 * t // 32] = w[:dim // 2, :t], kind[:dim // 8, :t // 32]
     w[:, 3 * t:], kind[:, 3 * t // 32:] = w[:, t:2 * t], kind[:, t // 32:t // 16]
@@ -191,8 +222,9 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         w[:, PATH], kind[:, 0] = 2 * (2 * ruled(rng.integers(-4096, 4096, (dim, 32))) + 1), 13
         scale[:32] = 1 / length(w[:, :32])
         scale[:] = half(scale)
-    m['experts'] = [(matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1), small(hidden))
-                    for _ in range(layers * experts)]
+    make = exact if ways & FOURS else matrix
+    size, middle = (16, lambda n: np.zeros(n, 'f')) if ways & BOUNDED else (2, small)  # some units reach the limits
+    m['experts'] = [(make(dim, 2 * hidden, size), make(hidden, dim, 1), middle(hidden)) for _ in range(layers * experts)]
     write_large(path, m, (expert(*e) for e in m['experts']), positions, text)
     return m
 
@@ -398,10 +430,16 @@ class LargeReference(Reference):
     def gated(self, y, mean):
         y = y.reshape(-1, 2, 16)
         gate, up = y[:, 0].ravel(), y[:, 1].ravel()
+        if self.m.get('ways', 0) & BOUNDED:
+            gate, up = np.minimum(gate, GATE), np.clip(up, -UP, UP) + 1
         return gate / (1 + np.exp(-gate)) * up - mean
 
     def run(self, ids):
         m, hd = self.m, self.m['head']
+        if m['ways'] & RAW:
+            unit = lambda x, w, g: x
+        else:
+            unit = lambda x, w, g: self.unit(x) * w[g]
         w, _, scale, order = m['first'] or m['table']
         place = np.empty(len(order), int)
         place[order] = np.arange(len(order))
@@ -412,16 +450,17 @@ class LargeReference(Reference):
             for l, (f, K, V) in enumerate(zip(m['layers'], keys, values)):
                 a = self.product(self.unit(x) * f['n1'] - f['z1'], f['m'][0]).reshape(-1, hd)
                 bits = f['cache'].reshape(self.kv, 2, -1)
-                K.append([self.store(self.rope(self.unit(a[self.heads + g]) * f['nk'][g], t), bits[g, 0])
+                K.append([self.store(self.rope(unit(a[self.heads + g], f.get('nk'), g), t), bits[g, 0])
                           for g in range(self.kv)])
                 V.append([self.store(a[self.heads + self.kv + g], bits[g, 1]) for g in range(self.kv)])
                 y = np.empty((self.heads, hd))
+                first = max(0, t + 1 - m['window']) if m['window'] and l % 2 == 0 else 0
                 for h in range(self.heads):
                     g = h * self.kv // self.heads
-                    u = self.rope(self.unit(a[h]) * f['nq'][g], t)
+                    u = self.rope(unit(a[h], f.get('nq'), g), t)
                     step = np.abs(u).max() / 8127
                     u = np.rint(u / step) * step
-                    y[h] = softmax(np.array([row[g] for row in K]) @ u / hd**.5) @ np.array([row[g] for row in V])
+                    y[h] = softmax(np.array([row[g] for row in K[first:]]) @ u / hd**.5) @ np.array([row[g] for row in V[first:]])
                 x = x + self.product(y.ravel() * f['ao'] - f['zo'], f['m'][1])
                 a = self.unit(x) * f['n2'] - f['z2']
                 if not m['top']:

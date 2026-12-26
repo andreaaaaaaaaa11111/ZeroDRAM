@@ -62,7 +62,8 @@ struct TextFile {
 // always are. split 1: the text is cut as for Qwen 2, after its characters have been composed. 3: as for Qwen 4, where
 // they stay as they are and marks count as letters. There a merge can use later tokens, and its parts can be -1 and the
 // number of a word that no merge makes: only a whole word becomes this token. Those words come last, after the default
-// system message.
+// system message. 4: as for gpt-oss, also with such words. There more than one pair can make a token: the parts of the merges are
+// followed by the number of the other pairs, and by these, each as two parts and the token.
 // With mark -2 the names are followed by nine texts, which stand before the first message, before and after a message of
 // the system, of the user and of the assistant, before an answer, and before an answer with thoughts if the model leaves
 // that choice. Names of tokens in them are these tokens. The default system message comes last. With mark -3 there is a
@@ -103,6 +104,12 @@ public:
     // An answer begins inside of thoughts, without THINK.
     bool inside(bool think) const { return choice() ? think : deep; }
 
+    // Takes the next token of an answer and appends its text. False if the answer ends with it. Some models write messages with
+    // the name of a channel: thoughts, or the answer itself. Here the first ones become text that ends with THOUGHT. place:
+    // where the answer is, at first what the other function finds.
+    bool next(int64_t token, int& place, std::string& out) const;
+    int place(const std::vector<int64_t>& prompt) const;
+
     // Tokens that are not text. All but the first `names` tokens after the merges are unused.
     bool special(int64_t t) const {
         return t >= named && (t < named + int64_t(names.size()) ? !spoken[size_t(t - named)] : t >= first + merges);
@@ -121,9 +128,16 @@ private:
     // Tokens: with names, single bytes from `lowest` on, merges from `first` on.
     int64_t named = 0, lowest = 0, first = 0, merges = 0;
     bool wide = false, modern = false; // modern: some tokens at the end have names
-    enum Rules { GPT2, QWEN, DEEPSEEK, QWEN4 } rules = GPT2;
+    enum Rules { GPT2, QWEN, DEEPSEEK, QWEN4, OPENAI } rules = GPT2;
+    const uint32_t* others = nullptr; // pairs of tokens with more than one, see NamedFile
+    int64_t other = 0;                // number of these
 
-    // Hash table of the merges, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
+    bool words() const { return rules == QWEN4 || rules == OPENAI; } // whole words come before merges
+
+    // Tokens around the messages with channels. begins is -1 if the model has none.
+    int64_t begins = -1, channel = -1, says = -1, ends = -1;
+
+    // Hash table of the merges and then the other pairs, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.
     uint32_t entry(size_t i) const { return table[i] | (high.empty() ? 0u : uint32_t(high[i]) << 16); }
 

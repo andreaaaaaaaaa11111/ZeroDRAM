@@ -51,24 +51,28 @@ DEEPSEEK = (r'\p{N}{1,3}', '[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+',
 QWEN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|"
         r"\s+(?!\S)|\s+")
 QWEN4 = QWEN.replace(r'?\p{L}+', r'?[\p{L}\p{M}]+').replace(r'[^\s\p{L}\p{N}]', r'[^\s\p{L}\p{M}\p{N}]')
+CAPITALS, OTHERS, SHORT = r'[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]', r'[\p{Ll}\p{Lm}\p{Lo}\p{M}]', r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+OPENAI = (rf'[^\r\n\p{{L}}\p{{N}}]?{CAPITALS}*{OTHERS}+{SHORT}|[^\r\n\p{{L}}\p{{N}}]?{CAPITALS}+{OTHERS}*{SHORT}|\p{{N}}{{1,3}}|'
+          r' ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+')
 
 
-def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
+def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1, others=()):
     """The section for tokens that are numbered as single bytes, merges, then those with a name. tokens: strings of the
     first two, by number. names: (number, name, is it special?), without gaps. start, end: numbers of those around the
     messages of a chat like that of Qwen. system: the message in front of a chat without one. frames, for other chats: the
     nine or ten texts that src/text.hpp describes. rules: how a text is split, 1: like Qwen, 2: like DeepSeek, 3: like Qwen 4, where
-    a merge can use later tokens, and None instead of a merge is a token for one whole word."""
+    a merge can use later tokens, and None instead of a merge is a token for one whole word, 4: like gpt-oss, also with others:
+    more pairs of strings that make a token."""
     byte, number = characters(), {t: i for i, t in enumerate(tokens)}
     singles = len(tokens) - len(merges)
     words = [t for t, m in zip(tokens[singles:], merges) if m is None]
-    need(rules == 3 or not words, 'a token without a merge')
+    need(rules in (3, 4) or not words, 'a token without a merge')
     need(0 < singles <= 256 and all(len(t) == 1 and t in byte for t in tokens[:singles]), 'single bytes must come first')
     need(all(m is None or m[0] + m[1] == t for m, t in zip(merges, tokens[singles:])), 'merges must be numbered by rank')
     place = {t: i for i, t in enumerate(words)}
     pairs = np.array([[0xFFFFFFFF, place[t]] if m is None else [number[m[0]], number[m[1]]]
                       for m, t in zip(merges, tokens[singles:])], '<u4').reshape(-1, 2)
-    need(rules == 3 or (pairs.max(1) < np.arange(singles, len(tokens))).all(), 'a merge uses later tokens')
+    need(rules in (3, 4) or (pairs.max(1) < np.arange(singles, len(tokens))).all(), 'a merge uses later tokens')
     first = names[0][0]
     need(first >= len(tokens) and [n for n, *_ in names] == list(range(first, first + len(names))),
          'names must follow each other')
@@ -77,6 +81,9 @@ def named(tokens, merges, names, start=0, end=0, system='', frames=(), rules=1):
         return struct.pack('<H', len(s.encode()) | spoken << 15) + s.encode()
 
     body = bytes(byte[t] for t in tokens[:singles]) + bytes(-singles % 4) + pairs.tobytes()
+    if rules == 4:
+        body += struct.pack('<I', len(others)) + np.array([[number[a], number[b], number[a + b]] for a, b in others], '<u4').tobytes()
+    need(rules == 4 or not others, 'more than one pair for a token')
     body += b''.join(string(name, not special) for _, name, special in names)
     body += b''.join(string(s) for s in (*frames, system))
     body += b''.join(struct.pack('<H', len(t)) + bytes(byte[c] for c in t) for t in words)
@@ -90,6 +97,58 @@ def deepseek(first, last):
     beginning and after an answer."""
     ways = '<｜Assistant｜></think>', '<｜Assistant｜><think>'
     return first, '', '', '<｜User｜>', '', ways[0], last, *ways
+
+
+def harmony(low='low', high='medium'):
+    """The texts around the messages of gpt-oss, whose messages have channels. Its template also tells the date, which is left out
+    here. low, high: how much it thinks when it shall answer at once, and otherwise."""
+    first = ('<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\n\n'
+             'Reasoning: %s\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>')
+    answer = '<|start|>assistant<|channel|>final<|message|>'
+    return (first % low, '<|start|>developer<|message|># Instructions\n\n', '\n\n<|end|>', '<|start|>user<|message|>', '<|end|>', answer,
+            '<|end|>', answer, '<|start|>assistant<|channel|>analysis<|message|>', first % high)
+
+
+def halves(rank):
+    """How tokens come together for tiktoken, where every pair of tokens whose bytes are a token can become it, the smallest number
+    first, and a word that is a token stays whole. rank: number of the bytes of every token. Returns one pair of numbers for every
+    number, None for single bytes and for tokens that no pairs make, and all other pairs."""
+    def merged(word):
+        parts = [word[i:i + 1] for i in range(len(word))]
+        while len(parts) > 1:
+            best, at = min((rank.get(a + b, len(rank)), i) for i, (a, b) in enumerate(zip(parts, parts[1:])))
+            if best == len(rank):
+                break
+            parts[at:at + 2] = [parts[at] + parts[at + 1]]
+        return parts
+    first, others = {}, []
+    for word, number in rank.items():
+        pairs = [(rank[word[:i]], rank[word[i:]]) for i in range(1, len(word)) if word[:i] in rank and word[i:] in rank]
+        if pairs and len(merged(word)) == 1:
+            pairs.sort(key=max)
+            first[number] = pairs.pop(0)
+        others += pairs
+    return first, others
+
+
+def from_openai(path):
+    """tokenizer.json of gpt-oss."""
+    data = json.loads(Path(path).read_text())
+    model, steps = data['model'], data['pre_tokenizer'].get('pretokenizers', [])
+    need(model['type'] == 'BPE' and not data.get('normalizer') and model.get('ignore_merges') and len(steps) == 2 and
+         steps[0].get('pattern') == {'Regex': OPENAI} and steps[1]['type'] == 'ByteLevel' and not steps[1]['add_prefix_space'],
+         'expected the pattern of gpt-oss')
+    names = {a['id']: (a['content'], a['special']) for a in data['added_tokens']}
+    tokens = [None] * min(names)
+    for s, i in model['vocab'].items():
+        if i < len(tokens):
+            tokens[i] = s
+    need(None not in tokens, 'tokens without a number')
+    pairs, others = halves({s: i for i, s in enumerate(tokens)})
+    singles = sum(len(t) == 1 for t in tokens)
+    merges = [tuple(tokens[i] for i in pairs[t]) if t in pairs else None for t in range(singles, len(tokens))]
+    names = [(i, *names.get(i, (f'<|reserved_{i}|>', True))) for i in range(min(names), max(names) + 1)]
+    return named(tokens, merges, names, frames=harmony(), rules=4, others=[(tokens[a], tokens[b]) for a, b in others])
 
 
 def around(template, names):

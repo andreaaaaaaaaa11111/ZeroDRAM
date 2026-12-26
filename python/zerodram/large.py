@@ -1,4 +1,4 @@
-"""Files of large models (kind 2, format 7). Their weights are in blocks of whole numbers with a step of their own
+"""Files of large models (kind 2, format 7 or 10). Their weights are in blocks of whole numbers with a step of their own
 (src/grid.hpp), attention heads have 64 or 128 dimensions with normalised queries and keys, and a layer can have many
 experts, which stay in the file until a token needs them. DeepSeek V4 (kind 3, format 8) and hybrid models such as
 Qwen4-35B-A3B (kind 4, format 9) have other layers. See docs/format.md."""
@@ -17,7 +17,9 @@ from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norm
 from .core import Error, last_error, library
 
 VERSION = {2: 7, 3: 8, 4: 9}
-MORE = '4q' + 'q2f' + '2q' + 'fi'  # what the header has after that of format 5
+RAW, BOUNDED, FOURS = 1, 2, 4  # how layers can differ from the others of kind 2, format 10: see Ways in src/model.hpp
+GATE, UP = 7 * 1.702, 7  # BOUNDED: limits of the gates and of what they multiply
+MORE = '4q' + 'q2f' + '2q' + 'fI'  # what the header has after that of format 5
 DEEP_MORE = '<2q4f2q4i2f4i'  # and what it has in files of kind 3
 DEEP_LAYER = '<' + 'q2f' * 12 + '3q2i'
 HYBRID_MORE = '<q2Q12i', '<6q' + 'q2f' * 2 + 'q'  # the same for files of kind 4, with the place of the n-grams between them
@@ -47,6 +49,22 @@ def blocks(w, kind, numbers, start=0):
                                at.ctypes.data)
     need(size >= 0, 'weights out of range')
     return out[:size], at
+
+
+def fours(code, power, numbers, start=0):
+    """Packs a matrix whose weights have 4 bits, as they are (src/fours.hpp). code [columns, inputs]: 0 to 7 for 0 1 2 3 4 6
+    8 12, and 8 more for those below zero. power [columns, inputs/32]: the power of two that 32 inputs of a column share, 0 to
+    10. The rest is as for `blocks`."""
+    code, power = np.asarray(code, 'u1'), np.asarray(power, 'u1')
+    n, k = code.shape
+    need(n % 32 == 0 and k % 32 == 0 and power.shape == (n, k // 32) and len(numbers) == n // 32, 'wrong shape')
+    need(power.max() <= 10 and (2 ** power.astype('i4')).sum(1).max() <= 21900, 'weights out of range')
+    c = code.reshape(n // 32, 4, 2, 4, k // 32, 8, 4).transpose(0, 4, 5, 1, 2, 3, 6)  # panel, section, block, pair, half
+    c = (c[:, :, :, :, 0] | c[:, :, :, :, 1] << 4).reshape(n // 32, k // 32, 512)
+    p = power.reshape(n // 32, 4, 2, 4, k // 32).transpose(0, 4, 2, 1, 3)
+    p = (p[:, :, 0] | p[:, :, 1] << 4).reshape(n // 32, k // 32, 16)
+    out = np.concatenate([numbers, np.concatenate([p, c], 2).reshape(n // 32, -1)], 1)
+    return out.ravel(), ((start + numbers.shape[1] + np.arange(n // 32) * out.shape[1]) // 16).astype('<u4')
 
 
 def larger(up, vectors, *matrices):
@@ -83,6 +101,8 @@ def wide(l):
                 l['more'] = up
             if i == 3:
                 m[2] = gated(up, m[2])
+    if 'nq' not in l:
+        return l | dict(m=m)
     # what the queries are multiplied with and what the keys are multiplied with, equally far from the ends
     q, k = (float(np.median(np.abs(l[k]))) for k in ('nq', 'nk'))
     up = 2.**np.rint(np.log2(k / q) / 2) if k and q else 1.
@@ -91,17 +111,18 @@ def wide(l):
 
 def expert(gate, down, mean):
     """The bytes of an expert. gate, down: (numbers, kind, scale, bias) as for `blocks`, with a scale and a bias per
-    column. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
+    column. If kind is a pair it has the code and the power for `fours`, and the numbers are not needed. With BOUNDED the mean
+    must be 0. The columns of gate: 16 for gates, 16 for what they multiply, and so on. mean: is subtracted from the hidden
     units. In files of kind 3 the factors of the hidden units follow."""
     up, units, parts, places = lift(mean), [], [], []
-    if len(mean) < gate[0].shape[1]:
+    if len(mean) < len(gate[2]):
         gate = gated(up, gate)
     (mean,), (down,) = larger(up, [mean], down)
-    at = top = (16 + 2 * len(mean) + 4 * ((gate[0].shape[1] + down[0].shape[1]) // 32) + 15) // 16 * 16
+    at = top = (16 + 2 * len(mean) + 4 * ((len(gate[2]) + len(down[2])) // 32) + 15) // 16 * 16
     for w, kind, scale, bias in (gate, down):
         (c, u), (b, v) = halves(scale), halves(bias)
         units.append((u, v))
-        data, place = blocks(w, kind, side(c, b), at)
+        data, place = fours(*kind, side(c, b), at) if isinstance(kind, tuple) else blocks(w, kind, side(c, b), at)
         parts.append(data)
         places.append(place)
         at += len(data)
@@ -162,7 +183,8 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
 
     m: kv, heads, head (dimensions of a head), hidden, eps, top (experts per token, 0 for ordinary layers) and share:
     an expert with a smaller share in the result for a token is left out (0: none). often [layers, experts], if it is
-    known: the share of the tokens that use an expert, in many kinds of texts.
+    known: the share of the tokens that use an expert, in many kinds of texts. ways, window: see Ways in src/model.hpp and
+    Header. With RAW the layers have no nq and nk.
     speed: see `speeds`.
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.
@@ -185,6 +207,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     dim, vocab = w.shape
     layers, large, deep, hybrid = [wide(l) for l in m['layers']], vocab > 65536, m.get('deep'), m.get('hybrid')
     kind4, own = 4 if hybrid else 3 if deep else 2, bool(deep or hybrid)  # own: layers with one more expert
+    ways = m.get('ways', 0) | m.get('window', 0) << 16
     if hybrid:
         up = lift(*hybrid['last'][2:])
         close, (down,) = larger(up, hybrid['last'][2:], hybrid['last'][0])
@@ -307,10 +330,10 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         f.f.truncate(size)
         items = 'codes', 'place', 'norm', 'input', 'cos', 'sin', 'turn', 'layer', 'text', 'note'
         f.f.seek(0)
-        f.f.write(struct.pack(HEADER, MAGIC, VERSION[kind4], kind4, 0, len(m['layers']), dim, m['hidden'], m['kv'], m['heads'], vocab,
+        f.f.write(struct.pack(HEADER, MAGIC, 10 if ways else VERSION[kind4], kind4, 0, len(m['layers']), dim, m['hidden'], m['kv'], m['heads'], vocab,
                               positions, size, f.small, *head['table'], *(head.get(k, 0) for k in items), 1., m['eps'], 0,
                               0, bytes(32)) + struct.pack('<' + MORE, m['head'], count, m['top'], far, *first, seat,
-                                                          directory, m.get('share', 0), 0)
+                                                          directory, m.get('share', 0), ways)
                   + (tail if own else b''))
         f.f.flush()
         seal(temporary, far, checksum)

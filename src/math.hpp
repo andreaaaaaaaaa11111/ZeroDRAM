@@ -389,9 +389,25 @@ inline void whole(const float* x, const float* v, int n, int m, float scale, int
     }
 }
 
-// All steps. m need not be a multiple of 16. x is used up, and it has room for a multiple of 16. Returns what one unit
-// stands for.
-inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* hi, int8_t* lo) {
+// The first numbers do not count. Returns the largest of the others below n.
+inline float hide(float* x, int hidden, int n) {
+    constexpr float NONE = -std::numeric_limits<float>::infinity();
+    std::fill_n(x, std::min(hidden, n), NONE);
+    float top = NONE;
+    for (int i = hidden; i < n; i++) top = std::max(top, x[i]);
+    return top;
+}
+
+// All steps. m need not be a multiple of 16. x is used up, and it has room for a multiple of 16. The first `hidden` places do
+// not count. Returns what one unit stands for.
+inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* hi, int8_t* lo, int hidden = 0) {
+    if (const int skip = hidden & ~15; skip) {
+        std::memset(hi, 0, size_t(skip));
+        std::memset(lo, 0, size_t(skip));
+        x += skip, v += skip, hi += skip, lo += skip;
+        n -= skip, m -= skip, hidden -= skip;
+    }
+    hide(x, hidden, hidden);
     F u[4];
     for (int j = 0; j < 4; j++) u[j] = vdupq_n_f32(-std::numeric_limits<float>::infinity());
     int i = 0;
@@ -400,6 +416,7 @@ inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* 
     float top = vmaxvq_f32(merged(u, true));
     for (; i < n; i++) top = std::max(top, x[i]);
     const float peak = std::max(1e-30f, powers(x, v, n, top, alpha)), k = 16383.f / peak;
+    std::fill_n(x, hidden, 0.f);
     const int full = m & ~15;
     whole(x, v, std::min(n, full), full, k, hi, lo);
     if (full < m) {
