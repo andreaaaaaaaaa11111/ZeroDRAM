@@ -17,8 +17,8 @@ from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norm
 from .core import Error, last_error, library
 
 VERSION = {2: 7, 3: 8, 4: 9}
-RAW, BOUNDED, FOURS = 1, 2, 4  # how layers can differ from the others of kind 2, format 10: see Ways in src/model.hpp
-GATE, UP = 7 * 1.702, 7  # BOUNDED: limits of the gates and of what they multiply
+RAW, BOUNDED, FOURS, SINKS = 1, 2, 4, 8  # how layers can differ from the others of kind 2, format 10: see Ways in src/model.hpp
+STEEP, BOUND = 1.702, 7  # BOUNDED: units are g*sigmoid(STEEP*g)*(u+1) with g up to BOUND and u between -BOUND and BOUND
 MORE = '4q' + 'q2f' + '2q' + 'fI'  # what the header has after that of format 5
 DEEP_MORE = '<2q4f2q4i2f4i'  # and what it has in files of kind 3
 DEEP_LAYER = '<' + 'q2f' * 12 + '3q2i'
@@ -26,7 +26,7 @@ HYBRID_MORE = '<q2Q12i', '<6q' + 'q2f' * 2 + 'q'  # the same for files of kind 4
 HYBRID_LAYER = '<' + 'q2f' * 8 + 'q'
 PAGE = 16384  # experts start at multiples of this
 SHEET = 4096  # bytes of a page with rows of n-grams
-VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk'  # of a layer, in the order of the file
+VECTORS = 'n1', 'z1', 'n2', 'z2', 'ao', 'zo', 'zd', 'nq', 'nk', 'sink'  # of a layer, in the order of the file
 
 
 def checksum(b):
@@ -131,16 +131,17 @@ def expert(gate, down, mean):
     return b''.join([head.ljust(top, b'\0'), *(p.tobytes() for p in parts)])
 
 
-def speeds(theta, dimensions, stretch=None):
+def speeds(theta, dimensions, stretch=None, whole=True):
     """How far a position turns every pair of dimensions of the queries and keys. stretch: factor, length, fast, slow as
     in YaRN. Pairs that turn less than `slow` times in a text of this length then turn slower by the factor, those with
-    more than `fast` turns stay as they are."""
+    more than `fast` turns stay as they are. whole: these limits are at whole dimensions."""
     v = float(theta)**(-np.arange(0, dimensions, 2) / dimensions)
     if stretch is None:
         return v
     factor, length, fast, slow = stretch
     low, high = (dimensions * np.log(length / (x * 2 * np.pi)) / (2 * np.log(theta)) for x in (fast, slow))
-    low, high = max(np.floor(low), 0), min(np.ceil(high), dimensions - 1)
+    low, high = (np.floor(low), np.ceil(high)) if whole else (low, high)
+    low, high = max(low, 0), min(high, dimensions - 1)
     part = np.clip((np.arange(dimensions // 2) - low) / max(high - low, .001), 0, 1)
     return v * (1 - part) + v / factor * part
 
@@ -184,7 +185,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
     m: kv, heads, head (dimensions of a head), hidden, eps, top (experts per token, 0 for ordinary layers) and share:
     an expert with a smaller share in the result for a token is left out (0: none). often [layers, experts], if it is
     known: the share of the tokens that use an expert, in many kinds of texts. ways, window: see Ways in src/model.hpp and
-    Header. With RAW the layers have no nq and nk.
+    Header. With RAW the layers have no nq and nk, with SINKS they have sink [heads].
     speed: see `speeds`.
     norm: vector of the last normalisation. input: vector of the token table.
     table: (numbers, kind, scale, tokens) for `blocks`, with the columns in the order of `tokens`.

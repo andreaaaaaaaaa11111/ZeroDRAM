@@ -4,7 +4,7 @@ import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
-from zerodram.large import BOUNDED, FOURS, GATE, RAW, UP, expert, repack, speeds
+from zerodram.large import BOUND, BOUNDED, FOURS, RAW, SINKS, STEEP, expert, repack, speeds
 from zerodram.large import write_large as write_plain
 from zerodram.text import characters, harmony, named, section
 
@@ -165,7 +165,8 @@ def grid(rng, k, n, zeros=.1, wide=.02):
 SHAPES = (dict(experts=0, two=False), dict(experts=0, kv=2, heads=4), dict(share=.15),
           dict(experts=64, top=8, kv=2, heads=4, dim=256, two=False),
           dict(head=64, heads=6, kv=3, experts=96, top=2, share=.35),
-          dict(head=64, heads=8, ways=RAW | BOUNDED | FOURS, window=40), dict(ways=RAW, window=7), dict(ways=FOURS, share=.1))
+          dict(head=64, heads=8, ways=RAW | BOUNDED | FOURS | SINKS, window=40), dict(ways=RAW, window=7),
+          dict(ways=FOURS | SINKS, share=.1))
 NUMBER = np.array([0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12])  # what the codes of 4 bits stand for
 
 
@@ -197,7 +198,8 @@ def large(path, seed=0, dim=192, hidden=128, layers=3, vocab=1024, positions=512
         m += [matrix(dim, experts, 3)] if experts else [matrix(dim, 2 * hidden, 2), matrix(hidden, dim, 1)]
         return dict(m=m, n1=vector(dim), z1=small(dim), n2=vector(dim), z2=small(dim), ao=vector(heads * head),
                     zo=small(heads * head), **({} if ways & RAW else dict(nq=vector(kv, head), nk=vector(kv, head))),
-                    cache=rng.integers(2, 9, (kv, 2 * head // 64, 16)), **({} if experts else dict(zd=small(hidden))))
+                    cache=rng.integers(2, 9, (kv, 2 * head // 64, 16)), **({} if experts else dict(zd=small(hidden))),
+                    **(dict(sink=(2 * noise(heads)).astype('f2').astype('f')) if ways & SINKS else {}))
 
     def table():
         w, kind = grid(rng, dim, vocab)
@@ -431,7 +433,8 @@ class LargeReference(Reference):
         y = y.reshape(-1, 2, 16)
         gate, up = y[:, 0].ravel(), y[:, 1].ravel()
         if self.m.get('ways', 0) & BOUNDED:
-            gate, up = np.minimum(gate, GATE), np.clip(up, -UP, UP) + 1
+            gate, up = np.minimum(gate, BOUND), np.clip(up, -BOUND, BOUND) + 1
+            return gate / (1 + np.exp(-STEEP * gate)) * up - mean
         return gate / (1 + np.exp(-gate)) * up - mean
 
     def run(self, ids):
@@ -460,7 +463,9 @@ class LargeReference(Reference):
                     u = self.rope(unit(a[h], f.get('nq'), g), t)
                     step = np.abs(u).max() / 8127
                     u = np.rint(u / step) * step
-                    y[h] = softmax(np.array([row[g] for row in K[first:]]) @ u / hd**.5) @ np.array([row[g] for row in V[first:]])
+                    score = np.array([row[g] for row in K[first:]]) @ u / hd**.5
+                    share = softmax(np.append(score, f['sink'][h]))[:-1] if 'sink' in f else softmax(score)
+                    y[h] = share @ np.array([row[g] for row in V[first:]])
                 x = x + self.product(y.ravel() * f['ao'] - f['zo'], f['m'][1])
                 a = self.unit(x) * f['n2'] - f['z2']
                 if not m['top']:

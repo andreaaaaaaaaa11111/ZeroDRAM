@@ -369,7 +369,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
          "not a ZeroDRAM weight file of this version");
     compact = h.kind != 0;
     if (h.version != 10) h.ways = h.window = 0;
-    need(h.ways < 2 * FOURS && (!(h.ways & (BOUNDED | FOURS)) || h.experts) && !(h.ways & FOURS && h.storage), "unsupported geometry");
+    need(h.ways < 2 * SINKS && (!(h.ways & (BOUNDED | FOURS)) || h.experts) && !(h.ways & FOURS && h.storage), "unsupported geometry");
     // The part of the file that opening reads.
     const int64_t stop = large ? h.far : h.bytes;
     need(h.bytes == (source ? source->now().bytes : int64_t(s.st_size)) && h.small >= HEAD && h.small % 64 == 0 && stop >= HEAD && stop <= h.bytes &&
@@ -429,7 +429,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     need(h.guess >= 0 && last >= h.small + SPARE && last <= stop - (h.guess ? 2 * GuessFile::PAGE : 0), DAMAGED);
     need(compact || (h.turn >= h.small && h.turn % 64 == 0 && h.turn <= last && turns <= last - h.turn), DAMAGED);
     const Piece rest{h.small, compact ? last : h.turn};
-    vectors = size_t(shared ? 0 : compact ? (4 * h.dim + 2 * A + (E ? 0 : h.hidden) + (large && !(h.ways & RAW) ? 2 * G * hd : 0)) * 2 : h.dim * 8);
+    vectors = size_t(shared ? 0 : compact ? (4 * h.dim + 2 * A + (E ? 0 : h.hidden) + (large && !(h.ways & RAW) ? 2 * G * hd : 0) + (h.ways & SINKS ? h.heads : 0)) * 2 : h.dim * 8);
     // Pages that a pass touches at most, for conversations of up to 2048 tokens: scratch of the threads and rows of a
     // prompt.
     const int64_t longest = std::min<int64_t>((h.positions + R - 1) / R * R, 2048),
@@ -736,9 +736,11 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
                 y.g,
                 y.u,
                 y.d};
+        int64_t back = int64_t(vectors / 2);
+        if (h.ways & SINKS) o.sink = half(back -= h.heads);
         if (large && !(h.ways & RAW)) {
-            o.nk = half(int64_t(vectors / 2) - G * hd);
-            o.nq = o.nk - G * hd;
+            o.nk = half(back -= G * hd);
+            o.nq = half(back -= G * hd);
         }
         if (compact) {
             inside(y.cache, G * hd / 2, 16);

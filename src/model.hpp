@@ -65,10 +65,11 @@ struct Header {
 
 enum Ways : uint16_t {
     RAW = 1,     // queries and keys are not normalised
-    BOUNDED = 2, // the hidden units of an expert are g*sigmoid(g)*(u+1) with g up to GATE and u in -UP..UP
+    BOUNDED = 2, // the hidden units of an expert are g*sigmoid(STEEP*g)*(u+1), g up to BOUND and u in -BOUND..BOUND
     FOURS = 4,   // the weights of the experts are those of fours.hpp
+    SINKS = 8,   // the attention of every head also sees a vector of zeros that has a score of its own
 };
-constexpr float GATE = 7 * 1.702f, UP = 7;
+constexpr float STEEP = 1.702f, BOUND = 7;
 
 struct LayerFile {
     MatrixFile m[4];
@@ -249,7 +250,7 @@ struct Layer {
     const float *n1, *n2;
     const float16_t *h1, *z1, *h2, *z2, *ao, *zo, *zd;
     float q, k, v, so, g, u, d;
-    const float16_t *nq = nullptr, *nk = nullptr;
+    const float16_t *nq = nullptr, *nk = nullptr, *sink = nullptr; // sink: see SINKS, one for every head
 };
 
 // A layer of DeepSeek V4. The state of a token has four branches, and a small function of the whole state says how they

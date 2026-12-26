@@ -24,7 +24,7 @@ struct Look {
     size_t stride;
     float *score, *scale;
     int32_t* sum;
-    float unit[MOST], top[MOST], most[PARTS][MOST]; // most: of the positions of a part
+    float unit[MOST], top[MOST], none[MOST] = {}, most[PARTS][MOST]; // none: see SINKS, most: of the positions of a part
     std::atomic<int> left{1};
 
     // Positions that row i sees.
@@ -315,10 +315,10 @@ struct Decoder {
                 u = vminq_f32(u, most);
                 v = vmulq_f32(vmaxq_f32(vminq_f32(v, most), vnegq_f32(most)), load(size + g));
             } else if (bounded) {
-                u = vminq_f32(u, vdupq_n_f32(GATE));
-                v = vaddq_f32(vmaxq_f32(vminq_f32(v, vdupq_n_f32(UP)), vdupq_n_f32(-UP)), vdupq_n_f32(1));
+                u = vminq_f32(u, vdupq_n_f32(BOUND));
+                v = vaddq_f32(vmaxq_f32(vminq_f32(v, vdupq_n_f32(BOUND)), vdupq_n_f32(-BOUND)), vdupq_n_f32(1));
             }
-            F t = vmulq_f32(vmulq_f32(u, sigmoid(u)), v);
+            F t = vmulq_f32(vmulq_f32(u, sigmoid(bounded ? vmulq_n_f32(u, STEEP) : u)), v);
             if (mean) t = vsubq_f32(t, load(mean + g));
             vst1q_f32(o + g, t);
             e.lo = vminq_f32(e.lo, t);
@@ -1257,7 +1257,14 @@ struct Decoder {
     // After the scores: what the powers are relative to.
     void weights(Look& o) const {
         const int Q = (o.e - o.r) * group;
-        for (int h = 0; h < Q && m.compact; h++) o.top[h] = largest(o, h);
+        const float16_t* sink = m.l[size_t(o.l)].sink;
+        for (int h = 0; h < Q && m.compact; h++) {
+            o.top[h] = largest(o, h);
+            if (!sink) continue;
+            const float own = float(sink[o.j * group + h % group]), alpha = o.unit[h] * root;
+            o.top[h] = over(o.top[h], own, alpha);
+            o.none[h] = nothing(o.top[h], own, alpha);
+        }
         for (int h = 0; h < Q && !m.compact; h++) {
             const int t = o.last(h / group);
             softmax(o.score + size_t(h) * o.stride, t, t, ALPHA);
@@ -1288,7 +1295,7 @@ struct Decoder {
         for (int h = 0; h < Q; h++) {
             const float peak = std::max(1e-30f, largest(o, h));
             o.top[h] = 16383.f / peak;
-            o.unit[h] = peak / 16383.f / added(o.score + size_t(h) * o.stride + from, o.last(h / group) - from);
+            o.unit[h] = peak / 16383.f / (added(o.score + size_t(h) * o.stride + from, o.last(h / group) - from) + o.none[h]);
         }
     }
 
@@ -1471,6 +1478,7 @@ struct Decoder {
         for (int h = j * group; h < (j + 1) * group; h++)
             for (int i = 0; i < k; i += R / 2) {
                 const int u = std::min(R / 2, k - i);
+                const float16_t* sink = m.l[size_t(l)].sink ? m.l[size_t(l)].sink + h : nullptr;
                 float qs[R / 2];
                 for (int b = 0; b < u; b++)
                     qs[b] = digits(head(r + i + b, h), digit + 2 * b * hd, digit + (2 * b + 1) * hd, hd);
@@ -1489,7 +1497,7 @@ struct Decoder {
                     const int t = last(i + b), hidden = window ? std::max(0, t - window) : 0;
                     int8_t *hi = digit + size_t(2 * b) * L, *lo = hi + L;
                     if (!q.way) {
-                        qs[b] = weigh(p, vs, t, len, qs[b] * root, hi, lo, hidden);
+                        qs[b] = weigh(p, vs, t, len, qs[b] * root, hi, lo, hidden, sink);
                         continue;
                     }
                     // As if the other rows were not there. Then the weights go to the places of the values.
@@ -1497,7 +1505,7 @@ struct Decoder {
                     std::copy(vs + past, vs + end, saved);
                     gather(q, p + past, p + past);
                     gather(q, saved, vs + past);
-                    qs[b] = weigh(p, vs, t, len, qs[b] * root, hi, lo, hidden);
+                    qs[b] = weigh(p, vs, t, len, qs[b] * root, hi, lo, hidden, sink);
                     std::copy_n(saved, end - past, vs + past);
                     for (int8_t* to : {hi, lo}) {
                         int8_t moved[ROWS];
