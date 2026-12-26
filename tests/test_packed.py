@@ -166,12 +166,13 @@ class Packed(unittest.TestCase):
             dim = want.size // 31
             for memory in 1, os.path.getsize(path) * 2 // 3:
                 with self.subTest(name=name, memory=memory), zd.Model(path, 3, 0, memory) as m:
-                    moved = []  # bytes from the disk
-                    for share in 0, 1, .3, 0:
+                    moved = {0: [], 1: [], .3: []}  # bytes from the disk
+                    # Which experts are read because of a guess depends on the time: the smallest of several numbers counts.
+                    for share in (0, 1, .3, 0) + ((1, 0) * 3 if name == 'large' and memory == 1 else ()):
                         self.assertFalse(m.dll.zd_rough(m.h, share))
                         before = m.stats()['moved']
                         got = states(m, ids)
-                        moved.append(m.stats()['moved'] - before)
+                        moved[share].append(m.stats()['moved'] - before)
                         self.assertTrue(same(got[:dim], want[:dim]))
                         self.assertTrue(np.isfinite(got).all())
                         if not share:
@@ -179,7 +180,7 @@ class Packed(unittest.TestCase):
                         else:
                             self.assertTrue(memory > 1 or not same(got, want))
                     if name == 'large' and memory == 1:
-                        self.assertLess(moved[1], .95 * moved[0])  # about .85, and guesses that depend on the time
+                        self.assertLess(min(moved[1]), .98 * min(moved[0]), moved)  # .87 on a quick computer, .95 on a slow one
             for share in -.1, 1.1:
                 with self.assertRaises(zd.Error):
                     zd.Model(path, rough=share)
