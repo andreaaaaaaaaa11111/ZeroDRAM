@@ -168,6 +168,8 @@ them. A temporary chat is forgotten when the page is closed.
 | `max_tokens: 0` | the prompt is only read. The next request that begins like it finds this in the cache, and the page uses that to read ahead |
 | `continue_final_message` | `true`: the last message, by the assistant, is the beginning of the answer, and it goes on from there |
 | `reasoning_effort` | for models that leave the choice: `none`, or nothing, answers at once, every other value begins with thoughts. Thoughts come as `reasoning_content`, apart from `content` |
+| `thinking_budget` | after so many tokens of thoughts the engine ends them, at the end of a line if one comes soon, and the model writes its answer. 0: no limit |
+| `emoji` | `false`: the engine leaves out tokens with emojis, except for those that the messages of the user have |
 | `stream_options.include_progress` | while a prompt is read: pieces with `"progress": {"done": 512, "total": 2048}` in tokens |
 | `stream_options.include_usage` | the last piece has `usage`, and `zerodram` with the time to the first token and in total, passes, experts used and read, and bytes read |
 | `user` | only requests with the same value use each other's cache |

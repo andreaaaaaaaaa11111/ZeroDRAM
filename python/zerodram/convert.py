@@ -163,9 +163,14 @@ def halves(x):
     return (np.asarray(x, 'd') * up).astype('<f2'), 1 / up
 
 
+def squares(q):
+    """The squares of the lengths of the columns of whole numbers."""
+    return sum((q[a:a + 64].astype('i8')**2).sum(0) for a in range(0, len(q), 64)).astype('d')
+
+
 def norms(q, unit=1.):
     """Lengths of the columns in half precision, never too small."""
-    x = np.sqrt((q.astype('i8')**2).sum(0).astype('d')) * (1 + 2**-50) / unit
+    x = np.sqrt(squares(q)) * (1 + 2**-50) / unit
     n = x.astype('<f2')
     return np.where(n.astype('d') < x, np.nextafter(n, np.float16(np.inf)), n).astype('<f2')
 

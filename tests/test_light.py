@@ -254,6 +254,18 @@ class Light(unittest.TestCase):
             self.assertEqual(path.read_bytes(), (self.models / 'want').read_bytes())
             self.assertFalse(Path(f'{path}.light').exists())
 
+    def test_name(self):
+        """The program ended between the last byte and the new name."""
+        for name in self.source:
+            size, path = self.size(name, .6), self.models / f'{name}.zdram'
+            self.program('get', name, '--light', size)
+            want = path.read_bytes()
+            path.rename(f'{path}.light')
+            Shelf.asked = []
+            self.program('get', name, '--light', size)
+            self.assertEqual(path.read_bytes(), want)
+            self.assertEqual(Shelf.asked, [])
+
     def test_behind_the_experts(self):
         """The experts are there, but not the table behind them: later only this comes. A page of it arrives damaged."""
         size = self.size('hybrid', .7)

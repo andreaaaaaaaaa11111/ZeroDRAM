@@ -1,7 +1,7 @@
 # Weight file
 
-Files of small models have format 5, files of large ones format 7, or 6 if they come from version 2.0. DeepSeek V4 has format 8, and
-Qwen4 has format 9. The first part is about all of them, and the sections [large models](#large-models), [DeepSeek V4](#deepseek-v4) and
+Files of small models have format 5, files of large ones format 7, or 6 if they come from version 2.0. DeepSeek V4 has format 8,
+Qwen4 has format 9, and gpt-oss has format 10. The first part is about all of them, and the sections [large models](#large-models), [DeepSeek V4](#deepseek-v4) and
 [Qwen4](#qwen4) say what is different there.
 
 One file holds everything: weights, tokenizer, chat format, origin and licence, and optionally a table of likely next tokens. It
@@ -81,7 +81,7 @@ Unicode and every token.
 
 ## Large models
 
-Format 7 is for models of the Qwen3 type, with and without experts. The numbers are for Qwen3-30B-A3B: 48 layers with 128 experts
+Format 7 is for models of the Qwen3 type, with and without experts, and format 10, described at the end of this section, for relatives such as gpt-oss. The numbers are for Qwen3-30B-A3B: 48 layers with 128 experts
 each, of which a token uses 8.
 
 | position | content |
@@ -145,6 +145,23 @@ all smaller files.
 **Numbers of a layer.** Inputs of every product are shifted and scaled per input (float16), quantised to 8 bits with one range per
 row, and multiplied in integers. Results get a scale and a bias per column. The keys and values of a conversation have 2 to 8 bits per
 group of 4 dimensions, and each row has one scale for its keys and one for its values.
+
+**Format 10** is for models whose layers differ from those of Qwen3, such as gpt-oss. The last four bytes of the header, zero in other files,
+are two numbers of 16 bits. The first one has a bit for every difference:
+
+| bit | name in `src/model.hpp` | meaning |
+| --- | --- | --- |
+| 0 | `RAW` | queries and keys are not normalised, and the layers have no vectors for that |
+| 1 | `BOUNDED` | a hidden unit is `g·sigmoid(1.702·g)·(u + 1)`, with `g` at most 7 and `u` between -7 and 7 |
+| 2 | `FOURS` | the weights of the experts are those of the original, with 4 bits |
+| 3 | `SINKS` | in the attention of every head a vector of zeros takes part, with a score of its own (float16, after the other vectors of a layer) |
+
+The second one is a number of tokens: the first layer and every second one after it see only the last ones, the others see all.
+
+`FOURS`: a weight is 0, 1, 2, 3, 4, 6, 8 or 12 times a power of two, with a sign. The power is the same for 32 inputs of a column, from 0 to 10
+above the smallest one of that column, which is in its scale. A panel has 528 bytes for every 32 inputs: 16 with the powers, 4 bits each, and then
+the weights, 4 inputs × 32 columns after another. The codes are those of the format MXFP4, in which OpenAI has published gpt-oss, so such an
+expert does not lose a single bit. `src/fours.hpp` has the order. Packing makes them hardly smaller, so there is no storage 1 for them.
 
 `python/zerodram/large.py` writes these files from numpy arrays. It needs the finished integers: choosing them is the work of the
 compressor, see [large.md](large.md).

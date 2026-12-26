@@ -88,6 +88,12 @@ COMPRESS = r'''
   console.log(JSON.stringify(out));
 })();
 '''
+SOBER = r'''
+const plain = x => sober(x, x.at), one = s => { const x = fresh(); put(x, x.at, 'user', {text: s}); return x; }, more = one('hi');
+put(more, more.at, 'assistant', {text: '\u{1F600}'});
+put(more, more.at, 'user', {text: 'go on'});
+console.log(JSON.stringify([...JSON.parse(require('fs').readFileSync(0)).map(s => plain(one(s))), plain(more)]));
+'''
 CASES = [
     # text
     ('Hi **you**, *me* and `a <b>`.', 'p(Hi strong(you), em(me) and code(a <b>).)'),
@@ -158,6 +164,13 @@ class Page(unittest.TestCase):
         r = subprocess.run(['node', '-e', script], input=json.dumps(data), capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which('node'), 'node is missing')
+    def test_emojis(self):
+        """Answers have none, unless somebody asks for them."""
+        without = ['Hi!', 'Answer without emojis, please', 'rispondi senza emoji', 'Non usare troppe emoji', "Don't use any emoji.", 'smile at the camera']
+        wanted = ['Write five emojis for a birthday', 'Aggiungi qualche faccina', 'Non ti capisco. Usa le emoji!', 'What does this emoji mean?']
+        self.assertEqual(self.run_script(SOBER, without + wanted, True), [True] * len(without) + [False] * len(wanted) + [True])
 
     @unittest.skipUnless(shutil.which('node'), 'node is missing')
     def test_long_files(self):

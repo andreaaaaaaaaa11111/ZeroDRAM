@@ -1,5 +1,6 @@
 // Kernels for all arm64 CPUs with dot product instructions, and the readers of the weight trees. The scalar kernels are
 // the reference for the integers.
+#include "fours.hpp"
 #include "grid.hpp"
 #include "lanes.hpp"
 #include "unroll.hpp"
@@ -572,7 +573,7 @@ void cache_write(const Stream& s, uint8_t* record, int first, int count, const i
 }
 
 void tree_dot(const Tree& t, int p, int rows, const Row* x, int32_t* acc) {
-    if (t.grid) return grid_dot(t, p, rows, x, acc);
+    if (t.grid) return (t.fours ? fours_dot(t, p, rows, x, acc) : grid_dot(t, p, rows, x, acc));
     if (rows == 1)
         dot<1>(t, p, x, acc);
     else
@@ -580,7 +581,7 @@ void tree_dot(const Tree& t, int p, int rows, const Row* x, int32_t* acc) {
 }
 
 int tree_unfold(const Tree& t, int p, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second) {
-    if (t.grid) return grid_unfold(t, p, first, sum, list, second);
+    if (t.grid) return (t.fours ? fours_unfold : grid_unfold)(t, p, first, sum, list, second);
     if (t.compact) std::memset(first, 0, size_t(t.k) * R); // blocks of zeros are not stored
     int32x4_t s[2][8] = {};
     const int8x16_t one = vdupq_n_s8(1);
@@ -602,7 +603,7 @@ int tree_unfold(const Tree& t, int p, int8_t* first, int32_t* sum, uint16_t* lis
 }
 
 void tree_rows(const Tree& t, int p, int column, int count, int16_t* out) {
-    if (t.grid) return grid_rows(t, p, column, count, out);
+    if (t.grid) return (t.fours ? fours_rows : grid_rows)(t, p, column, count, out);
     std::memset(out, 0, size_t(count) * size_t(t.k) * 2);
     walk(t, p, [&](int d, int g, const uint8x16_t* o, int b) {
         for (int c = column; c < column + count; c++) {
@@ -684,7 +685,7 @@ bool tree_codes(const uint8_t* lengths, const uint8_t* classes, bool compact, Co
 }
 
 bool tree_check(const Tree& t, int p, int64_t from, int64_t to) {
-    if (t.grid) return grid_check(t, p, from, to);
+    if (t.grid) return (t.fours ? fours_check : grid_check)(t, p, from, to);
     const int64_t groups = t.k / 4;
     if (!t.codes) {
         const Panel& q = t.dir[p];

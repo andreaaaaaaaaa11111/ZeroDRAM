@@ -65,6 +65,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
 --think           models that leave the choice: the answer begins with thoughts
+--thoughts N      after so many tokens of thoughts the answer begins (0: no limit)
+--no-emoji        only the emojis that you write yourself
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering
@@ -89,6 +91,7 @@ struct Arguments {
     Site site;
     int64_t disk = 0;
     Slim::Wish wish;
+    int most = 0; // see --max-tokens
     bool raw = false, json = false, seeded = false, think = false, open = false, tied = false;
 
     Arguments(int n, char** v) {
@@ -136,6 +139,10 @@ struct Arguments {
             }
             if (k == "--think") {
                 think = true;
+                continue;
+            }
+            if (k == "--no-emoji") {
+                o.plain.emplace();
                 continue;
             }
             if (k == "--open") {
@@ -203,8 +210,10 @@ struct Arguments {
             else if (k == "--seed") {
                 o.seed = uint64_t(number(k, x, 0, 9e15));
                 seeded = true;
-            } else if (k == "--max-tokens")
-                o.limit = int(number(k, x, 1, 1 << 20));
+            } else if (k == "--thoughts")
+                o.thoughts = int(number(k, x, 0, 1 << 20));
+            else if (k == "--max-tokens")
+                most = int(number(k, x, 1, 1 << 20));
             else if (k == "--stop")
                 o.stop.push_back(x);
             else if (k == "--port")
@@ -218,6 +227,7 @@ struct Arguments {
             else
                 throw Usage{"unknown option " + k};
         }
+        o.limit = most ? most : raw ? 1024 : 1 << 20; // an answer ends by itself, a text may not
         if (free.empty() || free[0] == "help" || free[0] == "version") {
             command = free.empty() ? "help" : free[0];
             return;
@@ -348,6 +358,8 @@ int chat(Host& h, Arguments& a) {
             talk.erase(talk.begin(), talk.begin() + std::min<int64_t>(2, int64_t(talk.size()) - 1));
         Options o = a.o;
         if (!a.seeded) o.seed = std::random_device{}();
+        for (const Message& x : talk)
+            if (o.plain && x.role == "user") o.plain->allow(x.text);
         std::string text;
         try {
             const auto x = s.ask(std::move(p), o);
@@ -388,6 +400,7 @@ int run(Host& h, Arguments& a) {
         p = prompt(m, a, {{"user", valid(a.text)}});
     Options o = a.o;
     if (!a.seeded) o.seed = std::random_device{}();
+    if (o.plain) o.plain->allow(a.text);
     const auto x = s.ask(std::move(p), o);
     if (a.json) {
         std::string t;

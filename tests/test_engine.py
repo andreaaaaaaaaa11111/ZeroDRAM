@@ -15,6 +15,7 @@ import numpy as np
 import synthetic
 import zerodram as zd
 from zerodram.convert import read_compact, write_compact
+from zerodram.large import BOUNDED, FOURS, RAW
 
 VOCAB = 1024
 
@@ -266,7 +267,8 @@ class Engine(Tools):
                     self.assertTrue(ok, 'splits')
                     want = want or got
                     self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
-                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or synthetic.PACKED and m.experts > 0)
+                    packed = synthetic.PACKED and m.experts > 0 and not shape.get('ways', 0) & synthetic.FOURS
+                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or packed)
                     if memory != 1:
                         self.selections(m, h)
 
@@ -326,7 +328,9 @@ class Engine(Tools):
 
     def test_large_against_numpy(self):
         """Large models: a single layer agrees closely, with several an input can be rounded to the other side."""
-        for seed, shape in enumerate((dict(experts=0), dict(kv=2, heads=4, two=False), dict(head=64, heads=6, kv=3, share=.2))):
+        for seed, shape in enumerate((dict(experts=0), dict(kv=2, heads=4, two=False), dict(head=64, heads=6, kv=3, share=.2),
+                                      dict(head=64, heads=6, kv=3, ways=RAW | BOUNDED | FOURS, window=16), dict(ways=RAW, window=7),
+                                      dict(ways=BOUNDED, two=False), dict(ways=FOURS))):
             for layers, most in ((1, 1e-3), (3, .04)):
                 path, ids = self.model('large', seed=seed, layers=layers, calm=True, **shape), tokens(seed, 40)
                 reference = synthetic.LargeReference(self.source)
@@ -381,7 +385,7 @@ class Engine(Tools):
     def test_newer_cpus(self):
         """The kernels for AVX-VNNI and AVX-512, if this CPU has the instructions."""
         paths = [self.model(seed=1), self.model('exact', seed=2),
-                 *(self.model('large', seed=3 + i, **synthetic.SHAPES[i]) for i in (0, 2))]
+                 *(self.model('large', seed=3 + i, **synthetic.SHAPES[i]) for i in (0, 2, 5, 7))]
         code = ('import hashlib, sys, test_engine as t\n'
                 'for path in sys.argv[1:]:\n'
                 '    with t.zd.Model(path, 3) as m:\n'
@@ -413,8 +417,8 @@ class Engine(Tools):
 
     def test_sessions(self):
         """Copies, shorter histories, calls that fail."""
-        for kind in ('compact', 'exact', 'large'):
-            path, ids = self.model(kind, seed=5), tokens(5, 120)
+        for kind, shape in ('compact', {}), ('exact', {}), ('large', {}), ('large', synthetic.SHAPES[5]):
+            path, ids = self.model(kind, seed=5, **shape), tokens(5, 120)
             for flags, memory in ((0, 0), (0, 1), (zd.DISK, 0), (zd.DISK, 1)):
                 with zd.Model(path, 3, flags, memory) as m:
                     whole = m.session(130).append(ids)
@@ -442,7 +446,8 @@ class Engine(Tools):
     def test_branches(self):
         """Every token of a tree gets the state that it has alone, any way can be kept, and nothing else changes."""
         rng = np.random.default_rng(12)
-        for kind, shape in dict(compact={}, exact=dict(kv=3), large=dict(kv=2, heads=4)).items():
+        for kind, shape in (('compact', {}), ('exact', dict(kv=3)), ('large', dict(kv=2, heads=4)), ('large', synthetic.SHAPES[5]),
+                            ('large', dict(experts=0, ways=RAW, window=33))):
             path = self.model(kind, seed=12, **shape)
             with zd.Model(path, 2) as m:
                 for i, (flags, threads, memory) in enumerate(WAYS):
@@ -452,16 +457,18 @@ class Engine(Tools):
 
     def test_random_histories(self):
         """The same random operations with the cache in memory and in a file."""
-        for seed in range(18):
-            kind, kv = ('compact', 'exact', 'large')[seed // 6], (1, 3)[seed % 2]
+        for seed in range(24):
+            kind, kv = ('compact', 'exact', 'large', 'large')[seed // 6], (1, 3)[seed % 2]
             shape = dict(heads=2 * kv, experts=(0, 32)[seed % 4 > 0]) if kind == 'large' else {}
+            if seed >= 18:
+                shape |= dict(ways=RAW | (BOUNDED | FOURS) * (seed % 4 > 0), window=(5, 16, 48, 128, 47, 1)[seed - 18])
             path = self.model(kind, seed=seed, kv=kv, layers=(1, 2, 3)[seed % 3], **shape)
             with zd.Model(path, 1 + seed % 4) as a, zd.Model(path, 1 + seed % 3, zd.DISK, seed % 2) as b:
                 self.history(np.random.default_rng(100 + seed), a, b)
 
     def test_room_in_the_limit(self):
         """Experts give up memory for conversations. Only what has no room goes into the file, and nothing changes."""
-        for seed, shape in enumerate((dict(kv=2, heads=4), synthetic.SHAPES[3], synthetic.SHAPES[4])):
+        for seed, shape in enumerate((dict(kv=2, heads=4), synthetic.SHAPES[3], synthetic.SHAPES[4], synthetic.SHAPES[5])):
             path, ids = self.model('large', seed=30 + seed, layers=2 + seed, **shape), tokens(seed, 300)
 
             def filed(limit):

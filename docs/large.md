@@ -37,7 +37,9 @@ What is left is a buffer for experts.
   eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
   count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides. The states of Qwen4
   change faster. The forecasts learn while they are used: every layer remembers by how much its last ones were wrong, corrects the
-  next ones, and reads only those experts early that are sure enough. With 4 GB Qwen4 so reads 14% less, in the same time.
+  next ones, and reads only those experts early that are sure enough. With 4 GB Qwen4 so reads 14% less, in the same time. The experts of
+  gpt-oss are eight times as large, so the disk decides its speed. In whole answers with 6 GB it reads 10.4 instead of 15.2 experts per
+  token, and writes 4% faster.
 * **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
   the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
   uses, so the first answer of a new process is not slower than the later ones.
@@ -241,3 +243,28 @@ rounded here was rounded before.
 
 The compressor works like that for DeepSeek V4, with less memory: an L4 with 24 GB needs 2.5 minutes for each of the 40 layers, and the
 processor makes the table in the same time.
+
+## gpt-oss
+
+`large/gptoss.py` makes a file from gpt-oss-20b by OpenAI, 11.5 GB from 13.8, in a few minutes and without a GPU. It is a relative of the first model above:
+24 layers with 32 experts each, of which a token asks four.
+
+* **The experts are those of the original, bit by bit.** OpenAI has published them with 4 bits already: a weight is one of 0, 1, 2, 3, 4, 6, 8 and 12, with
+  a sign, and 32 of them share a power of two. The file has the same numbers in another order, so that four inputs and 32 outputs are together,
+  and the engine multiplies them as they are.
+* **Everything else is rounded**: queries, keys, values, the output of the attention, the router and the two token tables. They have 16 bits in the original
+  and 6 to 9 here.
+* **An expert is large**, 8,640 rows of 2,880 weights in 13 MB. The 96 that a token asks are 1.3 GB of weights, so the speed of the memory decides.
+* **Every head can look at nothing**: besides the older tokens there is one more thing to look at, with a fixed score and without a value. Every second layer
+  sees only the last 128 tokens.
+* **Thoughts are messages of their own**, in another channel. The engine shows them like those of other models. With `--think`, or "think" in
+  the page, the model thinks as long as with OpenAI's setting *medium*, otherwise it answers at once.
+
+A first file, 2% smaller, had a divergence of 0.10 in conversations. Nearly all of that had two causes, and both are worth a look in other models, too:
+
+* **The token vectors.** The states begin with a size of 2.6 and end with 520, so the first layers hear every error in the vectors of the tokens. Some
+  of the 2,880 dimensions hardly change from one token to the next, and there a common step is far too coarse. Now every dimension
+  has a step after its own spread, with hardly more bits. That alone took away three quarters of the divergence.
+* **Inputs that are always the same.** The engine rounds what a matrix gets to 8 bits, with one step for the whole vector. In this model 63% of the energy of what
+  the attention gets is a constant: a few dimensions are always far from zero, and they took most of the range. So the
+  mean of every dimension is subtracted before, and what the matrix would have made of it is added afterwards.

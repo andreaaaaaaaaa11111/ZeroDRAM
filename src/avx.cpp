@@ -1,6 +1,7 @@
 // The kernels that take most of the time, for x86-64 CPUs. This file is compiled three times: for AVX2, for AVX-VNNI and
 // for AVX-512 with VNNI. All give the same numbers. The other kernels are those for 64-bit ARM, see x86.hpp.
 #if defined(__x86_64__)
+#include "fours.hpp"
 #include "grid.hpp"
 #include "lanes.hpp"
 #include "unroll.hpp"
@@ -19,6 +20,7 @@ namespace zd {
 struct Kernels {
     const char* name;
     decltype(&grid_dot) dot;
+    decltype(&fours_dot) fours;
     decltype(&neon_scores) cache;
     decltype(Isa::tiles) tiles, scores, pairs;
 };
@@ -448,6 +450,78 @@ void scores(const uint8_t* xp, int rows, size_t k, const int8_t* w, size_t panel
             }
 }
 
+// The weights of fours.hpp. A register has the low halves of the bytes or the high ones, so columns 0-3, 8-11 and so on, or 4-7,
+// 12-15 and so on.
+#if defined(__AVX512VNNI__)
+inline V powers(const uint8_t* p) { return _mm512_cvtepu8_epi32(sixteen(p)); }
+inline V up(V a, V n) { return _mm512_sllv_epi32(a, n); }
+inline V minus(V a, int32_t v) { return _mm512_sub_epi32(a, _mm512_set1_epi32(v)); }
+inline V high(V a) { return _mm512_srli_epi32(a, 4); }
+inline V pick(__m128i table, V i) { return _mm512_shuffle_epi8(_mm512_broadcast_i32x4(table), i); }
+#else
+inline V powers(const uint8_t* p) { return _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))); }
+inline V up(V a, V n) { return _mm256_sllv_epi32(a, n); }
+inline V minus(V a, int32_t v) { return _mm256_sub_epi32(a, _mm256_set1_epi32(v)); }
+inline V high(V a) { return _mm256_srli_epi32(a, 4); }
+inline V pick(__m128i table, V i) { return _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(table), i); }
+#endif
+
+void fours(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) {
+    // The numbers plus 12, so that they are not below zero.
+    const __m128i table = _mm_setr_epi8(12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0);
+    constexpr int H = M / 2, G = Fours::BLOCKS, K = WHOLE ? G : G / 2; // so many blocks before a sum gets wider
+    const V low = bytes(15);
+    const uint8_t* p = t.base + size_t(t.grid[panel]) * 16;
+    V all[FEW][M] = {};
+    for (int from = 0; from < t.k; from += Fours::INPUTS, p += Fours::BYTES) {
+        V w[G][M], s[M];
+        for (int g = 0; g < G; g++)
+            for (int i = 0; i < H; i++) {
+                const V v = load(p + Fours::FRONT + 64 * g + int(sizeof(V)) * i);
+                w[g][2 * i] = pick(table, both(v, low));
+                w[g][2 * i + 1] = pick(table, both(right<4>(v), low));
+            }
+        for (int i = 0; i < H; i++) {
+            const V v = powers(p + sizeof(V) / 4 * size_t(i));
+            s[2 * i] = both(v, low);
+            s[2 * i + 1] = high(v);
+        }
+        for (int r = 0; r < rows; r++) {
+            const int8_t *a = x[r].x + from, *b = x[r].rest + from;
+            int32_t sum = 0;
+            uint32_t some = 0;
+            for (int g = 0; g < G; g++) {
+                sum += x[r].sum[from / 4 + g];
+                some |= word(b + 4 * g);
+            }
+            V v[M] = {};
+            for (int from8 = 0; from8 < G; from8 += K) {
+                V part[M] = {};
+                for (int g = from8; g < from8 + K; g++) {
+                    const V c = four(a + 4 * g);
+                    UNROLL
+                    for (int j = 0; j < M; j++) part[j] = add(part[j], w[g][j], c);
+                }
+                UNROLL
+                for (int j = 0; j < M; j++) v[j] = plus(v[j], wide(part[j]));
+            }
+            if (__builtin_expect(some != 0, 0))
+                for (int g = 0; g < G; g++) {
+                    const V c = four(b + 4 * g);
+                    for (int j = 0; j < M; j++) v[j] = more(v[j], w[g][j], c);
+                }
+            UNROLL
+            for (int j = 0; j < M; j++) all[r][j] = plus(all[r][j], up(minus(v[j], 12 * sum), s[j]));
+        }
+    }
+    for (int r = 0; r < rows; r++)
+        for (int j = 0; j < M; j++) {
+            alignas(64) int32_t v[sizeof(V) / 4];
+            store(v, all[r][j]);
+            for (int i = 0; i < W; i++) std::memcpy(acc + R * r + 8 * (W * (j / 2) + i) + 4 * (j % 2), v + 4 * i, 16);
+        }
+}
+
 void cache(const int8_t* x, int rows, size_t k, size_t next, const int8_t* w, size_t step, size_t panels, int32_t* acc,
            size_t stride) {
     for (size_t p = 0; p < panels; p++)
@@ -464,7 +538,7 @@ void cache(const int8_t* x, int rows, size_t k, size_t next, const int8_t* w, si
 #define TEXT(x) NAME(x)
 } // namespace
 
-const Kernels LEVEL = {TEXT(LEVEL), dot, cache, tiles, scores<false>, scores<true>};
+const Kernels LEVEL = {TEXT(LEVEL), dot, fours, cache, tiles, scores<false>, scores<true>};
 
 #if !defined(__AVX512VNNI__) && !defined(__AVXVNNI__)
 namespace {
@@ -486,6 +560,8 @@ const Kernels& best() {
 void grid_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc, int from, int to) {
     best().dot(t, panel, rows, x, acc, from, to);
 }
+
+void fours_dot(const Tree& t, int panel, int rows, const Row* x, int32_t* acc) { best().fours(t, panel, rows, x, acc); }
 
 void neon_scores(const int8_t* x, int rows, size_t k, size_t next, const int8_t* w, size_t step, size_t panels,
                  int32_t* acc, size_t stride) {

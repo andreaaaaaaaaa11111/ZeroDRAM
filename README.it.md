@@ -21,6 +21,7 @@ Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. I
 | --- | --- | --- | --- | --- |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 1 GB, meglio 6 o 8 | nuovo: ragiona prima o risponde subito, e i testi lunghi quasi non lo rallentano |
 | [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB, o 104 | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
+| [**gpt-oss 20B**](https://huggingface.co/dgjy/gpt-oss-20b-ZeroDRAM) di OpenAI | 20,9 miliardi | 11,5 GB | 1 GB, meglio 8 | ragionamento, matematica e codice. Quasi identico all'originale, e veloce con 8 GB |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Il più veloce dei grandi e un download più piccolo: buono per cominciare |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
@@ -101,6 +102,14 @@ Qwen3 30B sullo stesso computer:
 | 2 GB | 2,0 GB | 6,9 | 1,8 s | 304 MB |
 | 1 GB | 1,0 GB | 2,9 | 1,9 s | 694 MB |
 
+gpt-oss 20B sullo stesso computer, con la versione 3.3. I suoi esperti sono grandi, quindi è veloce con 8 GB e lento con meno:
+
+| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| --- | --- | --- | --- | --- |
+| 8 GB | 8,0 GB | da 17 a 36 | da 0,5 a 1,2 s | 38 MB |
+| 6 GB | 5,9 GB | da 8 a 23 | da 1,1 a 1,8 s | 134 MB |
+| 4 GB | 4,0 GB | da 4 a 9 | da 1,5 a 2,1 s | 458 MB |
+
 DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
 Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
 al secondo, 3,6 secondi con un limite di 8 GB e 4,2 con 4 GB. Sul MacBook Air richiede da 0,7 a 0,8 secondi con 8 GB.
@@ -129,6 +138,9 @@ visto (0: uguali). *Esame* è la quota di risposte giuste a domande di MMLU.
 | **Qwen3 30B** | 10,7 GB invece di 61 | 0,054 | 77,9% | 78,8% |
 | **DeepSeek R1 8B** | 3,6 GB invece di 16 | 0,096 | 69,2% | 68,9% |
 | **Nemotron Cascade 8B** | 4,3 GB invece di 16 | 0,169 | 69,7% | 70,8% |
+
+**gpt-oss 20B** (11,5 GB invece di 13,8) conserva i suoi esperti come sono, bit per bit. Nelle risposte di 16 conversazioni la divergenza è 0,007, e la parola
+più probabile è la stessa 97 volte su 100. È una prova diversa da quella qui sopra, e senza esame ([risultati](docs/results.md#gpt-oss-20b)).
 
 Il confronto con i file più usati di Qwen3 30B per llama.cpp, sugli stessi testi:
 
@@ -214,6 +226,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
 --think           models that leave the choice: the answer begins with thoughts
+--thoughts N      after so many tokens of thoughts the answer begins (0: no limit)
+--no-emoji        only the emojis that you write yourself
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering

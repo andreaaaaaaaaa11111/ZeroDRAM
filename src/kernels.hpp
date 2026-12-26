@@ -57,7 +57,8 @@ struct Tree {
     const uint32_t* grid = nullptr; // large models (grid.hpp): places of the panels in units of 16 bytes
     const Codes* codes = nullptr;
     int k = 0, panels = 0;
-    int top = 0; // offset of 8-bit blocks
+    bool fours = false; // with a grid: exact weights of 4 bits, see fours.hpp
+    int top = 0;        // offset of 8-bit blocks
     bool compact = false;
     bool narrow = false; // group numbers of the plain storage have 1 byte
 };

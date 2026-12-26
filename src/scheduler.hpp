@@ -7,8 +7,10 @@
 // right more often.
 #pragma once
 #include "model.hpp"
+#include "plain.hpp"
 #include <condition_variable>
 #include <deque>
+#include <optional>
 #include <stdexcept>
 
 namespace zd {
@@ -23,6 +25,8 @@ struct Options {
     uint64_t seed = 0;
     std::vector<std::string> stop;
     bool guess = true; // false: one pass per token
+    int thoughts = 0;  // most tokens of the thoughts, 0: no limit. Then the answer begins at the end of the line
+    std::optional<Plain> plain; // no emojis, except for these
 };
 
 class Answer {
@@ -52,6 +56,9 @@ private:
     Options o;
     std::string owner, text, ready;
     size_t sent = 0;
+    int place = 0; // see Text::next
+    bool musing = false; // it is inside of its thoughts
+    int mused = 0;       // and these have so many tokens
     int32_t quit = 0;
     std::atomic<int> fed{0};
     State state = OPEN;
@@ -186,6 +193,8 @@ private:
     void admit();
     void pass();
     void add(Seat&, int64_t token);
+    // The next token. x: the state that it comes from, id, score: the best ones.
+    int64_t next(const Seat&, const float* x, const uint32_t* id, const float* score);
     void finish(Seat&, Answer::State, const char* error = "");
     void restart(Seat&);
     void publish(Answer&, bool all);

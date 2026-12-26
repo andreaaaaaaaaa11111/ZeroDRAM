@@ -358,6 +358,12 @@ inline float powers(float* x, const float* v, int n, float top, float alpha) {
     return vmaxvq_f32(merged(t, true));
 }
 
+// A vector of zeros with a score of its own in the softmax: what the powers are relative to then, and its power.
+inline float over(float top, float sink, float alpha) { return std::max(top, sink / std::max(alpha, 1e-30f)); }
+inline float nothing(float top, float sink, float alpha) {
+    return vgetq_lane_f32(power(vdupq_n_f32((sink - top * alpha) * 1.44269504f)), 0);
+}
+
 // 2. Their sum. The order is part of the result.
 inline float added(const float* x, int n) {
     F s[4] = {};
@@ -389,9 +395,26 @@ inline void whole(const float* x, const float* v, int n, int m, float scale, int
     }
 }
 
-// All steps. m need not be a multiple of 16. x is used up, and it has room for a multiple of 16. Returns what one unit
-// stands for.
-inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* hi, int8_t* lo) {
+// The first numbers do not count. Returns the largest of the others below n.
+inline float hide(float* x, int hidden, int n) {
+    constexpr float NONE = -std::numeric_limits<float>::infinity();
+    std::fill_n(x, std::min(hidden, n), NONE);
+    float top = NONE;
+    for (int i = hidden; i < n; i++) top = std::max(top, x[i]);
+    return top;
+}
+
+// All steps. m need not be a multiple of 16. x is used up, and it has room for a multiple of 16. The first `hidden` places do
+// not count. Returns what one unit stands for.
+inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* hi, int8_t* lo, int hidden = 0,
+                   const float16_t* sink = nullptr) {
+    if (const int skip = hidden & ~15; skip) {
+        std::memset(hi, 0, size_t(skip));
+        std::memset(lo, 0, size_t(skip));
+        x += skip, v += skip, hi += skip, lo += skip;
+        n -= skip, m -= skip, hidden -= skip;
+    }
+    hide(x, hidden, hidden);
     F u[4];
     for (int j = 0; j < 4; j++) u[j] = vdupq_n_f32(-std::numeric_limits<float>::infinity());
     int i = 0;
@@ -399,7 +422,9 @@ inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* 
         for (int j = 0; j < 4; j++) u[j] = vmaxq_f32(u[j], vld1q_f32(x + i + 4 * j));
     float top = vmaxvq_f32(merged(u, true));
     for (; i < n; i++) top = std::max(top, x[i]);
+    if (sink) top = over(top, float(*sink), alpha);
     const float peak = std::max(1e-30f, powers(x, v, n, top, alpha)), k = 16383.f / peak;
+    std::fill_n(x, hidden, 0.f);
     const int full = m & ~15;
     whole(x, v, std::min(n, full), full, k, hi, lo);
     if (full < m) {
@@ -408,7 +433,7 @@ inline float weigh(float* x, const float* v, int n, int m, float alpha, int8_t* 
         std::copy_n(end[0], m - full, hi + full);
         std::copy_n(end[1], m - full, lo + full);
     }
-    return peak / 16383.f / added(x, n);
+    return peak / 16383.f / (added(x, n) + (sink ? nothing(top, float(*sink), alpha) : 0));
 }
 
 inline void merge(const int32_t* hi, const int32_t* lo, float s, float* y, int n) {
