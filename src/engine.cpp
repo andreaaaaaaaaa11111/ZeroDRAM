@@ -848,7 +848,7 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         for (size_t i = 0; i < hybrid.size() && ways.n; i++) // gates that are half open
             for (size_t c = size_t(4 * h.dim), k = 0; k < c; k++)
                 reinterpret_cast<float*>(ways.p)[i * c + k] = .5f * float(hybrid[i].gate[1].w[k]);
-        if (E && shape) foresight.shape(int(h.layers), int(h.experts));
+        if (E) foresight.shape(int(h.layers), int(h.experts));
         least += int64_t(kept + ways.n + foresight.bytes());
         const size_t routers = kept;
         double sum = 0, seen = 0;

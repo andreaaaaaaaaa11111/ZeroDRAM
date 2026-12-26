@@ -3,6 +3,17 @@
 Weight files of an older version have to be made again: every version up to 1.0 changed the format. The engine refuses files of another
 format with a message.
 
+## 3.3.0
+
+* **gpt-oss-20b by OpenAI**, 20.9 billion weights in 11.5 GB. Its experts are those of the original, bit by bit, and in the answers of 16 conversations it
+  predicts the texts as well as the original: the most likely token is the same for 97%. It thinks first or answers at once.
+  With a limit of 8 GB it writes @@8 tokens per second on a MacBook Air. [Results](docs/results.md#gpt-oss-20b).
+* **Its file can be made on any computer**, in minutes and without a GPU: `large/gptoss.py`. It should also work for gpt-oss-120b, but that has not
+  been tried.
+* **Forecasts learn from their errors with all models that have experts**, now also with Qwen3-30B and gpt-oss. With gpt-oss that is
+  17% more speed with 8 GB and 23% with 6 GB. Qwen3-30B has not been measured again.
+* `bench/open.py --pause` waits between the questions, so a computer without a fan does not get hot.
+
 ## 3.2.0
 
 * **DeepSeek V4 in 104 instead of 114 GB,** with the same weights and the same answers: `zerodram get deepseek-v4-flash --light 104000`, or a click in the

@@ -20,6 +20,7 @@ The memory limit changes the speed and never the answer, not by one bit. The pro
 | --- | --- | --- | --- | --- |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 billion | 17.8 GB | 1 GB, better 6 to 8 | new: thinks first or answers at once, and long texts hardly slow it down |
 | [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 billion | 114 GB, or 104 | 4 GB, better 64 or more | the hardest questions, with patience or a lot of memory |
+| [**gpt-oss 20B**](https://huggingface.co/dgjy/gpt-oss-20b-ZeroDRAM) by OpenAI | 20.9 billion | 11.5 GB | @@least, better 8 | reasoning, mathematics and code. Hardly different from the original, and quick with 8 GB |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30.5 billion | 10.7 GB | 1 GB, better 4 to 8 | almost everything, in many languages. The quickest of the large ones and a smaller download: a good start |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8.2 billion | 3.6 GB | 4 GB | thinks before it answers: mathematics, logic |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) by NVIDIA | 8.2 billion | 4.3 GB | 5 GB | the same, and can also answer at once |
@@ -96,6 +97,12 @@ Qwen3 30B on the same computer:
 | 2 GB | 2.0 GB | 6.9 | 1.8 s | 304 MB |
 | 1 GB | 1.0 GB | 2.9 | 1.9 s | 694 MB |
 
+gpt-oss 20B on the same computer, with version 3.3. Its experts are large, so it is quick with 8 GB and slow with less:
+
+| limit | memory it takes | tokens per second | first token after | read from the SSD per token |
+| --- | --- | --- | --- | --- |
+@@table
+
 DeepSeek V4 Flash always needs 3.3 GB, and reads 10 MB for every expert that is not in memory. On a virtual machine with an Intel Xeon a token
 took 0.75 seconds with a limit of 24 GB, and 0.23 with the whole file in memory. On another one with a slow disk, 250 MB per second, it took
 3.6 seconds with a limit of 8 GB and 4.2 with 4 GB. On the MacBook Air it takes 0.7 to 0.8 seconds with 8 GB.
@@ -124,6 +131,9 @@ All measurements, on graphics cards and x86-64 processors as well, and how to re
 | **Qwen3 30B** | 10.7 GB instead of 61 | 0.054 | 77.9% | 78.8% |
 | **DeepSeek R1 8B** | 3.6 GB instead of 16 | 0.096 | 69.2% | 68.9% |
 | **Nemotron Cascade 8B** | 4.3 GB instead of 16 | 0.169 | 69.7% | 70.8% |
+
+**gpt-oss 20B** (11.5 GB instead of 13.8) keeps its experts as they are, bit by bit. In the answers of 16 conversations the divergence is 0.007, and the most
+likely word is the same 97 times out of 100. This is another test than the one above, and there was no exam ([results](docs/results.md#gpt-oss-20b)).
 
 Compared with the common files of Qwen3 30B for llama.cpp, on the same texts:
 

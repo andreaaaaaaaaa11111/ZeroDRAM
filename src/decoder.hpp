@@ -419,6 +419,7 @@ struct Decoder {
         product(m.l[size_t(l)].m[2], 1, [&](int p, Arena& a, int r, int c) {
             times(f.m[2], p, a, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
+        if (foretold) m.foresight.learn(l, score + size_t(n - 1) * size_t(E));
         rows([&](int r, int c, Arena&) { choose(score + size_t(r) * size_t(E), c, m.without(l), pick + r * K, share + r * K); });
         for (int r = 0; r < n && loose; r++)
             prefer(score + size_t(r) * size_t(E), m.without(l), l * E, pick + r * K, share + r * K, true);
@@ -463,15 +464,19 @@ struct Decoder {
 
     std::vector<int> seen, order, crew; // crew: rows of every expert
     std::vector<uint8_t> vague;         // is it good enough without its last bits, see zd_rough?
-    std::vector<float> hope;            // largest share that an expert will probably have
+    std::vector<float> hope, likely;    // largest share that an expert will probably have, how sure that is
+    std::vector<float> certain;         // the same for every row
+    bool foretold = false;
 
     // Before layer l: asks for the experts that this layer and the next ones will probably take. The routers know most
-    // of them from the state that is there now, so the disk works while the attention is computed. An expert with a
-    // share that is just large enough may be left out in the end, more so in a later layer.
-    static constexpr int AHEAD = 3;
+    // of them from the state that is there now, so the disk works while the attention is computed. Foresight says how sure
+    // that is. One that is less sure than LIMIT is not read: it would take the place of others, also at the disk.
+    static constexpr int AHEAD = Foresight::FAR;
 
     void foresee(int l) {
-        if (!m.store || !m.ways.n || !m.store->scarce()) return;
+        static constexpr float LIMIT[AHEAD] = {1, 1.5f, 1.5f}; // measured with gpt-oss-20b
+        foretold = m.store && m.ways.n && m.store->scarce();
+        if (!foretold) return;
         const int E = int(m.h.experts), K = int(m.h.top), layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1);
         const auto side = [&](int t) { return reinterpret_cast<const float16_t*>(m.ways.p) + size_t(t) * size_t(2 * D); };
         float* score = reinterpret_cast<float*>(extra);
@@ -515,12 +520,29 @@ struct Decoder {
         const int count = layers * n;
         int* pick = reinterpret_cast<int*>(score + size_t(count) * size_t(E));
         float* share = reinterpret_cast<float*>(pick + count * K);
+        certain.resize(size_t(count * K));
         const auto some = [&](int r, int c) {
             for (const int end = r + c; r < end; r++) {
-                const int t = l + r / n;
-                choose(score + size_t(r) * size_t(E), 1, m.without(t), pick + r * K, share + r * K);
-                if (loose)
-                    prefer(score + size_t(r) * size_t(E), m.without(t), t * E, pick + r * K, share + r * K, false);
+                const int i = r / n, t = l + i;
+                const uint8_t* gone = m.without(t);
+                float* const s = score + size_t(r) * size_t(E);
+                const float* miss = m.foresight.missed(t, i);
+                for (int e = 0; e < E; e++) s[e] += miss[e];
+                if (r % n == n - 1) m.foresight.tell(t, i, s);
+                const auto decide = [&](const float* by) {
+                    int* const p = pick + r * K;
+                    choose(by, 1, gone, p, share + r * K, by == s ? nullptr : s);
+                    float next = -1e30f; // the best one of the others
+                    for (int e = 0; e < E; e++)
+                        if (!(gone && gone[e]) && std::find(p, p + K, e) == p + K) next = std::max(next, by[e]);
+                    for (int k = 0; k < K; k++) {
+                        if (p[k] < 0) continue;
+                        const float above = m.skip > 0 ? std::log(share[r * K + k] / m.skip) : 1e30f; // its share must be large enough, too
+                        certain[size_t(r * K + k)] = m.foresight.sure(t, i, std::min(by[p[k]] - next, above));
+                    }
+                };
+                decide(s);
+                if (loose) prefer(s, t * E, pick + r * K, false, decide);
             }
         };
         if (direct)
@@ -530,18 +552,24 @@ struct Decoder {
         order.clear();
         vague.clear();
         for (int i = 0; i < layers; i++) {
-            const float sure = m.skip * (1.25f + .25f * float(i));
             hope.assign(size_t(E), 0);
+            likely.assign(size_t(E), -1);
             for (int j = i * n * K; j < (i + 1) * n * K; j++)
-                if (pick[j] >= 0 && share[j] >= sure) hope[size_t(pick[j])] = std::max(hope[size_t(pick[j])], share[j]);
+                if (pick[j] >= 0) {
+                    hope[size_t(pick[j])] = std::max(hope[size_t(pick[j])], share[j]);
+                    likely[size_t(pick[j])] = std::max(likely[size_t(pick[j])], std::max(certain[size_t(j)], 0.f));
+                }
             const size_t first = order.size();
             for (int e = 0; e < E; e++)
-                if (hope[size_t(e)] > 0) order.push_back((l + i) * E + e);
+                if (likely[size_t(e)] >= 0) order.push_back((l + i) * E + e);
             std::sort(order.begin() + ptrdiff_t(first), order.end(), [&](int a, int b) {
-                const float u = hope[size_t(a % E)], v = hope[size_t(b % E)];
+                const float u = likely[size_t(a % E)], v = likely[size_t(b % E)];
                 return u != v ? u > v : a < b;
             });
-            for (size_t j = first; j < order.size(); j++) vague.push_back(hope[size_t(order[j] % E)] < faint);
+            for (size_t j = first; j < order.size(); j++) {
+                const size_t e = size_t(order[j] % E);
+                vague.push_back(uint8_t((hope[e] < faint ? 1 : 0) | (likely[e] < LIMIT[i] ? 2 : 0)));
+            }
         }
         m.store->foresee(order.data(), int(order.size()), vague.data());
     }

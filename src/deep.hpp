@@ -588,7 +588,6 @@ struct Deep : Branched {
     bool dropped(int e) const { return e >= 0 && e < int(m.h.experts) && drop[size_t(e)]; }
 
     std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
-    bool foretold = false;
 
     // Asks for the experts that this layer and the next ones will probably take, from the state that is there now. One that is
     // less sure than LIMIT is not read, see Foresight: the disk is always busy here, and what is read in vain takes the
