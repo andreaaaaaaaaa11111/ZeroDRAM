@@ -412,7 +412,7 @@ class LargeReference(Reference):
 
     def __init__(self, m, positions=512):
         self.m, self.dim, self.heads, self.kv = m, len(m['norm']), m['heads'], m['kv']
-        angle = np.arange(positions)[:, None] * float(m['theta'])**(-np.arange(0, m['head'], 2) / m['head'])
+        angle = np.arange(positions)[:, None] * m['speed']
         self.cos, self.sin = np.cos(angle), np.sin(angle)
 
     def product(self, x, w):

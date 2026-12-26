@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norms, seal, side
+from .convert import FIRST, HEADER, LAYER, MAGIC, File, halves, lift, need, norms, seal, side, squares
 from .core import Error, last_error, library
 
 VERSION = {2: 7, 3: 8, 4: 9}
@@ -226,7 +226,7 @@ def write_large(path, m, experts=(), positions=32768, text=None, note=None, jobs
         return *blocks(w, kind, side(c, b)), u, v
 
     with File(temporary) as f, ThreadPoolExecutor(jobs) as pool:
-        long = 2.**max(0, np.ceil(np.log2(np.sqrt((w.astype('i8')**2).sum(0).max() + 1)) - 15.9))
+        long = 2.**max(0, np.ceil(np.log2(np.sqrt(squares(w).max() + 1)) - 15.9))
         numbers, unit = names(tokens, scale, norms(w, long))
         data, at = blocks(w, kind, numbers if large else numbers[:, :192])
         table = at + f.put(data, 16) // 16, unit, long
@@ -428,6 +428,7 @@ def repack(source, target, packed=True, jobs=4):
     kind, storage, layers, dim, hidden, size = *h[2:7], h[11]
     count, far, directory = layers * (more[1] + (kind > 2)), more[3], more[8]
     need(h[0] == MAGIC and kind > 1 and count, 'this is not a model with experts')
+    need(h[1] != 10 or not more[-1] & FOURS, 'the experts of this model are as small as they get')
     old = np.frombuffer(os.pread(a, 16 * count, directory), [('at', '<i8'), ('bytes', '<u4'), ('check', '<u4')])
     if same and storage and os.path.exists(notes):  # perhaps only the last step is missing
         with Journal(notes, size, count) as journal:
