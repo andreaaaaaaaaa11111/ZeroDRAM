@@ -1,8 +1,8 @@
-// See source.hpp. The program curl does the downloads, so nothing here has to know about encryption.
+// See source.hpp.
 #include "source.hpp"
-#include "child.hpp"
 #include "experts.hpp"
 #include "habits.hpp"
+#include "pull.hpp"
 #include "sha.hpp"
 #include <algorithm>
 #include <bit>
@@ -36,8 +36,6 @@ struct Tail {
 int64_t up(int64_t n) { return (n + Source::UNIT - 1) / Source::UNIT * Source::UNIT; }
 
 double clock() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-bool begins(const std::string& s, const char* with) { return !s.compare(0, std::strlen(with), with); }
 
 // Gives a part of the disk back.
 bool punch(int file, int64_t at, int64_t n) {
@@ -389,6 +387,23 @@ void Source::forget(int e) {
     if (!whole) lose(e);
 }
 
+bool Source::read(int64_t at, int64_t n, uint8_t* to) {
+    {
+        std::lock_guard<std::mutex> g(lock);
+        for (int64_t u = at / UNIT; !whole && u * UNIT < at + n; u++)
+            if (!bit(u)) return false;
+    }
+    while (n) {
+        const ssize_t k = pread(file, to, size_t(n), at);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) throw std::runtime_error("cannot read " + path + ".part");
+        to += k;
+        at += k;
+        n -= k;
+    }
+    return true;
+}
+
 void Source::clear(int tokens) {
     std::lock_guard<std::mutex> g(lock);
     if (whole) return;
@@ -579,81 +594,28 @@ void Source::arrived(const Task& t, int64_t from, int64_t to) {
 
 // Gets the units of a task. False: this has failed, or nobody wants them any more.
 bool Source::fetch(const Task& t, std::string& why) {
-    std::vector<char> block(256 << 10);
     int64_t at = t.from * UNIT;
     const int64_t end = std::min(t.to * UNIT, bytes);
-    for (int tries = 0;;) {
-        const int64_t before = at;
-        Child curl({"curl", "-q", "--fail", "--location", "--max-redirs", "8", "--silent", "--show-error", "--include",
-                    "--suppress-connect-headers", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--proto",
-                    begins(url, "https:") ? "=https" : "=http", "--user-agent", "zerodram/" ZD_VERSION, "--range",
-                    std::to_string(at) + "-" + std::to_string(end - 1), "--output", "-", "--url", url});
-        std::string head;
-        bool body = false, urgent = false;
-        int status = 0;
-        while (at < end) {
-            {
-                std::lock_guard<std::mutex> g(lock);
-                urgent = asked(t);
-                // What a pass waits for comes first: this has to wait.
-                if (quit || (t.idle && !urgent && (!loading || clock() < rest))) {
-                    curl.stop();
-                    why.clear();
-                    return false;
-                }
-            }
-            const ssize_t k = curl.read(block.data(), block.size(), .25);
-            if (!k) break;
-            if (k < 0) continue;
-            const char* p = block.data();
-            int64_t n = k;
-            if (!body) {
-                head.append(p, size_t(n));
-                size_t stop;
-                while ((stop = head.find("\r\n\r\n")) != head.npos) {
-                    status = head.size() > 12 && begins(head, "HTTP/") ? std::atoi(head.c_str() + head.find(' ')) : 0;
-                    if (status >= 200 && status < 300) break;
-                    head.erase(0, stop + 4); // a redirection
-                }
-                if (stop == head.npos) {
-                    if (head.size() > 1 << 18) throw std::runtime_error("the server does not send a file");
-                    continue;
-                }
-                std::string lines = head.substr(0, stop);
-                for (char& c : lines) c = char(std::tolower(static_cast<unsigned char>(c)));
-                long long a = -1, z = -1, size = -1;
-                if (const size_t r = lines.find("\r\ncontent-range:"); r != lines.npos)
-                    std::sscanf(lines.c_str() + r + 16, " bytes %lld-%lld/%lld", &a, &z, &size);
-                if (status != 206 || a != at) throw std::runtime_error("this server cannot send parts of a file");
-                if (size != bytes) throw std::runtime_error("the file on the server is another one");
-                body = true;
-                std::memmove(block.data(), head.data() + stop + 4, size_t(n = int64_t(head.size() - stop - 4)));
-            }
-            n = std::min(n, end - at);
-            put(file, p, n, at);
-            const int64_t from = at / UNIT, to = at + n == end ? t.to : (at + n) / UNIT;
-            at += n;
-            std::lock_guard<std::mutex> g(lock);
-            moved += n;
-            if (to > from) arrived(t, from, to);
-            if (const double x = clock(); x > times.back().first + .5) {
-                times.emplace_back(x, moved);
-                if (times.size() > 12) times.pop_front();
-            }
+    const auto go = [&] { // what a pass waits for comes first: everything else has to wait
+        std::lock_guard<std::mutex> g(lock);
+        return !quit && (!t.idle || asked(t) || (loading && clock() >= rest));
+    };
+    const auto take = [&](const char* p, int64_t n) {
+        put(file, p, n, at);
+        const int64_t from = at / UNIT, to = at + n == end ? t.to : (at + n) / UNIT;
+        std::lock_guard<std::mutex> g(lock);
+        moved += n;
+        if (to > from) arrived(t, from, to);
+        if (const double x = clock(); x > times.back().first + .5) {
+            times.emplace_back(x, moved);
+            if (times.size() > 12) times.pop_front();
         }
-        if (at == end) {
-            curl.stop();
-            return true;
-        }
-        const int result = curl.wait();
-        tries = at > before ? 0 : tries + 1;
-        why = curl.words.substr(0, curl.words.find('\n'));
-        if (begins(why, "curl: ")) why.erase(0, 6);
-        if (why.empty()) why = "the connection has ended";
-        const bool busy = why.find("error: 429") != why.npos || why.find("error: 5") != why.npos;
-        if ((result == 22 && !busy) || tries >= (urgent ? URGENT : TRIES)) return false;
-        for (int i = 0; i < 4 << tries && !quit; i++) std::this_thread::sleep_for(std::chrono::milliseconds(40));
-    }
+    };
+    const auto tries = [&] {
+        std::lock_guard<std::mutex> g(lock);
+        return asked(t) ? URGENT : TRIES;
+    };
+    return Pull{url, bytes}(at, end, go, take, tries, why);
 }
 
 // Looks for everything that is missing from the start. Called with the lock.

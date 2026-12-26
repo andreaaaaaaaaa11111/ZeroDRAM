@@ -169,6 +169,20 @@ struct ExpertHead {
 };
 
 constexpr int64_t HEAD = 4096; // the weights start here
+
+// At COPY in the first bytes of a lighter copy of another file, see slim.hpp. Everything else is as in other files.
+constexpr int64_t COPY = 3072;
+struct CopyFile {
+    char magic[8];      // "ZDLIGHT1"
+    int64_t bytes;      // of the original
+    uint8_t digest[32]; // of the original
+    int64_t size;       // that was asked for
+    float kind[16];     // how much every kind of texts has counted, see kinds.hpp
+    float harm;         // see Slim::Now
+    int32_t rest;
+
+    bool good() const { return !std::memcmp(magic, "ZDLIGHT1", 8) && bytes > 0; }
+};
 static_assert(sizeof(Header) == 320 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
               sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16 && sizeof(DeepFile) == 88 &&
               sizeof(DeepLayerFile) == 224 && sizeof(HybridFile) == 168 && sizeof(HybridLayerFile) == 136);

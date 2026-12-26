@@ -31,6 +31,9 @@ public:
         return ((before.uses.empty() ? 0 : before.uses[size_t(e)]) + USUAL * general) / (known() + USUAL);
     }
 
+    // The part of the tokens known from earlier times that has taken an expert.
+    float own(int e) const { return before.tokens > 0 ? float(before.uses[size_t(e)] / before.tokens) : 0; }
+
     // Adds what has been used since then. Another program may have done the same. A folder that cannot be written has none.
     void save() {
         if (tokens < 1) return;

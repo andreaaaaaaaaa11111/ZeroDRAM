@@ -65,8 +65,10 @@ public:
     // Waits until an expert is on the disk, where it stays until drop(). Throws if it cannot come. quit: do not wait longer.
     void take(int expert, const std::atomic<bool>& quit);
     void drop(int expert);
-    // It is damaged: it has to come again.
+    // It is damaged: it has to come again. Or it is not needed any more: the disk gets its place back.
     void forget(int expert);
+    // Reads bytes that are here already. False: some of them are missing.
+    bool read(int64_t at, int64_t n, uint8_t* to);
     // A pass with so many tokens begins. What the last one waited for is void.
     void clear(int tokens);
 

@@ -998,13 +998,15 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
     }
     if (E) {
         const Tight::Form form{int(h.dim), int(h.hidden), deep4};
+        CopyFile lighter; // the habits are those with the original
+        std::memcpy(&lighter, top + COPY, sizeof lighter);
         const int copy = whole ? -1 : dup(f.n);
         need(whole || copy >= 0, "cannot read the weight file");
         store.reset(new Store(copy, whole ? base : distant.p, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
                               Store::least(size_t(largest), threads, size_t(packed)), windows, rows,
                               [this](int e, const uint8_t* p, size_t n) { return sound(e, p, int64_t(n)); }, std::move(source),
                               h.storage ? &form : nullptr,
-                              flags & ZD_LEARN ? std::make_unique<Habits>(path, h.bytes, size_t(h.layers * each1)) : nullptr));
+                              flags & ZD_LEARN ? std::make_unique<Habits>(path, lighter.good() ? lighter.bytes : h.bytes, size_t(h.layers * each1)) : nullptr));
     }
     // The feed closes it.
     if (!whole) {

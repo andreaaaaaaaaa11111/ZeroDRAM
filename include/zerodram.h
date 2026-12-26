@@ -181,6 +181,9 @@ int64_t zd_blocks(const int16_t* w, const uint8_t* kind, int k, int n, const uin
 /* Packs an expert of a large model (pack 1) or unpacks it (0), see src/tight.hpp. dim, hidden, sized: its shape, and whether its
    hidden units have factors. Returns the bytes of the result, which are at most `room`, or -1. */
 int64_t zd_tight(int64_t dim, int64_t hidden, int sized, int pack, const void* in, int64_t bytes, void* out, int64_t room);
+/* Rounds the weights of such an expert again, to numbers that are `step` times as far from each other, 1 to 16. price: what a bit
+   less is worth, in squares of the new step, usually 0.5. See src/lighten.cpp. Returns the bytes of the result, or -1. */
+int64_t zd_lighten(int64_t dim, int64_t hidden, int sized, float step, float price, const void* in, int64_t bytes, void* out, int64_t room);
 /* CRC-32C. */
 uint32_t zd_checksum(const void*, int64_t bytes);
 /* For tests: as if the system had packed so many bytes of this process because it needs memory, and as if so much time had

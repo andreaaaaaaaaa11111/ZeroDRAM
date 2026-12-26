@@ -135,11 +135,42 @@ void Library::get(const std::string& id, int64_t disk) {
     }
 }
 
+void Library::light(const std::string& id, const Slim::Wish& wish) {
+    const Offer* const o = find(id);
+    if (!o) throw std::invalid_argument("there is no model with the name " + id);
+    if (!o->experts) throw std::invalid_argument("only a model with experts can get lighter");
+    const std::string path = folder + "/" + o->file;
+    std::lock_guard<std::mutex> g(lock);
+    errors.erase(o->file);
+    slims.erase(o->file);
+    jobs.erase(o->file);
+    try {
+        make_folder(folder);
+        const bool whole = size_of(path) == o->bytes;
+        // What is here of the copy, and what a download has left, which leaves the disk while the copy grows.
+        struct stat s;
+        int64_t here = stat(Slim::place(path).c_str(), &s) ? 0 : int64_t(s.st_blocks) * 512;
+        if (Source::Now n; !whole && Source::look(path, n)) here += n.done;
+        if (const int64_t room = free_bytes(folder); room >= 0 && room < wish.bytes - here + ROOM)
+            throw std::runtime_error("not enough room on the disk: " + size(wish.bytes - here) + " are needed, " + size(room) + " are free");
+        slims[o->file] = std::make_unique<Slim>(path, whole ? path : "", o->url, o->bytes, wish);
+    } catch (const std::exception& e) { errors[o->file] = e.what(); }
+}
+
+bool Library::lighter(const Offer& o, Slim::Now& out) {
+    std::lock_guard<std::mutex> g(lock);
+    const auto it = slims.find(o.file);
+    if (it == slims.end()) return false;
+    out = it->second->now();
+    return true;
+}
+
 void Library::stop(const std::string& id) {
     const Offer* const o = find(id);
     if (!o) return;
     std::lock_guard<std::mutex> g(lock);
     errors.erase(o->file);
+    slims.erase(o->file);
     if (const auto it = jobs.find(o->file); it != jobs.end()) {
         it->second->load(false);
         jobs.erase(it);
@@ -152,30 +183,53 @@ void Library::remove(const std::string& file) {
     stop(file);
     const std::string path = folder + "/" + file;
     Source::discard(path);
-    const bool a = !unlink(path.c_str()), b = !unlink((path + ".part").c_str());
+    const bool a = !unlink(path.c_str()), b = !unlink((path + ".part").c_str()), c = !unlink(Slim::place(path).c_str());
     unlink(Habits::place(path).c_str());
-    if (!a && !b) throw std::invalid_argument("there is no such file, or it cannot be deleted");
+    if (!a && !b && !c) throw std::invalid_argument("there is no such file, or it cannot be deleted");
 }
 
 Library::Now Library::now(const Offer& o) {
     const std::string path = folder + "/" + o.file;
     Now n;
     std::lock_guard<std::mutex> g(lock);
-    if (size_of(path) == o.bytes) {
+    if (const auto it = errors.find(o.file); it != errors.end()) n.error = it->second;
+    const auto slim = slims.find(o.file);
+    Slim::Now s;
+    if (slim != slims.end()) s = slim->second->now();
+    if (s.whole) slims.erase(slim);
+    const int64_t here = size_of(path);
+    if (Slim::Now m; here > 0 && here != o.bytes && !s.working && Slim::ready(path, m) && m.bytes == o.bytes) {
+        n.state = HERE;
+        n.done = n.light = here;
+        n.wish = m.wish;
+        n.harm = m.harm;
+        n.ready = true;
+        return n;
+    }
+    if (!s.whole && ((slim != slims.end() && s.bytes) || Slim::look(path, s))) {
+        n.state = s.working ? LOADING : !s.error.empty() || !n.error.empty() ? FAILED : PART;
+        n.done = s.done;
+        n.speed = s.working ? s.speed : 0;
+        n.light = s.wish.bytes;
+        n.wish = s.wish;
+        if (!s.error.empty()) n.error = s.error;
+        n.ready = here == o.bytes;
+        return n;
+    }
+    if (here == o.bytes) {
         n.state = HERE;
         n.done = o.bytes;
         n.ready = true;
-        if (const auto it = errors.find(o.file); it != errors.end()) n.error = it->second; // it could not get smaller
-        return n;
+        return n; // with an error: it could not get smaller
     }
-    if (Source::Now s; Source::look(path, s)) {
-        n.done = s.done;
-        n.speed = s.loading ? s.speed : 0;
-        n.ready = s.ready();
-        n.start = s.start;
-        n.limit = s.limit;
-        n.error = s.error;
-        n.state = s.whole ? HERE : !s.error.empty() ? FAILED : s.checking ? CHECKING : s.loading ? LOADING : s.done ? PART : NONE;
+    if (Source::Now p; Source::look(path, p)) {
+        n.done = p.done;
+        n.speed = p.loading ? p.speed : 0;
+        n.ready = p.ready();
+        n.start = p.start;
+        n.limit = p.limit;
+        n.error = p.error;
+        n.state = p.whole ? HERE : !p.error.empty() ? FAILED : p.checking ? CHECKING : p.loading ? LOADING : p.done ? PART : NONE;
     }
     if (const auto it = errors.find(o.file); it != errors.end()) {
         n.state = FAILED;
