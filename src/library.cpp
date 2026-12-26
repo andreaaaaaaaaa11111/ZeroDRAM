@@ -245,8 +245,15 @@ std::string Library::describe() {
         const Now n = now(o);
         s += (s.back() == '[' ? "{" : ",{") + o.card + ",\"state\":\"" + STATE[n.state] + "\",\"done\":" + std::to_string(n.done) +
              ",\"speed\":" + std::to_string(int64_t(n.speed)) + ",\"ready\":" + (n.ready ? "true" : "false") + ",\"start\":" +
-             std::to_string(n.start) + ",\"limit\":" + std::to_string(n.limit) +
-             (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
+             std::to_string(n.start) + ",\"limit\":" + std::to_string(n.limit) + (Kinds::known(o.bytes) ? ",\"subjects\":true" : "");
+        if (n.light) {
+            s += ",\"copy\":" + std::to_string(n.light) + ",\"kinds\":[";
+            for (size_t k = 0; k < Kinds::names().size(); k++)
+                if (n.wish.kind[k] > 0) s += (s.back() == '[' ? "" : ",") + quote(Kinds::names()[k]);
+            s += "]";
+        }
+        s +=
+            (n.error.empty() ? "" : ",\"error\":" + quote(n.error)) + "}";
     }
     return s + "]}";
 }

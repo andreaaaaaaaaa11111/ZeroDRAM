@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import signal
+import socket
 import struct
 import subprocess
 import tempfile
@@ -18,6 +19,7 @@ import numpy as np
 
 import hybrids
 import synthetic
+import test_server
 import zerodram as zd
 from test_engine import same, tokens
 from test_program import PROGRAM
@@ -71,6 +73,9 @@ def answers(path, ids, **k):
 
 
 class Light(unittest.TestCase):
+    call, json, get = (classmethod(getattr(test_server.Server, k).__func__) for k in ('call', 'json', 'get'))
+    ask = staticmethod(test_server.Server.ask)
+
     @classmethod
     def setUpClass(cls):
         cls.box = tempfile.TemporaryDirectory()
@@ -247,6 +252,76 @@ class Light(unittest.TestCase):
         self.assertEqual((self.models / 'large.zdram').read_bytes(), (self.models / 'want').read_bytes())
         r = self.program('get', 'large', '--light', size, '--for', 'it,klingon', good=False)
         self.assertIn('klingon', r.stderr)
+
+    def test_server(self):
+        """Through the server: with nothing here, over a complete file and a part of one that are open, and wrong requests."""
+        size = int(self.size('large', .7) * 1e6)
+        self.program('light', self.folder / 'large', self.models / 'want', '--size', size / 1e6, '--for', 'it,math')
+        want = (self.models / 'want').read_bytes()
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            Light.port = s.getsockname()[1]
+        p = subprocess.Popen([PROGRAM, 'serve', '--port', str(self.port), '--threads', '2'], env=self.env, stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.terminate)
+        for _ in range(200):
+            try:
+                socket.create_connection(('127.0.0.1', self.port), 1).close()
+                break
+            except OSError:
+                time.sleep(.05)
+        path = self.models / 'large.zdram'
+
+        def now():
+            return next(m for m in self.get('/library')['models'] if m['id'] == 'large')
+
+        def until(copy):
+            for _ in range(600):
+                if (m := now())['state'] == 'here' and ('copy' in m) == copy:
+                    return m
+                self.assertNotEqual(m['state'], 'failed', m)
+                time.sleep(.02)
+            self.fail(now())
+
+        def opened():
+            m = self.get('/engine')['model']
+            return m and m['bytes']
+
+        whole, wish = len(Shelf.files['large']), dict(light='large', bytes=size, kinds=['it', 'math'])
+        self.json(wish, '/library')
+        m = until(True)
+        self.assertEqual((m['copy'], m['kinds'], m['bytes']), (len(want), ['it', 'math'], whole))
+        self.assertEqual(path.read_bytes(), want)
+        self.json(dict(model='large.zdram'), '/engine')
+        self.assertEqual(opened(), len(want))
+        self.json(self.ask('Hello', temperature=0, max_tokens=4))
+        # A complete file stays open meanwhile.
+        self.json(dict(remove='large.zdram'), '/library')
+        self.json(dict(get='large'), '/library')
+        until(False)
+        self.json(dict(model='large.zdram'), '/engine')
+        self.json(wish, '/library')
+        self.assertEqual(opened(), whole)
+        until(True)
+        self.json(self.ask('Hello', temperature=0, max_tokens=4))
+        self.json(dict(model='large.zdram'), '/engine')
+        self.assertEqual(opened(), len(want))
+        # What has arrived of a download is used up.
+        self.json(dict(remove='large.zdram'), '/library')
+        self.json(dict(get='large', disk=int(self.size('large', .8) * 1e6)), '/library')
+        for _ in range(600):
+            if (m := now())['state'] == 'part' and m['ready']:
+                break
+            time.sleep(.02)
+        self.json(dict(model='large.zdram'), '/engine')
+        self.assertEqual(opened(), whole)
+        self.json(wish, '/library')
+        self.assertIsNone(self.get('/engine')['model'])
+        until(True)
+        self.assertEqual(path.read_bytes(), want)
+        self.assertEqual(sorted(f.name for f in self.models.iterdir()), ['large.zdram', 'want'])
+        for body in dict(light='large'), dict(light='other', bytes=1000), dict(light='large', bytes=1000, kinds=['x']), dict(light=1, bytes=1000):
+            self.assertEqual(self.call(body, '/library')[0], 400, body)
 
 
 if __name__ == '__main__':

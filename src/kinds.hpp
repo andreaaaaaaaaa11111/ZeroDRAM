@@ -11,6 +11,8 @@ struct Kinds {
 
     // Their names, in the order of the numbers of a Slim::Wish.
     static const std::vector<std::string>& names();
+    // The number of a name, or -1.
+    static int find(const std::string& name);
     // The part of all tokens that take an expert, [experts], for texts of a kind. bytes: of the weight file. tokens: so many
     // have been counted. Empty: nothing is known about this file.
     static std::vector<float> share(int64_t bytes, size_t experts, int kind, float& tokens);

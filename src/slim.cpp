@@ -10,6 +10,7 @@
 #include <cstring>
 #include <exception>
 #include <numeric>
+#include <span>
 #include <sys/file.h>
 #include <sys/stat.h>
 #if defined(__APPLE__)
@@ -27,41 +28,69 @@ constexpr int EPOCH = 256;                               // experts. After so ma
 constexpr int STEPS = 9;
 constexpr float STEP[STEPS] = {1, 1.5f, 1.75f, 2, 2.5f, 3, 4, 6, 8};
 
-// What a step does to an expert, by the bits per weight that it has had: the size that is left, and the harm, in squares of the
-// old step. The numbers of the original are OWN such squares away from the weights before they were compressed.
-constexpr int BITS = 9;
+// Bits of a weight of an expert, and what every step after the first makes of its size and does to its weights: the mean square
+// of the changes, in squares of half the distance between two numbers. The numbers of the original are OWN such squares away
+// from the weights as they were before they were compressed.
 constexpr float OWN = .28f;
 
 struct Effect {
-    float bits[BITS], size[BITS][STEPS - 1], harm[BITS][STEPS - 1];
+    float bits, size[STEPS - 1], harm[STEPS - 1];
 };
 
 // Measured with 400 experts of Qwen4 35B.
-constexpr Effect EFFECT = {{.45f, 1.31f, 1.79f, 2.23f, 2.76f, 3.27f, 3.71f, 4.43f, 5.31f},
-                           {{.375f, .357f, .322f, .302f, .290f, .275f, .265f, .264f},
-                            {.273f, .242f, .153f, .087f, .063f, .043f, .036f, .035f},
-                            {.448f, .400f, .283f, .169f, .116f, .058f, .032f, .027f},
-                            {.571f, .515f, .391f, .237f, .169f, .081f, .037f, .026f},
-                            {.675f, .606f, .502f, .358f, .271f, .146f, .062f, .035f},
-                            {.741f, .670f, .584f, .464f, .372f, .220f, .096f, .050f},
-                            {.779f, .714f, .642f, .541f, .452f, .307f, .150f, .084f},
-                            {.826f, .768f, .714f, .629f, .552f, .426f, .263f, .162f},
-                            {.870f, .815f, .781f, .707f, .648f, .545f, .402f, .296f}},
-                           {{.328f, .346f, .390f, .420f, .445f, .485f, .539f, .556f},
-                            {.970f, 1.050f, 1.290f, 1.522f, 1.657f, 1.828f, 1.935f, 1.954f},
-                            {1.048f, 1.221f, 1.660f, 2.212f, 2.635f, 3.308f, 3.887f, 4.090f},
-                            {1.041f, 1.304f, 1.904f, 2.842f, 3.529f, 4.823f, 6.087f, 6.696f},
-                            {1.010f, 1.398f, 2.030f, 3.142f, 4.228f, 6.559f, 9.630f, 11.522f},
-                            {.992f, 1.456f, 2.098f, 3.214f, 4.590f, 8.026f, 13.557f, 17.525f},
-                            {.999f, 1.475f, 2.091f, 3.166f, 4.675f, 8.470f, 16.561f, 23.119f},
-                            {.966f, 1.471f, 2.032f, 3.094f, 4.609f, 8.618f, 18.937f, 31.045f},
-                            {.893f, 1.481f, 1.920f, 3.028f, 4.439f, 8.317f, 19.217f, 34.843f}}};
+constexpr Effect USUAL[] = {
+    {.45f, {.375f, .357f, .322f, .302f, .290f, .275f, .265f, .264f},
+     {.328f, .346f, .390f, .420f, .445f, .485f, .539f, .556f}},
+    {1.31f, {.273f, .242f, .153f, .087f, .063f, .043f, .036f, .035f},
+     {.970f, 1.050f, 1.290f, 1.522f, 1.657f, 1.828f, 1.935f, 1.954f}},
+    {1.79f, {.448f, .400f, .283f, .169f, .116f, .058f, .032f, .027f},
+     {1.048f, 1.221f, 1.660f, 2.212f, 2.635f, 3.308f, 3.887f, 4.090f}},
+    {2.23f, {.571f, .515f, .391f, .237f, .169f, .081f, .037f, .026f},
+     {1.041f, 1.304f, 1.904f, 2.842f, 3.529f, 4.823f, 6.087f, 6.696f}},
+    {2.76f, {.675f, .606f, .502f, .358f, .271f, .146f, .062f, .035f},
+     {1.01f, 1.40f, 2.03f, 3.14f, 4.23f, 6.56f, 9.63f, 11.52f}},
+    {3.27f, {.741f, .670f, .584f, .464f, .372f, .220f, .096f, .050f},
+     {.99f, 1.46f, 2.10f, 3.21f, 4.59f, 8.03f, 13.56f, 17.52f}},
+    {3.71f, {.779f, .714f, .642f, .541f, .452f, .307f, .150f, .084f},
+     {1.00f, 1.48f, 2.09f, 3.17f, 4.67f, 8.47f, 16.56f, 23.12f}},
+    {4.43f, {.826f, .768f, .714f, .629f, .552f, .426f, .263f, .162f},
+     {.97f, 1.47f, 2.03f, 3.09f, 4.61f, 8.62f, 18.94f, 31.05f}},
+    {5.31f, {.870f, .815f, .781f, .707f, .648f, .545f, .402f, .296f},
+     {.89f, 1.48f, 1.92f, 3.03f, 4.44f, 8.32f, 19.22f, 34.84f}},
+};
 
-float effect(const float (&t)[BITS][STEPS - 1], float bits, int step) {
-    int i = 0;
-    while (i < BITS - 2 && bits > EFFECT.bits[i + 1]) i++;
-    const float x = std::clamp((bits - EFFECT.bits[i]) / (EFFECT.bits[i + 1] - EFFECT.bits[i]), 0.f, 1.f);
-    return t[i][step - 1] + x * (t[i + 1][step - 1] - t[i][step - 1]);
+// With 330 of DeepSeek V4 Flash. The sizes are those of packed experts, compared with packed ones.
+constexpr Effect DEEP[] = {
+    {.51f, {.100f, .092f, .073f, .062f, .057f, .052f, .050f, .049f},
+     {.443f, .451f, .472f, .489f, .501f, .517f, .532f, .538f}},
+    {.98f, {.163f, .147f, .092f, .056f, .043f, .031f, .025f, .024f},
+     {.833f, .865f, .981f, 1.079f, 1.136f, 1.213f, 1.279f, 1.301f}},
+    {1.57f, {.379f, .344f, .242f, .142f, .102f, .053f, .028f, .021f},
+     {1.039f, 1.158f, 1.497f, 1.922f, 2.209f, 2.725f, 3.260f, 3.551f}},
+    {1.99f, {.529f, .480f, .355f, .216f, .162f, .078f, .032f, .020f},
+     {1.032f, 1.246f, 1.786f, 2.532f, 3.028f, 4.165f, 5.321f, 5.880f}},
+    {2.53f, {.652f, .593f, .485f, .307f, .236f, .132f, .050f, .028f},
+     {1.02f, 1.34f, 1.95f, 3.16f, 4.00f, 5.81f, 8.53f, 10.02f}},
+    {2.99f, {.750f, .667f, .582f, .439f, .347f, .196f, .086f, .040f},
+     {.96f, 1.46f, 2.04f, 3.24f, 4.51f, 7.59f, 11.98f, 15.57f}},
+    {3.52f, {.800f, .729f, .655f, .544f, .459f, .299f, .147f, .082f},
+     {.96f, 1.47f, 2.07f, 3.18f, 4.56f, 8.49f, 15.64f, 21.66f}},
+    {4.12f, {.835f, .772f, .719f, .630f, .551f, .420f, .248f, .151f},
+     {.97f, 1.49f, 2.03f, 3.12f, 4.64f, 8.51f, 18.39f, 29.06f}},
+    {4.88f, {.863f, .806f, .767f, .692f, .632f, .528f, .382f, .272f},
+     {.91f, 1.49f, 1.94f, 3.07f, 4.53f, 8.42f, 18.96f, 33.72f}},
+    {5.97f, {.871f, .828f, .792f, .728f, .684f, .605f, .497f, .414f},
+     {.88f, 1.47f, 1.88f, 3.07f, 4.36f, 8.01f, 18.40f, 33.76f}},
+};
+
+std::span<const Effect> effects(int kind) { return kind == 3 ? std::span<const Effect>(DEEP) : std::span<const Effect>(USUAL); }
+
+// Between the lines of a table.
+float effect(std::span<const Effect> t, float bits, int step, bool size) {
+    size_t i = 0;
+    while (i + 2 < t.size() && bits > t[i + 1].bits) i++;
+    const auto v = [&](const Effect& e) { return (size ? e.size : e.harm)[step - 1]; };
+    return std::lerp(v(t[i]), v(t[i + 1]), std::clamp((bits - t[i].bits) / (t[i + 1].bits - t[i].bits), 0.f, 1.f));
 }
 
 int64_t up(int64_t n) { return (n + UNIT - 1) / UNIT * UNIT; }
@@ -404,7 +433,8 @@ void Slim::front() {
 
 // How much every expert is needed for the wish, compared with its usual share.
 std::vector<float> Slim::worth() const {
-    constexpr float ADD = .3f, REST = .03f; // uses that are always added, and the part of all other texts
+    // Uses that are always added, and the part of all other texts: what a model can do must not depend on a few chosen subjects.
+    constexpr float ADD = .3f, REST = .4f;
     float tokens = 0, all = 0;
     std::vector<std::pair<std::vector<float>, float>> some; // shares, weight
     for (int k = 0; k < Kinds::MOST; k++) {
@@ -443,7 +473,7 @@ std::vector<uint8_t> Slim::plan(int64_t from, int64_t start) const {
     const float pack = h.kind == 3 && !h.storage ? .9f : 1;
     const auto size = [&](int e, int s) {
         const float b = float(old[size_t(e)].bytes);
-        return b * pack * (s ? effect(EFFECT.size, float(b * 8 / weights), s) : 1);
+        return b * pack * (s ? effect(effects(h.kind), float(b * 8 / weights), s, true) : 1);
     };
     const auto own = [&](int e) { return h.kind >= 3 && e % (h.experts + 1) == h.experts; }; // every token uses it
     // How far the sizes were from what the table says.
@@ -460,7 +490,7 @@ std::vector<uint8_t> Slim::plan(int64_t from, int64_t start) const {
         const float bits = float(double(old[size_t(e)].bytes) * 8 / weights);
         for (int s = 0; s < STEPS; s++) {
             bytes[i * STEPS + size_t(s)] = std::max(float(UNIT), float(size(e, s) * real[s > 0] / expected[s > 0]) + float(UNIT) / 2);
-            loss[i * STEPS + size_t(s)] = s ? value[size_t(e)] * effect(EFFECT.harm, bits, s) : 0;
+            loss[i * STEPS + size_t(s)] = s ? value[size_t(e)] * effect(effects(h.kind), bits, s, false) : 0;
         }
     }
     std::vector<uint8_t> r(n);
@@ -582,7 +612,7 @@ void Slim::experts() {
     const double weights = 3. * double(h.dim) * double(h.hidden);
     for (size_t i = 0; i < old.size(); i++) {
         usual += value[i];
-        if (step[i]) sum += value[i] * effect(EFFECT.harm, float(double(old[i].bytes) * 8 / weights), step[i]);
+        if (step[i]) sum += value[i] * effect(effects(h.kind), float(double(old[i].bytes) * 8 / weights), step[i], false);
     }
     harm = sum / (OWN * usual);
 }

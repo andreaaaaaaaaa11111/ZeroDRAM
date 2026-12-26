@@ -684,9 +684,30 @@ private:
                 return house.library.get(id, disk);
             return house.change(s, [&] { house.library.get(id, disk); }); // it is open, and will be another file
         }
+        if (const std::string id = text("light"); !id.empty()) {
+            Slim::Wish w;
+            w.bytes = int64_t(number(j, "bytes", 0, 1, 1e13));
+            if (!w.bytes) throw Refusal{400, "how many bytes?"};
+            if (const Json* k = j.get("kinds"))
+                for (const Json& x : k->list) {
+                    const int n = x.type == Json::TEXT ? Kinds::find(x.text) : -1;
+                    if (n < 0) throw Refusal{400, "there is no such kind of texts"};
+                    w.kind[n] = 1;
+                }
+            // A complete file can stay open until the copy takes its place. What has arrived of a download leaves the disk
+            // while the copy grows.
+            const Offer* const o = house.library.find(id);
+            Settings s = house.wanted();
+            if (o && s.model == house.library.folder + "/" + o->file && access(s.model.c_str(), F_OK)) {
+                s.model.clear();
+                s.skip = s.prefer = 0;
+                house.change(s);
+            }
+            return house.library.light(id, w);
+        }
         if (const std::string id = text("stop"); !id.empty()) return house.library.stop(id);
         const std::string file = text("remove");
-        if (file.empty()) throw Refusal{400, "get, stop or remove?"};
+        if (file.empty()) throw Refusal{400, "get, light, stop or remove?"};
         if (Settings s = house.wanted(); s.model == house.library.folder + "/" + file) { // it is open
             s.model.clear();
             s.skip = s.prefer = 0;

@@ -105,12 +105,11 @@ struct Arguments {
             return x;
         };
         const auto kinds = [&](const std::string& s) {
-            const auto& all = Kinds::names();
             std::istringstream in(s);
             for (std::string x; std::getline(in, x, ',');) {
-                const auto it = std::find(all.begin(), all.end(), x);
-                if (it == all.end()) throw Usage{"--for does not know " + x};
-                wish.kind[it - all.begin()] = 1;
+                const int k = Kinds::find(x);
+                if (k < 0) throw Usage{"--for does not know " + x};
+                wish.kind[k] = 1;
             }
         };
         for (int i = 1; i < n; i++) {
