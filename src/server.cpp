@@ -347,6 +347,7 @@ public:
     House(std::unique_ptr<Host> h, const Settings& s, const Site& w, Library& l, bool f)
         : site(w), library(l), fixed(f), host(std::move(h)), settings(host ? host->settings : s) {
         if (host) settings.memory = host->chosen ? 0 : s.memory;
+        zd_power(settings.power);
     }
 
     // Waits while the model is exchanged. Empty: none is open. An exchange waits until nobody holds it any more.

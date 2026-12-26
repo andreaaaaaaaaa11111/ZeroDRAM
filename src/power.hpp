@@ -36,7 +36,7 @@ public:
         Guest& operator=(const Guest&) = delete;
 
     private:
-        int before = 0; // its own class. 0: it has not changed
+        [[maybe_unused]] int before = 0; // its own class. 0: it has not changed
     };
 
     // The energy that this process has used, in joules. 0: unknown.
