@@ -661,3 +661,46 @@ results (16 KB), not its weights (10 MB), and let every expert be computed where
   So 130 ms are not experts but the rest, which the processor does alone. On a real text 1.47 s and 71 reads, all of it waiting for this slow disk.
 * The next step for PCs would be the attention on the GPU, too: 3.3 GB, and then a token takes perhaps 30 ms and the disk.
 * The units of Colab were nearly gone (1.03), so there was no time for more.
+
+## 3.2: experts that know each other, habits, forecasts that learn (Dec 26; `v32b/dna`, `v32b/hab`)
+
+Ideas of the user: a "fingerprint" of every expert, prediction of whole groups 5 to 10 layers ahead, a profile of the person, partial downloads.
+
+* **Which experts go together** (counts of pairs within a layer and between layers, from texts of other kinds): of the experts that a token really asks, .45 to .55 are among the
+  guesses. The forecast that the engine has (the router of the next layer with the state of this one) gives .83 one layer ahead, .70 two, .61 three. Mixing both adds < .01.
+  Five to ten layers ahead nothing is better than how often an expert is used.
+* **Forecasts learn**: every layer keeps a running estimate of its error per expert score (mean and size) and subtracts it: .86/.75/.68. With 4 GB 14 % fewer bytes, but the same speed,
+  because the bytes arrive while others are computed anyway.
+* **Habits** (`MODEL.uses`, 44 KB for Qwen4): with 8 GB the first question after a start 1.30 -> .96 s, English .83 -> .81, code 1.31 -> .95. With 5 GB nothing (-9, +3, -7 %).
+* Experts specialise by the kind of text, not by the person: likeness of the use (cosine) of V4 for Italian and the mean of all texts .52, English .90, code .86.
+* **A profile does not make V4 smaller**: the best 60 GB of experts for a kind of text cover 68 % (English), 77 % (code) and 83 % (mathematics) of its uses. The rest would come over the network.
+
+## 3.2: heat (Dec 26; `v32b/joule`, `v32b/cool`)
+
+* A fast core of the M4 takes 5 W at 4 GHz, a slow one .55 W at 2.8 GHz, and needs 2.7 times less energy for the same work. The chip gets about 2.1 °C warmer per watt.
+* First regulator: steps by the watts of the last seconds. It kept 6 to 7 W and still came to 62 to 65 °C, because other programs heat as well. So the engine asks the sensors now
+  (IOKit, 24 places called tdie, 17 ms for all, from a thread of its own once per second). Law: watts = away + .3 (58 - hottest), away moves slowly with the same difference, steps
+  follow the watts. 53 to 59 °C from the second ten seconds on, no pauses.
+* **Waiting costs as much as working**: threads that wait for each other in a loop take full power. `ldaxr` + `wfe` instead: 9 % less energy for the same speed (10, 50 and 300 µs before that
+  make no difference).
+* A slow core gets hardly any work done when a fast one waits for it, so the shares of a pass are taken from one counter, never given out before.
+
+## 3.2: lighter copies (Dec 26; `v32b/light`, `v32b/four`, `v32b/kinds`)
+
+* The harm of a coarser step and its size are the same function of the bits for all experts, so a table is enough and the weights are never read twice.
+* I expected a divergence of .04 to .11 for V4 at 70 to 85 GB and measured .48 to .81: the estimate added the harm of single experts, but errors of many layers grow with each other.
+  Always measure a whole copy.
+* Qwen4 35B at 15.4 GB: .55, with subjects .51, for texts like the counted ones .19. V4 (experts on the disk only, six texts): 85 GB .48, 70 GB .81, 60 GB 1.19, 50 GB 1.69.
+  Italian suffers twice as much as the mean, and the statistics of V4's compressor had no Italian at all (its own divergence there is .18, in chats .012).
+* So V4 below 104 GB needs a new compression on a GPU, with several languages among the samples: 20 to 30 units, and even then 82 GB would be about .15 and 70 GB .25.
+* 250 real experts of V4 packed and unpacked: the same bytes, .898 of the size, so 102.8 GB for the whole file.
+
+## gpt-oss (Dec 26; `oss`, branch v34)
+
+* The experts have 4 bits (0 1 2 3 4 6 8 12 times a power of two for 32 inputs) and stay as they are. Everything else is ours. First file: divergence .086 in four texts of 160 tokens.
+* **What causes it** (`parts.py`: all variants at once through the original in FP32): the first table .072 (!), inputs of the attention .026, its weights .017, inputs of the experts .010,
+  keys and values .009, inputs of the second matrices .007, last table .0005.
+* **The states begin at a size of 2.6 and end at 520.** The first layers hear every error in the token vectors, above all in dimensions that hardly change. A step for every dimension
+  after its spread: .072 -> .008 with the same bits, .0035 with 1.6 bits more.
+* **63 % of the energy of what the attention gets is constant**: a few dimensions are always far from zero. Without their mean and with steps after the spread .026 -> .004.
+* All together .013.
