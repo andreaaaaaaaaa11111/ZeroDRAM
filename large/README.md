@@ -84,7 +84,7 @@ python qwen4.py compare model --keep last.pt --file qwen4-35b.zdram
 ```
 
 **gpt-oss-20b and gpt-oss-120b** need no GPU, only numpy, some thousand tokens of samples and a few minutes. The larger one has not been tried. Their experts
-have 4 bits in the original already and are taken over bit by bit. Only the attention and the token tables are rounded, with 16 bits in the original and 6 to 7 here:
+have 4 bits in the original already and are taken over bit by bit. Only the attention and the token tables are rounded, with 16 bits in the original and 6 to 9 here:
 
 ```bash
 hf download openai/gpt-oss-20b --local-dir model --include '*.json' --include 'model-*.safetensors'
