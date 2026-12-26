@@ -23,6 +23,7 @@ public:
         int64_t limit = 0;            // the most that may be here. 0: the whole file
         int64_t start = 0, begun = 0; // what every pass needs, and what is here of it. start 0: this is not known yet
         bool loading = false, checking = false, whole = false;
+        bool dry = false;  // nothing arrives at the moment. It tries again and again
         double speed = 0;  // bytes per second
         std::string error; // why it has stopped
 
@@ -36,6 +37,12 @@ public:
     // FILE.part for `path`, new or with what has arrived before. A limit of 0: the disk gets the whole file.
     static std::shared_ptr<Source> make(const std::string& path, const std::string& url, int64_t bytes, const std::string& sha,
                                         int64_t limit);
+    // A complete file becomes such a part with a limit: the experts that are used least leave the disk, and come back from the
+    // network when they are needed. Nobody may have it open.
+    static std::shared_ptr<Source> shrink(const std::string& path, const std::string& url, int64_t bytes, const std::string& sha,
+                                          int64_t limit);
+    // Finishes this if the computer has stopped in the middle of it.
+    static void recover(const std::string& path, int64_t bytes);
     // The same for a file that has begun to arrive, or null.
     static std::shared_ptr<Source> of(const std::string& path);
     // What is there of such a file. False: nothing.
@@ -59,8 +66,10 @@ public:
     // Waits until an expert is on the disk, where it stays until drop(). Throws if it cannot come. quit: do not wait longer.
     void take(int expert, const std::atomic<bool>& quit);
     void drop(int expert);
-    // It is damaged: it has to come again.
+    // It is damaged: it has to come again. Or it is not needed any more: the disk gets its place back.
     void forget(int expert);
+    // Reads bytes that are here already. False: some of them are missing.
+    bool read(int64_t at, int64_t n, uint8_t* to);
     // A pass with so many tokens begins. What the last one waited for is void.
     void clear(int tokens);
 
@@ -87,6 +96,8 @@ private:
 
     void want(int e);
     void lose(int e);
+    void keep(int64_t most);
+    bool tight() const;
     void study();
     bool gap(int64_t from, int64_t to, int64_t most, Task& t) const;
     bool room(int64_t units, bool others);
@@ -116,13 +127,14 @@ private:
     std::deque<int> wanted, hoped;
     int rush = 0, calm = 0; // experts that a pass waits for, and workers with something else
     double rest = 0;        // until then only passes get something
+    bool dry = false;       // the last word of the network was a failure
     float unit = 1;
     bool front = false, loading = false, checking = false, whole = false, dead = false;
     int mended = 0;       // how often damage has been looked for
     int64_t seen = 0;     // checked bytes
     int64_t moved = 0;    // that have arrived
     uint64_t failures = 0, passes = 0;
-    std::string error;
+    std::string error, reason; // reason: why a pass did not get an expert
     std::deque<std::pair<double, int64_t>> times;
     std::atomic<bool> quit{false};
     std::mutex lock;

@@ -1,5 +1,6 @@
 // What depends on the CPU: vector instructions and a few others.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #if defined(__aarch64__)
@@ -20,14 +21,45 @@ inline bool plain_floats() {
     return !(v & ((3ull << 22) | (1ull << 24) | 3ull));
 }
 
-inline void relax() { __asm__ volatile("yield"); }
-
 // Cheap. The length of a tick depends on the computer.
 inline uint64_t ticks() {
     uint64_t t;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
     return t;
 }
+
+// Waits until another core changes a, which was v, or for a moment. The core has nothing to do meanwhile: it draws half a
+// watt instead of the four of a loop that looks again and again, and goes on as soon (both measured on an M4).
+template <class T> inline void doze(const std::atomic<T>& a, T v) {
+    static_assert(sizeof(T) == 4 || sizeof(T) == 8);
+    T x;
+    if constexpr (sizeof(T) == 8)
+        __asm__ volatile("ldaxr %0, %1" : "=r"(x) : "Q"(a) : "memory");
+    else
+        __asm__ volatile("ldaxr %w0, %1" : "=r"(x) : "Q"(a) : "memory");
+    if (x == v)
+        __asm__ volatile("wfe" : : : "memory");
+    else
+        __asm__ volatile("clrex");
+}
+
+// How long a thread waits like that for others, before it lets the system put it to sleep, which costs more than a moment.
+class Moment {
+public:
+    bool over() {
+        const uint64_t t = ticks();
+        if (!end) {
+            uint64_t second;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(second));
+            end = t + second / 1000000 * MICROSECONDS;
+        }
+        return t >= end;
+    }
+
+private:
+    static constexpr uint64_t MICROSECONDS = 50;
+    uint64_t end = 0;
+};
 
 // before: of the bytes before these.
 #if defined(__clang__)
@@ -58,7 +90,15 @@ template <class V> inline __attribute__((always_inline)) V same(uint8_t x) {
 
 inline bool plain_floats() { return !(_mm_getcsr() & 0xe040); }
 
-inline void relax() { _mm_pause(); }
+template <class T> inline void doze(const std::atomic<T>&, T) { _mm_pause(); }
+
+class Moment {
+public:
+    bool over() { return ++turns > 20000; }
+
+private:
+    int turns = 0;
+};
 
 inline uint64_t ticks() { return __rdtsc(); }
 

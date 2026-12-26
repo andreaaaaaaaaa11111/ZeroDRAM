@@ -2,7 +2,8 @@
 import numpy as np
 
 from synthetic import DeepReference, LargeReference, grid, half, softmax
-from zerodram.large import expert, speeds, write_large
+from synthetic import write_large
+from zerodram.large import expert, speeds
 
 UNIT, B = 128, 4  # dimensions of the heads of a recurrence and of the index; branches
 

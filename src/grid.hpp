@@ -23,20 +23,28 @@ constexpr Kind KIND[KINDS] = {{2, 2}, {3, 2}, {4, 2}, {5, 2}, {6, 2}, {7, 2}, {8
                               {3, 3}, {4, 3}, {5, 3}, {6, 3}, {7, 3}, {9, 2}, {11, 2}, {13, 2}};
 
 // These do for a grid what the functions of kernels.hpp do for the other trees. The integers are the numbers t*(2y+1).
-void grid_dot(const Tree&, int panel, int rows, const Row*, int32_t* acc);
+// from, to: only these sections of the inputs, for the products of matrices with few panels.
+constexpr int ALL = 1 << 20;
+void grid_dot(const Tree&, int panel, int rows, const Row*, int32_t* acc, int from = 0, int to = ALL);
 int grid_unfold(const Tree&, int panel, int8_t* first, int32_t* sum, uint16_t* list, int8_t* second);
 void grid_rows(const Tree&, int panel, int column, int count, int16_t* out);
 bool grid_check(const Tree&, int panel, int64_t from, int64_t to);
 
 // f.operator()<bits, t>(first group, group numbers, blocks, data) for all blocks of a panel, sorted by kind.
-template <class Fn> inline void blocks(const Tree& t, int panel, Fn&& f) {
+template <class Fn> inline void blocks(const Tree& t, int panel, Fn&& f, int from = 0, int to = ALL) {
     const uint8_t* p = t.base + size_t(t.grid[panel]) * 16;
-    for (int first = 0; first < t.k / 4; first += SECTION) {
+    for (int first = 0; first < t.k / 4 && first < to * SECTION; first += SECTION) {
         const uint16_t* count = reinterpret_cast<const uint16_t*>(p);
         const uint8_t* group = p + 2 * KINDS;
         int n = 0;
         for (int i = 0; i < KINDS; i++) n += count[i];
         p = group + (n + 15) / 16 * 16;
+        if (first < from * SECTION) {
+            int size = 0;
+            for (int i = 0; i < KINDS; i++) size += count[i] * (KIND[i].bits - 1);
+            p += size_t(size) * 16;
+            continue;
+        }
         const auto run = [&]<int I>() {
             constexpr Kind K = KIND[I];
             const int c = count[I];

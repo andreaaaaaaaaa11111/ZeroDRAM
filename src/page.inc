@@ -148,6 +148,9 @@ details.thoughts summary { cursor: pointer; font-size: 14px; }
 .text th { font-weight: 600; } .text .right { text-align: right; } .text .center { text-align: center; }
 .code { background: var(--box); border: 1px solid var(--line); border-radius: 12px; margin: .9em 0; overflow: hidden; }
 .code > div { display: flex; align-items: center; padding: 2px 4px 0 14px; font: 12.5px var(--sans); color: var(--dim); }
+.code iframe { display: block; width: 100%; height: 420px; min-height: 120px; border: 0; border-top: 1px solid var(--line); background: #fff; resize: vertical; }
+.view { padding: 3px 9px; border-radius: 8px; font-size: 12.5px; color: var(--accent); font-weight: 500; }
+.view:hover { background: var(--chip); }
 .code pre { margin: 0; padding: 6px 14px 13px; overflow-x: auto; }
 .code code { background: none; padding: 0; font: 13px/1.6 var(--mono); }
 .code .k { color: var(--accent); font-weight: 600; } .code .s { color: var(--good); } .code .n { color: var(--lit); }
@@ -269,6 +272,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 .facts { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13.5px; margin: 0; }
 .facts select { border: 0; background: none; padding: 0; text-align: right; font: inherit; cursor: pointer; }
 .facts dt { color: var(--dim); } .facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.pick { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: var(--chip); }
+.pick button { padding: 5px 6px; border-radius: 8px; font-size: 13px; color: var(--dim); }
+.pick button[aria-checked=true] { background: var(--box); color: var(--ink); font-weight: 500; box-shadow: 0 1px 2px #0002; }
 .link { justify-self: start; color: var(--dim); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
 .link:hover { color: var(--ink); }
 
@@ -281,6 +287,10 @@ dialog > .in { padding: 4px 20px 20px; display: grid; gap: 14px; }
 dialog > .in > p { margin: 0; }
 dialog label { display: grid; gap: 5px; font-size: 14.5px; }
 .address { display: flex; align-items: center; gap: 6px; margin-top: -8px; } .address code { font: 13px var(--mono); user-select: all; overflow-wrap: anywhere; }
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.kinds button { padding: 5px 11px; border-radius: 99px; border: 1px solid var(--line); font-size: 13.5px; }
+.kinds button:hover { background: var(--chip); }
+.kinds button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on); }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; }
 dialog label span { display: flex; justify-content: space-between; }
 dialog textarea, dialog input:not([type=range]) { border: 1px solid var(--line); border-radius: 9px; background: var(--board);
@@ -394,7 +404,19 @@ const WORDS = {
     gavehint: 'These are the passages that have most to do with the question. The rest of the file, or of the compressed chat, was not read again.',
     stopped: 'Paused',
     failed: 'It did not work',
-    menu: 'Choose the model'
+    menu: 'Choose the model',
+    size: 'Room on the disk', apply: 'Apply', ondisk: '{0} of {1}', allofit: 'All of it: {0}. It works without the network, too.',
+    sizehint: 'The parts of the model that you use least come from the network when they are needed, and stay in the place of others. The answers are the same. The first time something is needed it takes a moment.',
+    lighter: 'Lighter', partial: 'A part of it', lighthint: 'All of the model is on the disk and works without the network. What you need least is rounded more.',
+    agrees: 'In our tests it chose the same word as the original {0} times out of 100.', packed: 'All of it', packhint: 'The same weights in fewer bytes. The answers are the same, and it works without the network.',
+    passes: 'All of the original comes over the network ({0}). Only the copy stays on the disk.',
+    dry: 'waiting for the network', subject: 'What do you use it for most?', lightcopy: 'Lighter copy: {0} instead of {1}', lightens: 'Making it lighter', tightcopy: 'The same weights in {0} instead of {1}', tightens: 'Packing',
+    subjects: {it: 'Italian', en: 'English', eu: 'Other European languages', ru: 'Russian', zh: 'Chinese, Japanese, Korean', ar: 'Arabic, Turkish, Hindi', code: 'Code', math: 'Mathematics'},
+    power: 'Power', cool: 'Cool', whole: 'Full', cooling: 'cool now',
+    autohint: 'Fast for short answers. Before the computer gets warm it goes on more slowly, with less energy.',
+    coolhint: 'The computer stays cool and quiet. The answers are the same and take longer.',
+    fullhint: 'Always as fast as possible. A notebook without a fan gets hot during long answers.',
+    view: 'Show', unview: 'Back to the code', viewhint: 'Runs apart from everything else: without the network, your files or your chats.'
   },
   it: {
     chats: 'Conversazioni', new: 'Nuova chat', find: 'Cerca nelle chat', today: 'Oggi', week: 'Ultimi 7 giorni', older: 'Prima', rename: 'Rinomina',
@@ -456,7 +478,19 @@ const WORDS = {
     gavehint: 'Questi sono i passi che c\'entrano di più con la domanda. Il resto del file, o della chat compressa, non è stato riletto.',
     stopped: 'In pausa',
     failed: 'Non ha funzionato',
-    menu: 'Scegli il modello'
+    menu: 'Scegli il modello',
+    size: 'Spazio sul disco', apply: 'Applica', ondisk: '{0} di {1}', allofit: 'Tutto: {0}. Funziona anche senza rete.',
+    sizehint: 'I pezzi del modello che usi di meno arrivano dalla rete quando servono, e restano al posto di altri. Le risposte sono le stesse. La prima volta che serve qualcosa ci vuole un attimo.',
+    lighter: 'Più leggero', partial: 'Solo una parte', lighthint: 'Tutto il modello sta sul disco e funziona senza rete. Quello che ti serve di meno viene arrotondato di più.',
+    agrees: 'Nelle prove ha scelto la stessa parola dell’originale {0} volte su 100.', packed: 'Completo', packhint: 'Gli stessi pesi in meno byte. Le risposte sono le stesse, e funziona senza rete.',
+    passes: 'Dalla rete passa tutto l’originale ({0}). Sul disco resta solo la copia.',
+    dry: 'aspetto la rete', subject: 'Per cosa lo usi di più?', lightcopy: 'Copia leggera: {0} invece di {1}', lightens: 'Alleggerimento', tightcopy: 'Gli stessi pesi in {0} invece di {1}', tightens: 'Impacchettamento',
+    subjects: {it: 'Italiano', en: 'Inglese', eu: 'Altre lingue europee', ru: 'Russo', zh: 'Cinese, giapponese, coreano', ar: 'Arabo, turco, hindi', code: 'Codice', math: 'Matematica'},
+    power: 'Potenza', cool: 'Fresco', whole: 'Massima', cooling: 'ora fresco',
+    autohint: 'Veloce nelle risposte brevi. Prima che il computer si scaldi continua più piano, con meno energia.',
+    coolhint: 'Il computer resta fresco e silenzioso. Le risposte sono le stesse, ma arrivano più lente.',
+    fullhint: 'Sempre alla massima velocità. Un portatile senza ventola si scalda nelle risposte lunghe.',
+    view: 'Mostra', unview: 'Torna al codice', viewhint: 'Gira separato da tutto il resto: senza rete, senza i tuoi file e senza le tue chat.'
   },
 };
 const LANG = navigator.language.slice(0, 2) in WORDS ? navigator.language.slice(0, 2) : 'en';
@@ -741,6 +775,25 @@ async function copy(text, button) {
   setTimeout(() => button.replaceChildren(old), 1200);
 }
 
+// A page or a picture that the model has written can be looked at. It runs in a frame of its own, which the server allows neither
+// the network nor anything of this page, see /view.
+const drawn = (text, language) => /^(html|xhtml|svg|xml)$/i.test(language) && /<svg[\s>]|<body[\s>]|<html[\s>]|<div[\s>]|<canvas[\s>]/i.test(text) && !(/^xml$/i.test(language) && !/<svg[\s>]/i.test(text));
+function viewer(text, box) {
+  const button = h('button', {type: 'button', class: 'view', 'aria-pressed': 'false', title: t('viewhint'), onclick: () => {
+    const old = box().querySelector('iframe');
+    if (old) old.remove();
+    else {
+      const frame = h('iframe', {src: '/view', sandbox: 'allow-scripts', title: t('view')});
+      frame.onload = () => frame.contentWindow.postMessage(text, '*');
+      box().append(frame);
+    }
+    box().querySelector('pre').hidden = !old;
+    button.setAttribute('aria-pressed', !old);
+    button.textContent = t(old ? 'view' : 'unview');
+  }}, t('view'));
+  return button;
+}
+
 const ITEM = /^( *)([-*+•]|\d{1,9}[.)])( +|$)(.*)$/, FENCE = /^( *)(`{3,}|~{3,}) *([^\s`]*).*$/, LINE = /^ *([-*_])( *\1){2,} *$/;
 const lead = s => s.match(/^ */)[0].length;
 const begins = s => ITEM.test(s) || FENCE.test(s) || LINE.test(s) || /^ {0,3}(#{1,6} |>)|^\s*(\\\[|\$\$)/.test(s);
@@ -764,7 +817,8 @@ function blocks(lines) {
       i++;
       add(from, () => {
         const text = body.join('\n'), button = tool('copy', t('copy'), () => copy(text, button));
-        return h('div', {class: 'code'}, h('div', {}, h('span', {class: 'grow'}, language || 'text'), button), h('pre', {}, h('code', {}, colours(text, language))));
+        const box = h('div', {class: 'code'}, h('div', {}, h('span', {class: 'grow'}, language || 'text'), drawn(text, language) && viewer(text, () => box), button), h('pre', {}, h('code', {}, colours(text, language))));
+        return box;
       });
     } else if ((m = /^\s*(\\\[|\$\$)(.*)$/.exec(l)) && !/\$\$.*\S.*\$\$.*\S/.test(l)) {
       const end = m[1] === '$$' ? '$$' : '\\]';
@@ -1561,6 +1615,7 @@ async function restock() {
     const fresh = before && a.models.find(m => m.state === 'here' && before.models.some(o => o.id === m.id && moving(o)));
     if (fresh) app?.postMessage('ready');
     if (fresh && engine && !engine.model && !engine.opening) use(fresh.file); // the first one
+    else if (fresh?.copy && fresh.file === engine?.model?.file) change({model: fresh.file}); // another file is there now
     awake();
   } catch {}
   const quick = stock?.models.some(moving);
@@ -1574,7 +1629,7 @@ function progress() {
     const card = document.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
     if (!card) continue;
     card.querySelector('.track i').style.width = m.done / goal(m) * 100 + '%';
-    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : '');
+    card.querySelector('.how').textContent = (m.state === 'checking' ? t('checking') + ' · ' : m.copy ? t(tight(m) ? 'tightens' : 'lightens') + ' · ' : '') + `${bytes(m.done)} / ${bytes(goal(m))}` + (m.speed ? ` · ${bytes(m.speed)}/s · ${t('left', clock((goal(m) - m.done) / m.speed))}` : m.dry ? ' · ' + t('dry') : '');
   }
   const done = all.reduce((n, m) => n + m.done, 0), whole = all.reduce((n, m) => n + goal(m), 0);
   const share = whole ? number(Math.floor(done / whole * 100)) + '%' : '';
@@ -1609,19 +1664,59 @@ function erase(file, name, size, mine) {
     order({remove: file}).then(poll);
   }, true))));
 }
+const lightest = m => (m.light || '').split(' ').filter(Boolean).map(s => s.split(':').map(Number)); // measured: GB, how often the same word
+const packed = m => lightest(m)[0]?.[1] === 100; // the same weights
+const tight = m => packed(m) && m.copy >= lightest(m)[0][0] * 1e9;
+const ways = (m, first) => h('div', {class: 'pick', role: 'radiogroup', 'aria-label': t('size')}, ...[[packed(m) ? 'packed' : 'lighter', resize], ['partial', partly]].map(([name, f], i) =>
+  h('button', {type: 'button', role: 'radio', 'aria-checked': String(first === !i), onclick: () => f(m)}, t(name))));
+function resize(m) { // a lighter copy, or only the experts that are used most stay on the disk
+  const rows = lightest(m), all = Object.entries(WORDS[LANG].subjects), picked = new Set(m.kinds || [LANG, 'en', 'code', 'math'].filter(k => all.some(x => x[0] === k)));
+  if (!rows.length) return partly(m);
+  const same = packed(m);
+  const free = stock.free < 0 ? 1 / 0 : (stock.free + (m.state === 'here' && !m.copy ? 0 : m.done) - stock.spare) / 1e9; // GB
+  const out = h('p', {class: 'big num'}), says = h('p', {class: 'small'}), field = h('input', {type: 'range', min: rows[0][0], max: rows.at(-1)[0], step: 1, 'aria-label': t('size')}), go = plain(t(m.done ? 'apply' : 'download'), () => {
+    $('box').close();
+    order({light: m.id, bytes: +field.value * 1e9, kinds: same ? [] : [...picked]}).then(poll);
+  }, true);
+  field.value = m.copy ? m.copy / 1e9 : Math.min(rows[rows.length >> 1][0], Math.floor(free));
+  (field.oninput = () => {
+    const x = +field.value, i = Math.max(1, rows.findIndex(r => r[0] >= x)), [a, b] = [rows[i - 1], rows[i] || rows[i - 1]], often = a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0] || 1);
+    out.textContent = t('ondisk', bytes(x * 1e9), bytes(m.bytes));
+    says.textContent = (same ? t('packhint') : t('lighthint') + ' ' + t('agrees', number(Math.floor(often)))) + (x > free ? ' ' + t('noroom', bytes((x - free) * 1e9)) : '');
+    go.disabled = x > free;
+  })();
+  show(t('size') + ' · ' + title(m.file), h('div', {class: 'in'}, ways(m, true), out, !same && field, says, !same && m.subjects && [h('p', {}, t('subject')), h('div', {class: 'kinds', role: 'group', 'aria-label': t('subject')}, ...all.map(([k, name]) =>
+    h('button', {type: 'button', 'aria-pressed': String(picked.has(k)), onclick: e => e.target.setAttribute('aria-pressed', !picked.delete(k) && !!picked.add(k))}, name)))],
+  m.state === 'here' && !m.copy ? '' : h('p', {class: 'small'}, t('passes', bytes(m.bytes))), h('div', {class: 'acts'}, plain(t('close'), () => $('box').close()), go)));
+}
+function partly(m) { // of the experts only those that are used most stay on the disk
+  const base = m.start || m.base || 0, size = i => i === 20 ? m.bytes : Math.round(base + (m.bytes - base) * i / 20), hint = h('p', {class: 'small'}), out = h('p', {class: 'big num'});
+  const most = Math.max(8, Math.min(20, Math.floor((m.done + stock.free - stock.spare - base) / (m.bytes - base) * 20))), field = h('input', {type: 'range', min: 8, max: stock.free < 0 || stock.free + m.done > m.bytes ? 20 : most, step: 1, 'aria-label': t('size')});
+  field.value = m.limit ? Math.round((m.limit - base) / (m.bytes - base) * 20) : 20;
+  (field.oninput = () => {
+    out.textContent = t('ondisk', bytes(size(+field.value)), bytes(m.bytes));
+    hint.textContent = +field.value === 20 ? t('allofit', bytes(m.bytes)) : t('sizehint');
+  })();
+  show(t('size') + ' · ' + title(m.file), h('div', {class: 'in'}, lightest(m).length > 0 && ways(m, false), out, field, hint, h('div', {class: 'acts'}, plain(t('close'), () => $('box').close()), plain(t(m.done ? 'apply' : 'download'), () => {
+    $('box').close();
+    const what = {get: m.id, disk: +field.value === 20 ? 0 : size(+field.value)};
+    if (m.file === engine?.model?.file && m.state === 'here' && what.disk) change(what, '/library').then(restock); // the engine opens it again
+    else order(what).then(poll);
+  }, true))));
+}
 const about = n => bytes(n).replace(/[.,]0+(?= )/, '');
 const usable = m => !m.id || m.state === 'here' || m.ready && m.done > m.bytes * .75; // before that too much would have to come first
 function card(m) { // of the list, or a file that nobody knows
-  const now = engine?.model?.file === m.file, best = advised(), here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => order({get: m.id}), !engine?.model && m === (best || stock.models[0]));
+  const now = engine?.model?.file === m.file, best = advised(), here = !m.id || m.state === 'here', short = m.id && stock.free >= 0 ? m.bytes - m.done - stock.free : 0, fixed = engine?.fixed, load = plain(t(m.state === 'part' ? 'resume' : 'download'), () => m.copy ? order({light: m.id, bytes: m.copy, kinds: m.kinds}) : short > 0 && lightest(m).length ? resize(m) : order({get: m.id}), !engine?.model && m === (best || stock.models[0]));
   const most = m.done + stock.free - stock.spare, part = short > 0 && m.experts && most > m.bytes * .75, held = !here && m.limit && m.done > goal(m) * .97; // only the experts that are used most
   const uses = now ? h('span', {class: 'using'}, icon('done'), t('using')) : usable(m) && plain(t('use'), () => use(m.file), here || held);
-  load.disabled = short > 0 && !part;
+  load.disabled = short > 0 && !part && !m.copy && !lightest(m).length;
   return h('article', {class: 'card', 'data-id': m.id}, h('div', {class: 'grow'}, h('h3', {}, title(m.file), m.maker && h('span', {class: 'small'}, m.maker), m === best && h('span', {class: 'advised'}, t('advised'))), m.id && h('p', {}, m[LANG] || m.en),
     h('p', {class: 'small num'}, m.id ? [m.weights && t('ofweights', amount(m.weights)) + ' · ', t('needs', bytes(m.bytes), about(m.least), about(m.good)), ' · ', m.origin ? link(m.origin, m.licence) : m.licence] : bytes(m.bytes), (here || now) && settings.rates?.[m.file] && ' · ' + t('rated', number(settings.rates[m.file]))),
-    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
+    moving(m) && [h('div', {class: 'track'}, h('i')), h('p', {class: 'small num how'})], m.copy > 0 && h('p', {class: 'small num'}, t(tight(m) ? 'tightcopy' : 'lightcopy', bytes(m.copy), bytes(m.bytes))), m.state === 'part' && h('p', {class: 'small num'}, held ? t('partly', bytes(m.done), bytes(m.bytes)) : `${t('stopped')} · ${bytes(m.done)} / ${bytes(goal(m))}`),
     m.error ? h('p', {class: 'problem'}, m.error) : here || held ? '' : usable(m) && m.state !== 'checking' ? h('p', {class: 'small'}, t('already')) : !moving(m) && short > 0 && h('p', {class: 'small'}, part ? t('partroom', bytes(most)) : t('noroom', bytes(short)))),
-  !fixed && h('div', {class: 'acts'}, here || held ? [uses, tool('bin', t('erase'), () => erase(m.file, title(m.file), m.done || m.bytes, !m.id))]
-    : moving(m) ? [uses, tool('pause', t('pause'), () => order({stop: m.id}))] : [uses, load, m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
+  !fixed && h('div', {class: 'acts'}, here || held ? [uses, m.experts && tool('tune', t('size'), () => resize(m)), tool('bin', t('erase'), () => erase(m.file, title(m.file), m.done || m.bytes, !m.id))]
+    : moving(m) ? [uses, tool('pause', t('pause'), () => order({stop: m.id}))] : [uses, load, m.experts && tool('tune', t('size'), () => resize(m)), m.state === 'part' && tool('bin', t('erase'), () => order({remove: m.file}))]));
 }
 function shelves() {
   const box = h('div', {class: 'shop'}), first = stock && !stock.files.length;
@@ -1734,7 +1829,7 @@ function look(turn) {
 
 // ------------------------------------------------------------------------------------------------------------ the engine
 const rates = [], heat = {last: null, now: null};
-let mark = null;
+let mark = null, watts = 0;
 async function poll() {
   clearTimeout(poll.timer);
   if (!document.hidden) try {
@@ -1747,9 +1842,10 @@ async function poll() {
           const speed = (w.tokens - mark.tokens) / (time - mark.time) * 1000;
           if (e.sessions.active || speed || rates.at(-1)) rates.push(speed);
           if (rates.length > 80) rates.shift();
+          watts = (w.millijoules - mark.energy) / (time - mark.time);
           if (w.experts > mark.experts) heat.hits = 1 - (w.experts_read - mark.read) / (w.experts - mark.experts);
         }
-        mark = {time, tokens: w.tokens, experts: w.experts, read: w.experts_read};
+        mark = {time, tokens: w.tokens, experts: w.experts, read: w.experts_read, energy: w.millijoules};
       }
       if (e.model.experts && open.engine) {
         const map = new Uint8Array(await (await call('/engine/experts')).arrayBuffer());
@@ -1758,7 +1854,8 @@ async function poll() {
         heat.map = map;
       }
     } else mark = null;
-    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.settings.prefer !== e.settings.prefer || old.settings.local !== e.settings.local || old.opening !== e.opening);
+    panel(!old || old.model?.file !== e.model?.file || old.settings.memory !== e.settings.memory || old.settings.skip !== e.settings.skip || old.settings.prefer !== e.settings.prefer || old.settings.local !== e.settings.local || old.settings.power !== e.settings.power || old.opening !== e.opening);
+    if (!old && !e.fixed && e.settings.power && settings.power && settings.power !== e.settings.power) power(settings.power); // as last time
     if (!old || old.model?.file !== e.model?.file || old.opening !== e.opening) {
       if (e.model) settings.model = e.model.file;
       keep();
@@ -1836,6 +1933,10 @@ function panel(all) {
           !e.fixed && [h('h3', {}, t('limit'), h('span', {class: 'num', id: 'wanted'}, wanted(value))), slider,
             h('div', {class: 'ends'}, h('span', {}, t('least', bytes(least))), value && vast(m) ? h('button', {type: 'button', class: 'link', id: 'auto', onclick: () => change({memory: 0})}, t('automatic')) : '',
               h('span', {}, vast(m) ? bytes(most) : t('nolimit')))]),
+        e.settings.power && h('section', {}, h('h3', {}, t('power'), h('span', {class: 'num', id: 'watts'})),
+          !e.fixed && h('div', {class: 'pick', id: 'power', role: 'radiogroup', 'aria-label': t('power')}, ...[['auto', 'automatic'], ['cool', 'cool'], ['full', 'whole']].map(([mode, name]) =>
+            h('button', {type: 'button', role: 'radio', 'aria-checked': String(e.settings.power === mode), onclick: () => power(mode)}, t(name)))),
+          h('p', {class: 'small'}, t(e.settings.power + 'hint'))),
         m.experts && h('section', {}, h('h3', {}, t('experts'), h('span', {class: 'num', id: 'share'})), h('canvas', {id: 'map', role: 'img', 'aria-label': t('maphint')}), h('p', {class: 'small', id: 'about'}, t('maphint')),
           !e.fixed && [h('h3', {}, t('trade')), cut, h('div', {class: 'ends'}, h('span', {}, t('precise')), h('span', {}, t('fast'))), by === 'prefer' && h('p', {class: 'small'}, t('tradehint')),
             e.here && [h('label', {class: 'check'}, h('input', {type: 'checkbox', id: 'local', checked: e.settings.local, onchange: x => change({local: x.target.checked})}), t('local')), h('p', {class: 'small'}, t('localhint', bytes(e.here), bytes(m.bytes)))]]),
@@ -1862,6 +1963,7 @@ function panel(all) {
   $('part').style.width = Math.min(100, now / whole * 100) + '%';
   $('edge').style.left = top / whole * 100 + '%';
   for (const id of ['limit', 'cut', 'auto']) if ($(id)) ($(id).disabled = !!active, $(id).title = active ? t('busy') : '');
+  if ($('watts')) $('watts').textContent = [e.settings.power === 'auto' && e.settings.cool && t('cooling'), active && watts && number(watts, watts < 10 ? 1 : 0) + ' W'].filter(Boolean).join(' · ');
   $('speed').textContent = rates.length ? number(rates.slice(-3).reduce((a, b) => a + b, 0) / Math.min(3, rates.length), 1) : '';
   if (m.experts && heat.map) $('share').textContent = number(100 * heat.map.reduce((n, x) => n + (x >> 7), 0) / heat.map.length) + '%';
   if (heat.hits != null && m.experts) facts.push([t('hits'), number(100 * heat.hits, 1) + '%']);
@@ -1877,7 +1979,18 @@ function panel(all) {
   chart();
 }
 
-async function change(what) { // other settings: the engine opens the model again
+async function power(mode) { // the model stays open
+  settings.power = mode;
+  keep();
+  try {
+    await call('/engine', {power: mode});
+  } catch (e) {
+    show(t('failed'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
+  }
+  poll();
+}
+
+async function change(what, where = '/engine') { // other settings: the engine opens the model again
   pressing?.stop.abort();
   early?.stop.abort();
   early = null;
@@ -1888,7 +2001,7 @@ async function change(what) { // other settings: the engine opens the model agai
   panel(true);
   draw();
   try {
-    await call('/engine', what);
+    await call(where, what);
   } catch (e) {
     show(t('failed'), h('div', {class: 'in'}, h('p', {class: 'problem'}, reason(e))));
   }

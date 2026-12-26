@@ -1,6 +1,7 @@
 // The zerodram program.
 #include "json.hpp"
 #include "server.hpp"
+#include "slim.hpp"
 #include <csignal>
 #include <cstdio>
 #include <iostream>
@@ -18,6 +19,9 @@ zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style
                                         folder. Without it: the one for downloads
 zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
                                         A large one can be used before all of it is there
+zerodram light MODEL COPY --size MB [--for KINDS]
+                                        a lighter copy of a model with experts: those that some kinds of texts hardly
+                                        need get coarser weights
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -30,8 +34,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   Without a limit the system keeps the weight file in its cache, or half of the memory of the
                   computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
---gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
---gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one. With Qwen4 and
+                  DeepSeek V4 it has the experts that are used most, and the processor computes the others
+--gpu-memory MB   limit for what is on the GPU
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
                   Fewer weights are read, so answers are faster with little memory, but not as good. The file
                   names a share as well, and the larger one counts
@@ -47,6 +52,15 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
                   used least are missing, and come from the network when they are needed. This happens without
                   this option, too, if the disk has not enough room for all of a file but for three quarters of it
+--light MB        get, for models with experts: this computer makes a lighter copy with about so many MB while the file
+                  comes from the network, and keeps nothing else. It is a whole model that needs no network. Its answers
+                  are not the same as those of the file: how close they are depends on the size and on --for
+--for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
+                  more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
+                  Japanese and Korean, ar other ones, code, math
+--power X         on a Mac with an Apple chip: full (as without this option), auto (full until the chip has 58 degrees
+                  Celsius, then as much as keeps it there) or cool (the same with 52 degrees). There are
+                  no pauses, and the answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -74,6 +88,7 @@ struct Arguments {
     Options o;
     Site site;
     int64_t disk = 0;
+    Slim::Wish wish;
     bool raw = false, json = false, seeded = false, think = false, open = false, tied = false;
 
     Arguments(int n, char** v) {
@@ -88,6 +103,14 @@ struct Arguments {
                 throw Usage{k + range};
             }
             return x;
+        };
+        const auto kinds = [&](const std::string& s) {
+            std::istringstream in(s);
+            for (std::string x; std::getline(in, x, ',');) {
+                const int k = Kinds::find(x);
+                if (k < 0) throw Usage{"--for does not know " + x};
+                wish.kind[k] = 1;
+            }
         };
         for (int i = 1; i < n; i++) {
             std::string k = v[i];
@@ -151,10 +174,18 @@ struct Arguments {
                 settings.gpu_memory = int64_t(number(k, x, 1, 1e6) * 1e6);
             else if (k == "--disk")
                 disk = int64_t(number(k, x, .001, 1e8) * 1e6);
+            else if (k == "--light" || k == "--size")
+                wish.bytes = int64_t(number(k, x, .001, 1e8) * 1e6);
+            else if (k == "--for")
+                kinds(x);
             else if (k == "--skip")
                 settings.skip = number(k, x, 0, .12);
             else if (k == "--prefer")
                 settings.prefer = number(k, x, 0, 3);
+            else if (k == "--rough")
+                settings.rough = number(k, x, 0, 1);
+            else if (k == "--power")
+                settings.power = power_named(x);
             else if (k == "--threads")
                 settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -194,17 +225,42 @@ struct Arguments {
         command = free[0];
         if (free.size() < 2 && command != "get" && command != "serve") throw Usage{"which weight file?"};
         if (free.size() > 1) settings.model = free[1];
-        if (command == "get" && free.size() == 3) {
+        if ((command == "get" || command == "light") && free.size() == 3) {
             folder = free[2];
             free.pop_back();
         }
         for (size_t i = 2; i < free.size(); i++) text += (i > 2 ? " " : "") + free[i];
         if (!text.empty() && command != "run") throw Usage{"unexpected " + free[2]};
         if (disk && command != "get") throw Usage{"--disk is for get"};
+        if (command == "light" && (folder.empty() || !wish.bytes)) throw Usage{"light needs a model, the name of the copy and --size"};
+        if (wish.bytes && command != "get" && command != "light") throw Usage{"--light is for get"};
+        if (wish.bytes && disk) throw Usage{"--light or --disk"};
         if (!settings.draft.empty() && (command == "info" || command == "bench"))
             throw Usage{"--draft is for chat, run and serve"};
     }
 };
+
+constexpr char DRY[] = "  waiting for the network";
+
+// Says what a lighter copy is, and waits for it. False: it was stopped.
+bool wait(const std::function<Slim::Now()>& now) {
+    const bool person = isatty(2);
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
+        const Slim::Now n = now();
+        if (person) std::fputs("\r\033[K", stderr);
+        if (n.whole) return true;
+        if (!n.error.empty()) throw std::runtime_error(n.error);
+        if (stopped || !n.working) return false;
+        if (!person) continue;
+        std::fprintf(stderr, "making the copy %3.0f%%  %.2f of %.2f GB", 100. * double(n.done) / double(n.bytes), double(n.done) / 1e9,
+                     double(n.bytes) / 1e9);
+        if (n.speed > 0) {
+            const int64_t left = int64_t(double(n.bytes - n.done) / n.speed);
+            std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
+        } else if (n.dry)
+            std::fputs(DRY, stderr);
+    }
+}
 
 std::string size(int64_t b) {
     char s[32];
@@ -516,13 +572,34 @@ int get(const Arguments& a) {
     if (a.settings.model.empty()) {
         for (auto& o : library.offers) {
             const auto n = library.now(o);
+            const std::string light = n.light ? "a lighter copy with " + Library::size(n.light) : "";
             std::printf("%-22s %8s  %s\n    %s\n", o.id.c_str(), Library::size(o.bytes).c_str(),
-                        n.state == Library::HERE   ? "on this computer"
-                        : n.state == Library::PART ? "begun"
-                                                   : "",
+                        (n.state == Library::HERE   ? n.light ? light + " is on this computer" : "on this computer"
+                         : n.state == Library::PART ? n.light ? light + " has been begun" : "begun"
+                                                    : "")
+                            .c_str(),
                         o.about.c_str());
         }
         std::printf("\nFolder: %s\n", library.folder.c_str());
+        return 0;
+    }
+    if (a.wish.bytes) {
+        library.light(a.settings.model, a.wish);
+        const Offer& o = *library.find(a.settings.model);
+        const std::string path = library.folder + "/" + o.file;
+        if (!wait([&] {
+                Slim::Now n;
+                if (library.lighter(o, n)) return n;
+                const auto l = library.now(o);
+                n.whole = l.state == Library::HERE && l.light;
+                n.error = l.error;
+                return n;
+            })) {
+            library.stop(o.id);
+            std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
+            return 130;
+        }
+        std::printf("%s\n", path.c_str());
         return 0;
     }
     library.get(a.settings.model, a.disk);
@@ -531,13 +608,13 @@ int get(const Arguments& a) {
     for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
         const auto n = library.now(o);
         if (person) std::fputs("\r\033[K", stderr);
-        if (n.state == Library::HERE) break;
+        if (n.state == Library::HERE && n.error.empty()) break;
         if (n.state == Library::PART && n.ready && n.limit) {
             std::fprintf(stderr, "%s of %s are on this computer. What is missing comes from the network when it is needed.\n",
                          Library::size(n.done).c_str(), Library::size(o.bytes).c_str());
             break;
         }
-        if (n.state == Library::FAILED) throw std::runtime_error(n.error);
+        if (!n.error.empty()) throw std::runtime_error(n.error);
         if (stopped) {
             library.stop(o.id);
             std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
@@ -550,10 +627,24 @@ int get(const Arguments& a) {
         if (n.speed > 0) {
             const int64_t left = int64_t(double(all - n.done) / n.speed);
             std::fprintf(stderr, "  %.1f MB/s  %lld:%02lld left", n.speed / 1e6, (long long)left / 60, (long long)left % 60);
-        }
+        } else if (n.dry)
+            std::fputs(DRY, stderr);
         if (n.ready) std::fputs("  can be used", stderr);
     }
     std::printf("%s/%s\n", library.folder.c_str(), o.file.c_str());
+    return 0;
+}
+
+// Makes a lighter copy of a file.
+int light(const Arguments& a) {
+    struct stat s;
+    if (stat(a.settings.model.c_str(), &s)) throw std::runtime_error("cannot read " + a.settings.model);
+    Slim made(a.folder, a.settings.model, "", int64_t(s.st_size), a.wish);
+    if (!wait([&] { return made.now(); })) {
+        std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
+        return 130;
+    }
+    std::printf("%s\n", a.folder.c_str());
     return 0;
 }
 
@@ -602,7 +693,7 @@ int main(int n, char** v) {
             return 0;
         }
         const bool serves = a.command == "serve", talks = a.command == "chat" || a.command == "run";
-        if (!serves && !talks && a.command != "info" && a.command != "bench" && a.command != "get")
+        if (!serves && !talks && a.command != "info" && a.command != "bench" && a.command != "get" && a.command != "light")
             throw Usage{"unknown command " + a.command};
         struct sigaction act{};
         act.sa_handler = on_signal;
@@ -610,9 +701,11 @@ int main(int n, char** v) {
         sigaction(SIGTERM, &act, nullptr);
         if (a.command == "get") return get(a);
         find(a.settings.model, a.settings.local);
+        if (a.command == "light") return light(a);
         find(a.settings.draft, false);
         if (serves) return server(a);
         if (a.command == "info") a.settings.gpu = -1;
+        a.settings.learn = a.command != "bench"; // its text says nothing about what is usual
         a.settings.limits.sessions = 1;
         const int64_t asked = a.settings.memory;
         Host h(a.settings, 1);

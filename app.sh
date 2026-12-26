@@ -14,7 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for a in "${archs[@]}"; do
     ARCH=$a NVCC=none ./build.sh "$work/$a" "$oldest" >/dev/null
-    c++ -std=c++20 -fobjc-arc -O2 -Wall -Wextra -arch "$a" "$oldest" src/app.mm -framework Cocoa -framework WebKit -o "$work/$a/app"
+    c++ -std=c++20 -fobjc-arc -O2 -Wall -Wextra -arch "$a" "$oldest" src/app.mm -framework Cocoa -framework IOKit -framework WebKit -o "$work/$a/app"
 done
 rm -rf "$out/ZeroDRAM.app"
 mkdir -p "$out/ZeroDRAM.app/Contents"/{MacOS,Helpers,Resources} "$work/icon.iconset"

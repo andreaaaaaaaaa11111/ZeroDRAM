@@ -259,7 +259,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             // and the second one shares the decoding of the table with the first.
             const int n = 2 * c;
             const bool tree = n <= FEW && !(m->flags & ZD_SCALAR);
-            const int parts = tree ? std::max(T, std::min(8 * T, w.t.panels)) : T;
+            // Few rows: one panel after the other, see Pool::run.
             if (tree) std::fill_n(a0.rest, D, int8_t(0));
             if (tree)
                 for (int r = 0; r < n; r++)
@@ -279,6 +279,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
             if (m->feed) m->feed->start(w.part[0].piece);
             for (const Part& area : w.part) {
                 if (m->feed) m->table.t.base = m->feed->take(area.piece);
+                const int count = area.last - area.first, first = area.first, parts = tree ? count : T;
                 z->pool.run(parts, [&](int part, int id) {
                     Arena& a = z->arena[size_t(id)];
                     Track* mine = track + id * c;
@@ -288,7 +289,6 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                     // The array multiplies codes+128 with entries that carry the offset top, as their sums do. shift
                     // and factor remove both.
                     const int32_t factor = tree ? 0 : m->isa->bias - 128, off = tree ? 0 : top;
-                    const int count = area.last - area.first, first = area.first;
                     for (int p = first + count * part / parts; p < first + count * (part + 1) / parts; p++) {
                         if (tree)
                             tree_dot(w.t, p, n, few, a.acc);
@@ -310,7 +310,7 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
                                           uint32_t(p * R), y);
                         }
                     }
-                });
+                }, tree);
                 if (m->feed) m->feed->drop(area.piece);
             }
             for (int r = 0; r < c; r++) {
@@ -336,13 +336,12 @@ extern "C" int zd_select(zd_model* m, const float* x, int rows, int k, int stric
 extern "C" int zd_scores(zd_model* m, const float* x, int rows, float* out) {
     try {
         need(x && out && rows > 0, "invalid arguments");
-        need(!m->feed, "all scores need a model without a memory limit");
         const auto& h = m->h;
         const size_t D = size_t(h.dim), V = size_t(h.vocab);
         Lease z(m);
         std::vector<int16_t> digits(size_t(z->pool.size()) * R * D);
         std::vector<float> floats(digits.size());
-        z->pool.run(int(V / R), [&](int p, int id) {
+        const auto panel = [&](int p, int id) {
             const size_t own = size_t(id) * R * D;
             tree_rows(m->table.t, p, 0, R, &digits[own]);
             const Names* o = m->table.side<Names>(p);
@@ -355,7 +354,17 @@ extern "C" int zd_scores(zd_model* m, const float* x, int rows, float* out) {
                 for (int r = 0; r < rows; r += 2)
                     (rows - r > 1 ? score<2> : score<1>)(v, x + size_t(r) * D, D, scale, out + size_t(r) * V + token, V);
             }
-        });
+        };
+        if (!m->feed) {
+            z->pool.run(int(V / R), panel);
+            return 0;
+        }
+        m->feed->start(m->table.part[0].piece);
+        for (const Part& area : m->table.part) {
+            m->table.t.base = m->feed->take(area.piece);
+            z->pool.run(area.last - area.first, [&](int i, int id) { panel(area.first + i, id); });
+            m->feed->drop(area.piece);
+        }
         return 0;
     } catch (const std::exception& e) {
         zd::report(e.what());

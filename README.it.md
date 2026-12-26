@@ -3,8 +3,9 @@
 Grandi modelli linguistici su computer con poca memoria. *([English](README.md))*
 
 **Qwen4 35B, un modello di chat con 35 miliardi di pesi, in 4 GB di memoria, oppure in 2. DeepSeek V4 Flash, che ne ha 284 miliardi, in 4
-GB.** Sul tuo computer, senza scheda grafica e, dopo il download, senza internet. Su un MacBook Air Qwen4 scrive da 21 a 25 token al secondo
-in 8 GB, 15 in 4 GB e 5,5 in 2 GB. DeepSeek V4 in così poca memoria è lento, circa 4 secondi per token, e su un Mac non è ancora stato provato.
+GB.** Sul tuo computer, senza scheda grafica e, dopo il download, senza internet. Su un MacBook Air Qwen4 scrive 29 token al secondo
+in 8 GB, 15 in 4 GB e 5,5 in 2 GB, oppure da 16 a 26 con il chip tenuto sotto i 60 °C. DeepSeek V4 in così poca memoria è lento: 1,3 token
+al secondo in 8 GB.
 
 **[App per Mac](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest/download/ZeroDRAM-mac.zip)** ·
 **[Programma per Linux](https://github.com/andreaaaaaaaaa11111/ZeroDRAM/releases/latest)** ·
@@ -12,14 +13,14 @@ in 8 GB, 15 in 4 GB e 5,5 in 2 GB. DeepSeek V4 in così poca memoria è lento, c
 
 ![L'app: una risposta di Qwen4 35B, e una mappa che mostra quali esperti sono in memoria](docs/app.jpg)
 
-Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 1 MB di C++ senza dipendenze.
+Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 2 MB di C++ senza dipendenze.
 
 ## I modelli
 
 | modello | pesi | file | gira con | adatto a |
 | --- | --- | --- | --- | --- |
 | [**Qwen4 35B**](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) | 35 miliardi | 17,8 GB | 1 GB, meglio 6 o 8 | nuovo: ragiona prima o risponde subito, e i testi lunghi quasi non lo rallentano |
-| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
+| [**DeepSeek V4 Flash**](https://huggingface.co/dgjy/DeepSeek-V4-Flash-0731-ZeroDRAM) | 284 miliardi | 114 GB, o 104 | 4 GB, meglio 64 o più | le domande più difficili, con pazienza o molta memoria |
 | [**Qwen3 30B**](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) | 30,5 miliardi | 10,7 GB | 1 GB, meglio da 4 a 8 | quasi tutto, in molte lingue. Il più veloce dei grandi e un download più piccolo: buono per cominciare |
 | [**DeepSeek R1 8B**](https://huggingface.co/dgjy/DeepSeek-R1-0528-Qwen3-8B-ZeroDRAM) | 8,2 miliardi | 3,6 GB | 4 GB | ragiona prima di rispondere: matematica, logica |
 | [**Nemotron Cascade 8B**](https://huggingface.co/dgjy/Nemotron-Cascade-8B-ZeroDRAM) di NVIDIA | 8,2 miliardi | 4,3 GB | 5 GB | come sopra, e sa anche rispondere subito |
@@ -54,6 +55,14 @@ succede sul tuo computer. Il modello non vede l'immagine: conosce le parole che 
 Legge il file mentre scrivi la domanda. Di un file troppo lungo, come un libro, riceve i passi che c'entrano con la domanda, e la pagina li
 mostra.
 
+**Un Mac fresco.** Su un portatile l'app tiene il chip tra 55 e 60 °C. Legge i sensori e usa tanti processori veloci e lenti quanti ne permette quella
+temperatura, senza pause. Un MacBook Air, che non ha ventole, scrive così con Qwen4 35B 26 token al secondo all'inizio e circa 17 nelle risposte
+lunghe. A piena potenza sono 30, a 76 °C ([misure](docs/results.md#power-and-heat)). Nel pannello puoi scegliere anche *massima* o *fresco*, nel terminale con `--power`. Le risposte sono le stesse.
+
+**Poco spazio sul disco.** Con `--disk MB`, o con la dimensione che scegli nella pagina, restano sul disco solo gli esperti di un modello grande che
+usi di più. Gli altri arrivano dalla rete quando servono a una risposta, che quindi è la stessa. E DeepSeek V4 può occupare 104 GB
+invece di 114: gli stessi pesi, impacchettati meglio dal tuo computer.
+
 **Chat lunghe.** Una chat non si riempie mai. Quando ha usato il 70% del suo spazio, il modello scrive da solo un riassunto dei messaggi
 vecchi, mentre nessuno aspetta. Poi continua con il riassunto e gli ultimi messaggi, e ciò che serve di quelli vecchi per una domanda torna
 parola per parola. Tu vedi ancora tutto, puoi leggere il riassunto e puoi annullare. L'anello sotto il testo mostra quanto è piena la chat.
@@ -62,18 +71,18 @@ Dietro c'è che cosa occupa lo spazio, e un pulsante per comprimere subito.
 
 ## Quanta memoria, quanto veloce
 
-Qwen4 35B su un MacBook Air (M4, 16 GB, senza ventola):
+Qwen4 35B su un MacBook Air (M4, 16 GB, senza ventola), a piena potenza:
 
 | limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
 | --- | --- | --- | --- | --- |
-| 8 GB | 8,1 GB | da 21 a 25 | da 0,7 a 1,2 s | da 33 a 61 MB |
+| 8 GB | 8,2 GB | da 25 a 31 | da 0,4 a 0,9 s | 27 MB |
 | 6 GB | 6,3 GB | 21 | 1,2 s | 59 MB |
 | 4 GB | 4,1 GB | 15 | 1,5 s | 116 MB |
 | 3 GB | 3,3 GB | 11 | 1,6 s | 173 MB |
 | 2 GB | 2,1 GB | 5,5 | 1,7 s | 401 MB |
 | 1 GB | 1,2 GB | 1,5 | 2,3 s | 1405 MB |
 
-Un server che resta aperto risponde a otto domande. La memoria è quella che il computer riottiene quando il programma finisce, con tutto
+Un server che resta aperto risponde a otto domande, con 8 GB nella versione 3.2 e con gli altri limiti nella 3.0. La memoria è quella che il computer riottiene quando il programma finisce, con tutto
 dentro: pesi, conversazioni, tokenizer, programma. Monitoraggio Attività mostra meno, perché macOS non conta per il programma gli esperti
 in memoria: sono pagine del file. Se altri programmi hanno bisogno di memoria, ZeroDRAM restituisce una parte della sua e rallenta.
 Mentre un altro programma leggeva file grandi a 2 GB al secondo, come può fare un backup, con 8 GB Qwen4 ha scritto 7 token al secondo, e Qwen3 30B
@@ -94,7 +103,7 @@ Qwen3 30B sullo stesso computer:
 
 DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
 Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
-al secondo, 3,6 secondi con un limite di 8 GB e 4,2 con 4 GB. Su un Mac non è stato provato: il file non entrava nel disco del nostro.
+al secondo, 3,6 secondi con un limite di 8 GB e 4,2 con 4 GB. Sul MacBook Air richiede da 0,7 a 0,8 secondi con 8 GB.
 
 I modelli da 8 miliardi non hanno esperti: ogni token ha bisogno di tutti i pesi. Quindi sono veloci solo con un limite grande quanto il loro
 file, altrimenti circa quanto il disco impiega a leggere il resto.
@@ -159,6 +168,9 @@ zerodram serve [MODEL] [options]        chat in the browser, and an OpenAI-style
                                         folder. Without it: the one for downloads
 zerodram get   [NAME [FOLDER]]          downloads a model, or goes on with it. Without NAME: the list of models.
                                         A large one can be used before all of it is there
+zerodram light MODEL COPY --size MB [--for KINDS]
+                                        a lighter copy of a model with experts: those that some kinds of texts hardly
+                                        need get coarser weights
 zerodram bench MODEL [options]          speed and memory
 zerodram info  MODEL                    what the file holds
 zerodram version
@@ -171,8 +183,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   Without a limit the system keeps the weight file in its cache, or half of the memory of the
                   computer is used if the file is larger than that
 --ram-only        with --memory: conversations stay in memory, on top of the limit
---gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one
---gpu-memory MB   limit for what is on the GPU. Weights that do not fit are copied to it when they are needed
+--gpu             large models: an NVIDIA GPU computes, with the same results. --gpu=1: the second one. With Qwen4 and
+                  DeepSeek V4 it has the experts that are used most, and the processor computes the others
+--gpu-memory MB   limit for what is on the GPU
 --skip X          models with experts: those whose share in a result is less than X, up to 0.12, are left out.
                   Fewer weights are read, so answers are faster with little memory, but not as good. The file
                   names a share as well, and the larger one counts
@@ -188,6 +201,15 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
                   used least are missing, and come from the network when they are needed. This happens without
                   this option, too, if the disk has not enough room for all of a file but for three quarters of it
+--light MB        get, for models with experts: this computer makes a lighter copy with about so many MB while the file
+                  comes from the network, and keeps nothing else. It is a whole model that needs no network. Its answers
+                  are not the same as those of the file: how close they are depends on the size and on --for
+--for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
+                  more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
+                  Japanese and Korean, ar other ones, code, math
+--power X         on a Mac with an Apple chip: full (as without this option), auto (full until the chip has 58 degrees
+                  Celsius, then as much as keeps it there) or cool (the same with 52 degrees). There are
+                  no pauses, and the answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -203,8 +225,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 ```
 
 **La pagina.** `zerodram serve` la mostra su `http://localhost:8080`. È la stessa dell'app: chat che si ramificano, fino a quattro risposte
-insieme, messaggi in coda, ragionamenti, codice, tabelle, formule, file, e un pannello che mostra il motore al lavoro. Il limite di memoria e
-il modello si possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
+insieme, messaggi in coda, ragionamenti, codice, tabelle, formule, file, l'anteprima delle pagine e delle immagini scritte da un modello, e un
+pannello che mostra il motore al lavoro. Il limite di memoria e il modello si possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
 [docs/server.md](docs/server.md) (in inglese).
 
 **Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta solo

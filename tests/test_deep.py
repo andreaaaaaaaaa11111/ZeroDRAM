@@ -11,7 +11,7 @@ import synthetic
 import test_server
 import zerodram as zd
 from test_engine import WAYS, largest_error, opened, prefers, same, tokens
-from zerodram.large import expert, write_large
+from zerodram.large import expert
 from zerodram.text import deepseek, named
 
 
@@ -138,7 +138,7 @@ class Deep(unittest.TestCase):
             for _ in range(m['count'] + 1):
                 (gate, down, mean), u = next(experts), smaller()
                 each.append(expert(shrink(gate, f), shrink(down, u), mean * u))
-        write_large(path, m, each, 1024)
+        synthetic.write_large(path, m, each, 1024)
         self.assertEqual(path.read_bytes(), want)
 
     def test_same_bits(self):
@@ -151,7 +151,7 @@ class Deep(unittest.TestCase):
             with self.subTest(way=way), opened(path, *way) as m:
                 # A limit has room for 2,048 tokens.
                 history(self, m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
-                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
+                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0 or synthetic.PACKED)
 
     def test_failures(self):
         path, ids = self.model(seed=9), tokens(9, 60)
@@ -166,7 +166,7 @@ class Deep(unittest.TestCase):
             self.assertTrue(same(s.append(ids[39:40]), want))
 
     def test_prefer(self):
-        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256))
+        prefers(self, self.model(seed=3, calm=True, experts=256, hidden=256), prompts=True)
 
     def test_server(self):
         crowd(self, self.model(seed=6, positions=4096, text=text(6)))

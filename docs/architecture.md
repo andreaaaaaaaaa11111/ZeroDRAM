@@ -156,7 +156,7 @@ way Qwen3-30B-A3B writes a token after 4,096 others in 28 ms instead of 35, with
 | `src/kernels.hpp`, `neon.cpp`, `sme.cpp`, `avx.cpp`, `math.hpp`, `lanes.hpp` | decoding and products, attention, softmax, sigmoid |
 | `src/port.hpp`, `x86.hpp` | what depends on the processor |
 | `src/grid.cpp`, `experts.cpp`, `uses.hpp` | weight blocks of large models, experts: reading, foreseeing, making room |
-| `src/cuda.cu`, `gpu.hpp`, `card.cpp` | the engine for NVIDIA GPUs, a library that is loaded only when it is needed |
+| `src/cuda.cu`, `gpu.hpp`, `card.cpp` | the engine for NVIDIA GPUs, and a helper that computes only experts: a library that is loaded only when it is needed |
 | `src/exact.cpp` | the cache of exact files |
 | `src/head.cpp` | token selection |
 | `src/cipher.cpp`, `sha.hpp`, `map.hpp`, `pool.hpp` | encryption, checksum, pages, threads |

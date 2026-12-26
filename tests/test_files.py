@@ -93,7 +93,7 @@ class Files(unittest.TestCase):
                 for _ in range(m['count']):
                     (gate, down, mean), u = next(experts), smaller()
                     each.append(large.expert(shrink(gate, h, u), shrink(down, u), mean * u))
-            large.write_large(self.path, m, each, 512)
+            synthetic.write_large(self.path, m, each, 512)
             self.assertEqual(self.path.read_bytes(), want)
 
     def test_older(self):

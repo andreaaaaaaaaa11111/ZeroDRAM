@@ -69,9 +69,9 @@ def parts():
         at.value += size.value
 
 
-def prefers(case, path):
-    """Tokens that take the experts in memory instead of better ones: this can change their states if the memory is small,
-    but nothing else."""
+def prefers(case, path, prompts=False):
+    """Tokens that take the experts in memory instead of better ones: this can change their states if the memory is small, but
+    nothing else. prompts: these do without experts that count little."""
     ids = tokens(1, 100)
 
     def run(m):
@@ -84,8 +84,15 @@ def prefers(case, path):
     for memory, prefer in (0, 1), (1, 0), (1, 1), (1, 100):
         with case.subTest(prefer=prefer, memory=memory), zd.Model(path, 2, 0, memory, prefer=prefer) as m:
             many, few = run(m)
-            case.assertTrue(same(many, want[0]) and np.isfinite(few).all())
-            case.assertEqual(same(few, want[1]), not (memory and prefer))
+            free = not ((memory or synthetic.PACKED) and prefer)
+            case.assertTrue(np.isfinite(many).all() and np.isfinite(few).all())
+            case.assertEqual(same(many, want[0]), free or not prompts)
+            case.assertEqual(same(few, want[1]), free)
+    if prompts:  # the few tokens after an exact prompt
+        with zd.Model(path, 2, 0, 1) as m, m.session(100) as s:
+            case.assertTrue(same(s.append(ids[:40]), want[0]))
+            case.assertFalse(m.dll.zd_prefer(m.h, 1))
+            case.assertFalse(same(np.stack([s.append([t]) for t in ids[40:]]), want[1]))
     for x in -1, 101:
         with case.assertRaises(zd.Error):
             zd.Model(path, prefer=x)
@@ -259,8 +266,8 @@ class Engine(Tools):
                     self.assertTrue(ok, 'splits')
                     want = want or got
                     self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
-                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0)
-                    if not memory:
+                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or synthetic.PACKED and m.experts > 0)
+                    if memory != 1:
                         self.selections(m, h)
 
     def limit(self, path, threads, flags, share):
@@ -482,6 +489,47 @@ class Engine(Tools):
                     with zd.Model(path, 1 + i, zd.DISK, limit) as b:
                         self.history(np.random.default_rng(200 + 10 * seed + i), a, b)
 
+    def test_power(self):
+        """With less power the results stay the same. By itself the engine draws less when the chip is warm, or without sensors when it
+        has used much energy, and full power again after a pause."""
+        warm, apple = zd.core.library().zd_warm, sys.platform == 'darwin' and platform.machine() == 'arm64'
+        self.addCleanup(zd.power, 'full')
+        self.addCleanup(warm, 0, 0)
+        ids, want = tokens(9, 60), set()
+        with zd.Model(self.model('large', seed=60, **synthetic.SHAPES[2]), 4, memory=1) as m, m.session(100) as s:
+
+            def low(joules=0, degrees=-1, wait=.25):
+                """Some passes, as if so much energy had been used since the last ones, and as if the chip had this temperature. Do they
+                run with less power at the end?"""
+                warm(joules, degrees)
+                time.sleep(wait)
+                s.rewind(0)
+                want.add(s.append(ids[:-4]).tobytes() + b''.join(s.append([i]).tobytes() for i in ids[-4:]))
+                self.assertEqual(len(want), 1)
+                return zd.power()
+
+            self.assertFalse(low())
+            for mode, expected in (('cool', apple), ('full', False), ('cool', apple)):
+                zd.power(mode)
+                self.assertEqual(low(), expected)
+            zd.power('auto')
+            at_rest = low(-1e6)  # True if the system is hot or saves energy
+            self.assertEqual([low(1000), low(100), low(100)], 3 * [apple])  # as if a pass had drawn some hundred watts
+            self.assertEqual(low(-3000), at_rest)
+            for i in range(12):  # another step in the middle of a pass
+                low(100 * (-1)**i, wait=.11)
+
+            def after(degrees):  # a pause, then the sensors have some time to answer
+                low(0, degrees, 1.1)
+                time.sleep(.2)
+                return low(0, degrees)
+
+            self.assertEqual(after(40), at_rest)
+            hot = [low(4, 90) for _ in range(12)]  # it needs some seconds to see that
+            self.assertEqual((hot[-1], after(90), after(40)), (apple, apple, at_rest))
+            with self.assertRaises(ValueError):
+                zd.power('much')
+
     def test_pressure(self):
         """When the system needs memory, the buffer for experts gets smaller, down to what a pass needs. Later it grows
         again. The results stay the same."""
@@ -513,7 +561,7 @@ class Engine(Tools):
                 self.assertEqual(sizes, sorted(sizes))
                 self.assertEqual(sizes[-1], whole)
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'only there the buffer consists of pages of the file')
+    @unittest.skipUnless(sys.platform == 'darwin' and not synthetic.PACKED, 'only then the buffer consists of pages of the file')
     def test_held(self):
         """macOS cannot take the pages of experts while the engine works, unless it needs memory. After a pause it can."""
         press, ids = zd.core.library().zd_press, tokens(8, 60)
@@ -581,7 +629,7 @@ class Engine(Tools):
             least = m.stats()['least']
         before = parts()
         with zd.Model(path, 2, 0, least + .3 * os.path.getsize(path)) as m, m.session(100) as s:
-            for seed in range(6):
+            for seed in range(10):
                 s.rewind(0)
                 s.append(tokens(seed, 5))
                 self.assertLessEqual(parts(), before)

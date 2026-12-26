@@ -7,10 +7,20 @@
 // On a Mac the experts are not copied: the buffer decides which parts of the mapped file are in memory. To the system these
 // are pages of a file, which it can drop. It keeps a third of its memory for those, more than for its programs, and the pages
 // of a program would be packed, although experts do not get smaller.
+//
+// The experts of files with storage 1 are packed. They always get copies: who reads one unpacks its first parts while the
+// others are on their way. An expert that counts little for a token can do without the last bits of its weights, if it is not
+// in memory (zd_rough): then a third less is read. They follow when it counts more for another token.
+//
+// The memory of a GPU can hold experts besides the buffer. Those that are used most over a longer time move there and are
+// computed there, and the buffer has room for others.
 #pragma once
 #include "feed.hpp"
+#include "gpu.hpp"
+#include "habits.hpp"
 #include "model.hpp"
 #include "source.hpp"
+#include "tight.hpp"
 #include "uses.hpp"
 #include <chrono>
 #include <deque>
@@ -24,26 +34,38 @@ class Store {
 public:
     // layer: experts of a layer. size: bytes of the buffer. 0: all experts may be in memory. mapped: offset 0 of the file, if
     // it is mapped. Else the buffer has copies. least, views, rows: bytes of it that must stay, and those that only
-    // these may borrow. test: is this expert undamaged? origin: of a file that is not complete, else null. Then there must be
-    // a buffer with copies.
+    // these may borrow. test: is this expert with so many bytes undamaged? origin: of a file that is not complete, else null.
+    // Then there must be a buffer with copies. packed: the shape of packed experts, else null. They need a buffer, too.
+    // own: what this computer has used so far, else null.
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
-          size_t views, size_t rows, std::function<bool(int, const uint8_t*)> test, std::shared_ptr<Source> origin);
+          size_t views, size_t rows, std::function<bool(int, const uint8_t*, size_t)> test, std::shared_ptr<Source> origin,
+          const Tight::Form* packed, std::unique_ptr<Habits> own);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
 
-    // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null.
-    void plan(const int* expert, const int* rows, int count);
-    // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way.
-    void foresee(const int* expert, int count);
+    // The pass takes these experts of a layer, in this order. rows: how many rows need each of them, may be null. rough: which
+    // ones are good enough without their last bits, if these are not in memory. May be null: none.
+    void plan(const int* expert, const int* rows, int count, const uint8_t* rough = nullptr);
+    // The pass will probably take these in later layers. Replaces what was foreseen before and is not on its way. rough: 2 is
+    // added for those that are not sure enough to be read. If they are in memory, they stay there.
+    void foresee(const int* expert, int count, const uint8_t* rough = nullptr);
     // Is it better to foresee, or are all experts in memory anyway?
     bool scarce() const { return buffer.n && here.load(std::memory_order_relaxed) < int(entry.size()); }
     // Are its weights in memory? A hint, it may change.
     bool ready(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) == IN; }
-    // The same if it is on its way.
+    // The same if it is on its way, or on the GPU.
     bool near(int e) const { return !buffer.n || entry[size_t(e)].state.load(std::memory_order_relaxed) >= COMING; }
+    // Is it on the GPU? This does not change between plan() and release(), which says that the pass has its results.
+    bool far(int e) const { return entry[size_t(e)].state.load(std::memory_order_relaxed) == FAR; }
+    void release(int e);
+    // From now on experts move to this GPU.
+    void share(Aide&);
+    int64_t lifted() const { return lifts.load(std::memory_order_relaxed); } // so many so far
     // A pass does without this expert, see zd_prefer. It may come when there is nothing else to read.
     void want(int e);
+    // In a pass with many rows those that are needed by so few of them are not worth a read.
+    void spare(float rows);
     // Waits for an expert. Its weights stay where they are until every caller has dropped it.
     // more: other rows of the pass take it, too, and this is not the first time.
     const uint8_t* take(int e, bool more = false);
@@ -73,7 +95,7 @@ public:
     // the process with these pages, the largest sum so far, or 0 if there are none.
     size_t outside() const {
         std::lock_guard<std::mutex> g(lock);
-        return base && buffer.n ? used * size_t(PAGE) : 0;
+        return base && buffer.n ? used * size_t(PAGE) : view ? READERS * widest : 0;
     }
     int64_t mostly() {
         std::lock_guard<std::mutex> g(lock);
@@ -101,15 +123,20 @@ public:
     // One read at a time nearly reaches the full speed of a disk, as experts are large. More would only delay the one that
     // is needed first.
     static constexpr int READERS = 2;
-    // The smallest useful buffer.
-    static size_t least(size_t largest, int inUse) { return size_t(inUse + READERS) * pages(largest) * size_t(PAGE); }
+    // The smallest useful buffer. packed: bytes of the largest packed expert, or 0.
+    static size_t least(size_t largest, int inUse, size_t packed) {
+        return (size_t(inUse + READERS) * pages(largest) + READERS * pages(packed)) * size_t(PAGE);
+    }
 
 private:
-    enum State : uint8_t { OUT, QUEUED, COMING, IN };
+    enum State : uint8_t { OUT, QUEUED, COMING, IN, FAR };
 
     struct Entry {
         std::atomic<State> state{OUT};
         std::atomic<bool> good{false}; // its checksum was right
+        bool fine = false;  // and that of the last bits
+        bool rough = false; // it is in memory without them
+        bool full = false;  // they are wanted
         uint32_t seen = 0;  // the last use, in milliseconds
         bool hope = false;  // foreseen, and its layer has not come yet
         bool held = false;  // the system cannot take its pages, if the file is mapped
@@ -119,6 +146,8 @@ private:
         uint32_t size = 0;  // pages
         int frame = -1;
     };
+
+    static bool idle_wish(const Entry& e) { return !e.wishes && !e.hope && !e.pins; } // nobody needs it now
 
     struct Frame {
         int expert = -1;
@@ -151,8 +180,11 @@ private:
     bool firm(int id);
     void loose(int id);
     void loosen(std::unique_lock<std::mutex>&);
-    void order(int id);
+    void order(int id, bool rough, bool full);
     bool bring(int id, bool hold);
+    struct Desk;
+    bool expand(int id, bool test, Desk&);
+    bool vain(int id) const;
     bool likely(int id) const;
     int distance(int id) const;
     float worth(int id) const;
@@ -161,16 +193,21 @@ private:
     bool reserve(int id, Claim);
     bool next(int& id, bool& extra);
     bool ahead(int& id);
-    void read();
+    void read(Desk&);
+    float value(int id) const;
+    void lift();
 
     const std::shared_ptr<Source> source;
     int file;
-    const uint8_t* base;
+    const uint8_t *base, *view; // the mapped file, if the frames are its pages, or if packed experts are read from there
     const ExpertFile* files;
+    std::unique_ptr<const Tight::Form> form; // of packed experts
+    size_t widest = 0;                       // bytes of whole pages for the largest one of them
     const int layer;
     std::vector<Entry> entry;
-    std::function<bool(int, const uint8_t*)> check;
+    std::function<bool(int, const uint8_t*, size_t)> check;
     Uses use;
+    const std::unique_ptr<Habits> habits;
     Map buffer;
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
@@ -193,9 +230,11 @@ private:
     int64_t seen = -1;                   // displaced() at the time `since`
     size_t before = 0;                   // and `used`
     Clock::time_point since{};
+    static constexpr float FIRST = 4; // tokens: the usual uses count so much at the start
     static constexpr int QUIET = 10;
     static constexpr std::chrono::minutes PAUSE{5};
     static constexpr uint32_t RECENT = 250; // ms: the system does not take pages that were used just now
+    static constexpr size_t STRIDE = 1 << 20; // so much of a packed expert is read at once
     static constexpr std::chrono::milliseconds STEP{100};
     std::atomic<int> most{1 << 20}, here{0}; // here: experts in the buffer
     uint32_t turns = 0;
@@ -205,6 +244,7 @@ private:
     // A pass with many rows needs most experts, one layer after the other. So the readers go ahead of it, a few layers.
     static constexpr int CROWD = 64, AHEAD = 2;
     int crowd = 0;           // its rows. 0: it has only a few
+    float bar = 0;           // the part of them that must need an expert, see spare()
     bool again = false;      // the next pass is like this one
     int front = -1;          // its layer, and
     int seer = -1;           // the one that the readers look at, counted on over the end of a pass
@@ -219,6 +259,17 @@ private:
     uint64_t passes = 0; // that have begun
     bool failed = false;
     std::string trouble; // the reason if it is the network: the next pass may try again
+    std::vector<std::unique_ptr<Desk>> desk;
     std::vector<std::thread> reader;
+    // For the GPU.
+    Aide* aide = nullptr;
+    Uses steady;               // like `use`, with a longer memory
+    std::vector<float> normal; // the share of the tokens of any text that take an expert
+    int moves = 0;             // so many experts may be exchanged now, a few for every pass
+    bool cramped = false;      // it has no more room
+    std::string lame;          // why it does not work any more
+    std::atomic<int64_t> lifts{0};
+    std::condition_variable news;
+    std::thread mover;
 };
 } // namespace zd

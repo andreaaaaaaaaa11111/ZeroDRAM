@@ -82,6 +82,39 @@ struct Gpu {
     // Bytes in use, experts on the GPU, experts that were used, those that had to be copied for it.
     virtual void stats(int64_t out[4]) = 0;
 };
+
+// Only experts are on the GPU, those that are used most. The computer has the others in its memory or on the disk, and it
+// does everything else. So the weights stay where they are, and only the inputs of an expert and its results have to travel:
+// 20 KB instead of 10 MB for DeepSeek V4.
+struct AideModel {
+    int dim, hidden, count; // experts of all layers
+    bool sized;             // hidden units have sizes besides the means, files of kind 3
+    float limit;            // and the gates and what they multiply have this limit
+    const uint32_t* bytes;  // of every expert
+    int64_t memory;         // as above
+};
+
+struct AideJob {
+    int expert, count; // rows that need it
+    const int* row;    // their numbers
+    int place;         // receives where its results begin
+};
+
+struct Aide {
+    virtual ~Aide() = default;
+    virtual const char* name() = 0;
+    virtual int most() = 0; // rows of all jobs of a call, where every job counts as a multiple of eight if there are many
+    // Copies an expert to the GPU. One thread at a time calls these three, and others may compute meanwhile.
+    virtual const char* bring(int expert, const uint8_t* p) = 0;
+    virtual bool fits(int expert) = 0; // is there room for it?
+    virtual void drop(int expert) = 0;
+    // Computes jobs for some of the rows. codes [rows][dim], with these scales and zero points. finish() waits for the
+    // results [places][dim], which stay until the next start().
+    virtual const char* start(const uint8_t* codes, const float* scale, const int32_t* zero, int rows, AideJob* job, int jobs) = 0;
+    virtual const char* finish(const float** out) = 0;
+    virtual void stats(int64_t out[2]) = 0; // bytes in use, experts that are there
+};
 } // namespace zd
 
 extern "C" const char* zd_gpu(const zd::GpuModel*, int device, zd::Gpu** out);
+extern "C" const char* zd_aide(const zd::AideModel*, int device, zd::Aide** out);

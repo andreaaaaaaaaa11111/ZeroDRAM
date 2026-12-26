@@ -2,6 +2,7 @@
 // them ahead into a few slots. The system is told not to cache these reads.
 #pragma once
 #include "map.hpp"
+#include "power.hpp"
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
@@ -162,6 +163,7 @@ private:
             Slot* s = nullptr;
             work.wait(g, [&] { return stop || (s = free()); });
             if (stop) return;
+            Power::follow();
             const int i = turn[next];
             next = (next + 1) % turn.size();
             s->piece = i;

@@ -9,8 +9,10 @@ struct Settings {
     int threads = 0, gpu = -1;          // 0: as many as are useful. -1: no GPU
     int64_t memory = 0, gpu_memory = 0; // limits in bytes for the whole program and for the GPU, 0: none
     bool ram = false;                   // conversations stay in memory, on top of the limit
-    double skip = 0, prefer = 0;        // see zd_skip and zd_prefer
+    double skip = 0, prefer = 0, rough = 0; // see zd_skip, zd_prefer and zd_rough
     bool local = false;                 // see ZD_LOCAL
+    bool learn = true;                  // see ZD_LEARN
+    int power = 0;                      // see zd_power
     Scheduler::Limits limits;
 };
 
@@ -41,10 +43,12 @@ int64_t installed();
 // together with these pages.
 int64_t footprint(const zd_model*);
 int64_t footprint_peak(const zd_model*);
+// The names of what zd_power knows.
+extern const char* const POWER_NAME[3];
+int power_named(const std::string&); // throws if there is no such name
 // Number of the weights of a model.
 double weights(const zd_model&);
 // Bytes of weights that were read from the disk since the model was opened.
-int64_t bytes_read(const zd_model&);
 extern const char* const KIND_NAME[5];
 
 // JSON

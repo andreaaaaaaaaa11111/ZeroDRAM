@@ -22,7 +22,22 @@ int64_t file_size(const std::string& path) {
     Source::Now now; // it is still on its way
     return Source::look(path, now) && now.ready() ? now.bytes : 0;
 }
+
+// Do all weights go to a GPU? Only those of large models do, the newer ones leave it a part of their experts.
+bool travels(const std::string& path) {
+    Header h{};
+    std::ifstream f(path, std::ios::binary);
+    return f.read(reinterpret_cast<char*>(&h), sizeof h) && h.kind == 2;
+}
 } // namespace
+
+const char* const POWER_NAME[3] = {"full", "auto", "cool"};
+
+int power_named(const std::string& name) {
+    const int i = int(std::find(POWER_NAME, POWER_NAME + 3, name) - POWER_NAME);
+    need(i < 3, "power must be full, auto or cool");
+    return i;
+}
 
 const char* const KIND_NAME[5] = {"exact", "compact", "large", "deep", "hybrid"};
 
@@ -33,12 +48,13 @@ int64_t installed() {
 
 Host::Host(const Settings& s, int talks) : settings(s) {
     Settings& a = settings;
-    if (const int64_t half = installed() / 2; !a.memory && a.gpu < 0 && half && file_size(a.model) > half) {
+    zd_power(a.power);
+    if (const int64_t half = installed() / 2; !a.memory && half && file_size(a.model) > half && (a.gpu < 0 || !travels(a.model))) {
         a.memory = half;
         a.ram |= !Cipher::usable();
         chosen = true;
     }
-    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0);
+    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0) | (a.learn ? ZD_LEARN : 0);
     int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
     // What is left goes to the draft model first, which reads its weights for every token of a guess.
     if (large && !a.draft.empty()) {
@@ -59,6 +75,7 @@ Host::Host(const Settings& s, int talks) : settings(s) {
     opening = now() - start;
     if (a.skip > 0) need(!zd_skip(model.get(), float(a.skip)), zd_error());
     if (a.prefer > 0) need(!zd_prefer(model.get(), float(a.prefer)), zd_error());
+    if (a.rough > 0) need(!zd_rough(model.get(), float(a.rough)), zd_error());
     if (!a.draft.empty()) draft = load(a.draft, small, -1); // a small model computes on the CPU
     least = OWN + model->least + (draft ? draft->least : 0);
     if (a.memory && model->feed) a.memory = std::max(a.memory, least);
@@ -109,8 +126,6 @@ int64_t footprint_peak(const zd_model* m) {
 
 static std::string number(const char* key, int64_t x) { return std::string("\"") + key + "\":" + std::to_string(x); }
 
-int64_t bytes_read(const zd_model& m) { return (m.store ? m.store->moved.load() : 0) + (m.feed ? m.feed->moved() : 0); }
-
 std::string memory_and_work(Host& h) {
     int64_t v[12], d[12] = {};
     zd_model* m = h.model.get();
@@ -126,7 +141,8 @@ std::string memory_and_work(Host& h) {
            "},\"work\":{" + n("answers", t.answers) + "," + n("tokens", t.written) + "," + n("passes", t.passes) + "," +
            n("guessed", t.guessed) + "," + n("right", t.right) + "," + n("drafted", t.drafted) + "," +
            n("drafted_right", t.drafted_right) + "," + n("reused", t.reused) + "," + n("experts", v[8]) + "," +
-           n("experts_read", v[9]) + "," + n("bytes_read", bytes_read(*m) + (h.draft ? bytes_read(*h.draft) : 0)) + "}";
+           n("experts_read", v[9]) + "," + n("bytes_read", zd_moved(m) + (h.draft ? zd_moved(h.draft.get()) : 0)) + "," +
+           n("millijoules", int64_t(Power::joules() * 1e3)) + "}";
 }
 
 std::string describe(const zd_model& m, const std::string& file) {

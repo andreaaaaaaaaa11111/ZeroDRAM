@@ -6,11 +6,12 @@ from pathlib import Path
 import numpy as np
 
 import hybrids
+import synthetic
 import test_server
 import zerodram as zd
 from test_deep import crowd, history, numbers, text
 from test_engine import WAYS, largest_error, opened, prefers, same, tokens
-from zerodram.large import expert, gated, write_large
+from zerodram.large import expert, gated
 
 
 class Hybrid(unittest.TestCase):
@@ -66,7 +67,7 @@ class Hybrid(unittest.TestCase):
                 each.append(expert(gated(u, shrink(gate, f)), shrink(down, u), mean * u))
         f = smaller()
         end[:] = shrink(end[0], f), end[1], *(x.astype('d') * f for x in end[2:])
-        write_large(path, m, each, 1024)
+        synthetic.write_large(path, m, each, 1024)
         self.assertEqual(path.read_bytes(), want)
 
     def test_same_bits(self):
@@ -79,7 +80,7 @@ class Hybrid(unittest.TestCase):
             with self.subTest(way=way), opened(path, *way) as m:
                 # A limit has room for 2,048 tokens.
                 history(self, m, ids, want, np.random.default_rng(number), 2 if way[2] else 5)
-                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0)
+                self.assertEqual(m.stats()['weights_held'] > 0, way[2] > 0 or synthetic.PACKED)
 
     def test_cuts_in_a_row(self):
         """The inputs of the last tokens are kept for five of them, however they are taken back."""
@@ -191,7 +192,7 @@ class Hybrid(unittest.TestCase):
             finally:
                 process.terminate()
                 process.communicate(timeout=20)
-        self.assertEqual(lengths[0], 32768)
+        self.assertTrue(lengths[0] == 32768 or synthetic.PACKED)  # packed experts always have a limit
         self.assertGreaterEqual(lengths[1], 8192)
         self.assertEqual(sorted(lengths[1:]), lengths[1:])
         self.assertLess(lengths[2], 32768)

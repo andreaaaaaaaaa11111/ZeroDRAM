@@ -451,17 +451,25 @@ struct Deep : Branched {
     }
 
     // ------------------------------------------------------------------------------------------------ experts
+    // What the scores of the router count when the experts are chosen.
+    void worth(const DeepLayer& f, const float* score, float* w) const {
+        for (int e = 0; e < int(m.h.experts); e += 4) {
+            const F x = soft(vld1q_f32(score + e));
+            vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
+        }
+    }
+
     // The experts of a row from the scores of the router, by number, and their shares. -1: left out. The shared one is
     // the last. sure: by how much each is better than the first one that is not taken. real: the scores for the shares, if
-    // others decide who is taken.
+    // others decide who is taken. missed: added to what decides, see Foresight.
     void choose(const DeepLayer& f, const uint8_t* gone, int64_t token, const float* score, int* expert, float* share,
-                float* sure, const float* real = nullptr) const {
+                float* sure, const float* real = nullptr, const float* missed = nullptr) const {
         const int E = int(m.h.experts), T = int(m.h.top);
         float v[1024], w[1024];
+        worth(f, score, w);
         for (int e = 0; e < E; e += 4) {
-            const F x = soft(vld1q_f32(score + e));
-            vst1q_f32(v + e, real ? soft(vld1q_f32(real + e)) : x);
-            vst1q_f32(w + e, f.bias ? vaddq_f32(x, vld1q_f32(f.bias + e)) : x);
+            vst1q_f32(v + e, soft(vld1q_f32((real ? real : score) + e)));
+            if (missed) vst1q_f32(w + e, vaddq_f32(vld1q_f32(w + e), vld1q_f32(missed + e)));
         }
         for (int e = 0; gone && e < E; e++)
             if (gone[e]) v[e] = 0, w[e] = -std::numeric_limits<float>::infinity();
@@ -498,7 +506,7 @@ struct Deep : Branched {
     void experts(int l) {
         DeepLayer& f = m.deep[size_t(l)];
         const int E = int(m.h.experts), T = slots;
-        copied = plain;
+        copied = kept();
         begin(f, 1);
         copied = false;
         float* score = reinterpret_cast<float*>(extra);
@@ -508,6 +516,11 @@ struct Deep : Branched {
         product(router, 1, [&](int p, Arena& s, int r, int c) {
             times(router, p, s, r, c, 1, 1, score + size_t(r) * size_t(E) + p * R, E, false);
         });
+        if (foretold && !f.hash) {
+            float w[1024];
+            worth(f, score + size_t(n - 1) * size_t(E), w);
+            m.foresight.learn(l, w);
+        }
         single([&](int r, Arena&) {
             const float* s = score + size_t(r) * size_t(E);
             const auto decide = [&](const float* by, const float* real) {
@@ -518,21 +531,76 @@ struct Deep : Branched {
                 prefer(s, l * (E + 1), pick + r * T, true, [&](const float* v) { decide(v, s); });
             std::fill_n(y + size_t(r) * size_t(D), D, 0.f);
         });
+        if (thrifty && !f.hash && thin(l * (E + 1), T, pick, share, m.without(l)))
+            single([&](int r, Arena&) {
+                if (std::any_of(pick + r * T, pick + r * T + T, [&](int e) { return dropped(e); }))
+                    choose(f, drop.data(), line[size_t(r)].token, score + size_t(r) * size_t(E), pick + r * T, share + r * T, nullptr);
+            });
         x = y;
         mixture(l, E + 1, pick, share, reinterpret_cast<uint8_t*>(share + n * T));
         m.store->sure(!broken);
         join();
     }
 
-    std::vector<float> hope4;
+    // zd_prefer in a pass with many rows, for example a prompt: experts that are not in memory and count little for all rows
+    // together are not read, up to a tenth of all shares for a margin of 1. The rows that wanted them take the best ones of
+    // the others. pick, given: [rows][T], the experts of the rows and their shares. drop: receives those that nobody takes,
+    // also those that are `gone` anyway. False: there are no others.
+    bool thrifty = false;
+    std::vector<uint8_t> drop;
 
-    // Asks for the experts that this layer and the next ones will probably take, from the state that is there now.
+    bool thin(int first, int T, const int* pick, const float* given, const uint8_t* gone) {
+        const int E = int(m.h.experts), top = int(m.h.top);
+        std::vector<float> weigh(size_t(E), 0);
+        std::vector<uint8_t> must(size_t(E), 0); // a row with a result gets its experts, as the answer begins after it
+        double all = 0;
+        for (int r = 0; r < n; r++)
+            for (int i = r * T; i < r * T + top; i++)
+                if (const size_t e = size_t(pick[i]); pick[i] >= 0) {
+                    weigh[e] += given[i];
+                    all += double(given[i]);
+                    must[e] |= line[size_t(r)].hidden != nullptr;
+                }
+        std::vector<int> far;
+        drop.assign(size_t(E), 0);
+        for (int e = 0; e < E; e++) {
+            const bool near = m.store->near(first + e), used = weigh[size_t(e)] > 0;
+            if (used && !near && !must[size_t(e)]) far.push_back(e);
+            drop[size_t(e)] = (gone && gone[e]) || !(near || used);
+        }
+        std::sort(far.begin(), far.end(), [&](int a, int b) {
+            const float u = weigh[size_t(a)], v = weigh[size_t(b)];
+            return u != v ? u < v : a < b;
+        });
+        double left = .1 * double(m.prefer) * all;
+        int64_t others = std::count(drop.begin(), drop.end(), 0);
+        int last = -1;
+        for (int e : far) {
+            if (others == top || (left -= double(weigh[size_t(e)])) < 0) break;
+            drop[size_t(e)] = 1;
+            others--;
+            last = e;
+        }
+        if (last >= 0) m.store->spare(float(double(weigh[size_t(last)]) / all) * float(n * top));
+        return last >= 0;
+    }
+
+    bool dropped(int e) const { return e >= 0 && e < int(m.h.experts) && drop[size_t(e)]; }
+
+    std::vector<float> hope4, part4; // of the experts of a layer: how sure it is that they are taken, their shares
+    bool foretold = false;
+
+    // Asks for the experts that this layer and the next ones will probably take, from the state that is there now. One that is
+    // less sure than LIMIT is not read, see Foresight: the disk is always busy here, and what is read in vain takes the
+    // place of something else.
     void foresee(int l) {
-        if (!m.store || !m.feed || !m.store->scarce()) return;
-        const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? AHEAD : 1),
+        static constexpr float LIMIT = 2; // measured
+        foretold = m.store && m.feed && m.store->scarce();
+        if (!foretold) return;
+        const int E = int(m.h.experts), T = slots, layers = std::min(int(m.h.layers) - l, direct ? Foresight::FAR : 1),
                   many = (n + FEW - 1) / FEW;
         std::vector<int> pick(size_t(layers * n * T));
-        std::vector<float> sure(pick.size());
+        std::vector<float> sure(pick.size()), much(pick.size());
         z.pool.run(layers * many, [&](int task, int id) {
             Arena& s = z.arena[size_t(id)];
             const int i = task / many, first = task % many * FEW, c = std::min(FEW, n - first);
@@ -564,22 +632,42 @@ struct Deep : Branched {
             }
             for (int r = 0; r < c; r++) {
                 const size_t to = size_t((i * n + first + r) * T);
-                if (f.hash) std::fill_n(score[r], E, 0.f);
+                const float* const missed = f.hash ? nullptr : m.foresight.missed(l + i, i);
+                if (f.hash)
+                    std::fill_n(score[r], E, 0.f);
+                else if (first + r == n - 1) {
+                    float v[1024];
+                    worth(f, score[r], v);
+                    for (int e = 0; e < E; e++) v[e] += missed[e];
+                    m.foresight.tell(l + i, i, v);
+                }
                 const auto decide = [&](const float* by, const float* real) {
-                    choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real);
+                    choose(f, m.without(l + i), line[size_t(first + r)].token, by, &pick[to], share, &sure[to], real, missed);
+                    for (int k = 0; k < T - 1; k++) {
+                        sure[to + size_t(k)] = f.hash ? LIMIT : std::max(0.f, m.foresight.sure(l + i, i, sure[to + size_t(k)]));
+                        much[to + size_t(k)] = share[k];
+                    }
                 };
                 decide(score[r], nullptr);
                 if (loose && !f.hash)
                     prefer(score[r], (l + i) * (E + 1), &pick[to], false, [&](const float* v) { decide(v, score[r]); });
             }
         });
-        order.clear();
         const int N = E + 1;
+        if (thrifty && !m.deep[size_t(l)].hash && thin(l * N, T, pick.data(), much.data(), m.without(l))) // then it is one layer
+            std::replace_if(pick.begin(), pick.end(), [&](int e) { return dropped(e); }, -1);
+        order.clear();
+        vague.clear();
         for (int i = 0; i < layers; i++) {
             hope4.assign(size_t(N), 0);
+            part4.assign(size_t(N), 0);
             for (int j = i * n * T; j < (i + 1) * n * T; j++)
-                if (pick[size_t(j)] >= 0 && pick[size_t(j)] < E)
-                    hope4[size_t(pick[size_t(j)])] = std::max(hope4[size_t(pick[size_t(j)])], sure[size_t(j)] + 1e-9f);
+                if (const size_t e = size_t(pick[size_t(j)]); pick[size_t(j)] >= 0 && e < size_t(E)) {
+                    hope4[e] = std::max(hope4[e], sure[size_t(j)] + 1e-9f);
+                    part4[e] = std::max(part4[e], much[size_t(j)]);
+                }
+            hope4[size_t(E)] = LIMIT; // all tokens use it
+            part4[size_t(E)] = m.d.scale;
             const size_t from = order.size();
             order.push_back((l + i) * N + E);
             for (int e = 0; e < E; e++)
@@ -588,13 +676,19 @@ struct Deep : Branched {
                 const float s = hope4[size_t(u % N)], t = hope4[size_t(v % N)];
                 return s != t ? s > t : u < v;
             });
+            for (size_t j = from; j < order.size(); j++) {
+                const size_t e = size_t(order[j] % N);
+                vague.push_back(uint8_t((part4[e] < faint ? 1 : 0) | (hope4[e] < LIMIT ? 2 : 0)));
+            }
         }
-        m.store->foresee(order.data(), int(order.size()));
+        m.store->foresee(order.data(), int(order.size()), vague.data());
     }
 
     // ------------------------------------------------------------------------------------------------ a pass
     void pass(const int32_t* cancel) {
         loose = m.prefer > 0 && direct;
+        thrifty = m.prefer > 0 && !direct && m.store && m.store->scarce();
+        faint = direct ? m.rough * m.d.scale : 0;
         const int L = int(m.h.layers);
         if (m.feed) m.feed->start(0);
         Branched::begin();

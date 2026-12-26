@@ -1,14 +1,15 @@
 // HTTP server with the chat page, the part of the OpenAI interface that a chat needs, and the settings of the engine:
 //   GET  /engine          the open model, its settings, memory and work so far
 //   POST /engine          other settings: model (a file of the folder), memory (bytes, 0: as the program likes), skip,
-//                         local, threads, context. Those that are missing stay. Only for servers that other computers
-//                         cannot reach
+//                         local, threads, context, power (full, auto or cool, see zd_power). Those that are missing stay.
+//                         Only for servers that other computers cannot reach
 //   GET  /engine/models   the weight files of the folder
 //   GET  /engine/experts  a byte for every expert, see Store::map
 //   GET  /library         the models that can be downloaded, and how far the downloads are
 //   POST /read            the text of the document or picture in the body, whose name is in the header X-Name (encoded as in
 //                         an address). The answer has a line of JSON for every page as soon as it is read, see reader.mm
-//   POST /library         {"get": id}: begins a download or goes on with it. {"stop": id}. {"remove": file}: deletes it
+//   POST /library         {"get": id}: begins a download or goes on with it. With "disk": at most so many bytes stay on the
+//                         disk, also of a complete file. {"stop": id}. {"remove": file}: deletes it
 // One thread per connection; the scheduler does the work.
 #include "server.hpp"
 #include "child.hpp"
@@ -320,11 +321,25 @@ const std::string& policy() {
         };
         return "Content-Security-Policy: default-src 'none'; connect-src 'self'; img-src data: blob:; style-src " +
                digest("style") + "; script-src " + digest("script") +
-               "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
+               "; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\n"
                "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
     }();
     return text;
 }
+
+// What a model has written as a page runs in a frame with this one. It belongs to nobody: it cannot see the chat page or its data,
+// and it reaches neither this server nor the network.
+constexpr std::string_view VIEW_HTML = "<!doctype html><meta charset=\"utf-8\"><script>onmessage = e => {\n"
+                                       "  if (e.source !== parent) return;\n"
+                                       "  onmessage = null;\n"
+                                       "  document.open();\n"
+                                       "  document.write(String(e.data));\n"
+                                       "  document.close();\n"
+                                       "};</script>";
+const std::string VIEW_POLICY =
+    "Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src "
+    "'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'self'\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 // The model of the server. It can be exchanged while the server runs.
 class House {
@@ -332,6 +347,7 @@ public:
     House(std::unique_ptr<Host> h, const Settings& s, const Site& w, Library& l, bool f)
         : site(w), library(l), fixed(f), host(std::move(h)), settings(host ? host->settings : s) {
         if (host) settings.memory = host->chosen ? 0 : s.memory;
+        zd_power(settings.power);
     }
 
     // Waits while the model is exchanged. Empty: none is open. An exchange waits until nobody holds it any more.
@@ -356,9 +372,16 @@ public:
         return settings;
     }
 
+    // Goes on with the same model.
+    void power(int mode) {
+        std::lock_guard<std::mutex> g(lock);
+        settings.power = mode;
+        zd_power(mode);
+    }
+
     // Ends the answers that are being written and opens the model with other settings. If that is not possible, the old
-    // one comes back. Without a model: only closes the old one.
-    void change(const Settings& next) {
+    // one comes back. Without a model: only closes the old one. between: while none is open.
+    void change(const Settings& next, const std::function<void()>& between = {}) {
         std::unique_ptr<Host> old;
         {
             std::lock_guard<std::mutex> g(lock);
@@ -385,6 +408,7 @@ public:
             }
             old->close();
         }
+        if (between) between();
         std::unique_ptr<Host> h = next.model.empty() ? nullptr : open(next);
         const bool good = h || next.model.empty();
         if (!good && old) h = open(settings);
@@ -427,7 +451,7 @@ public:
             try {
                 if (!line.request(r, [&](const Request& head) {
                         guard(head);
-                        if (head.path != "/" || head.method != "GET") login(head);
+                        if ((head.path != "/" && head.path != "/view") || head.method != "GET") login(head);
                     }))
                     return;
                 keep = lower(std::string(r.get("connection"))) != "close";
@@ -480,6 +504,7 @@ private:
         const std::string& at = r.path;
         const auto json = [&](const std::string& s) { return line.reply(200, "application/json", s, keep); };
         if (at == "/" && get) return line.reply(200, "text/html; charset=utf-8", PAGE_HTML, keep, policy());
+        if (at == "/view" && get) return line.reply(200, "text/html; charset=utf-8", VIEW_HTML, keep, VIEW_POLICY);
         const bool chat = at == "/v1/chat/completions", text = at == "/v1/completions";
         if (at == "/engine" && post) change(body(r));
         if (at == "/engine" && (get || post)) return json(engine());
@@ -488,7 +513,7 @@ private:
         if (at == "/library" && (get || post)) return json(house.library.describe());
         if (at == "/read" && post) return read(r);
         const bool tokens = at == "/engine/tokens";
-        if (at == "/" || at == "/engine" || at == "/engine/models" || at == "/library" || at == "/read" ||
+        if (at == "/" || at == "/view" || at == "/engine" || at == "/engine/models" || at == "/library" || at == "/read" ||
             (at == "/health" || at == "/v1/models" || at == "/engine/experts" ? !get : (chat || text || tokens) && !post))
             throw Refusal{405, get ? "use POST" : "use GET"};
         if (!chat && !text && !tokens && at != "/health" && at != "/v1/models" && at != "/engine/experts")
@@ -562,9 +587,10 @@ private:
                yes(house.fixed) + ",\"reader\":" + yes(!house.reader.empty()) + ",\"computer\":{" + n("memory", installed()) + "},\"settings\":{" +
                n("memory", s.memory) + "," + n("least", h ? h->least : 0) + ",\"automatic\":" +
                yes(h ? h->chosen : !s.memory) + trade + ",\"local\":" + yes(s.local) + "," + n("threads", h ? h->model->threads : s.threads) +
+               ",\"power\":" + quote(Power::works() ? POWER_NAME[Power::mode()] : "") + ",\"cool\":" + yes(Power::low()) +
                "," + n("context", h ? h->scheduler->context() : s.limits.context) + "," +
                n("longest", h ? h->scheduler->longest() : 0) + "," + n("sessions", s.limits.sessions) +
-               ",\"gpu\":" + yes(s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
+               ",\"gpu\":" + yes(h ? bool(h->model->card) : s.gpu >= 0) + ",\"draft\":" + yes(!s.draft.empty()) + ",\"kernels\":" +
                quote(h ? h->model->isa->name : "") + "}," + (some ? n("here", part.done) + "," : "") + "\"model\":" +
                (h ? describe(*h->model, file.substr(file.rfind('/') + 1)) + "," + memory_and_work(*h) : "null") + "}";
     }
@@ -578,6 +604,14 @@ private:
 
     void change(const Json& j) {
         if (house.fixed) throw Refusal{403, "other computers can reach this server, so its settings are fixed"};
+        if (const Json* p = j.get("power")) {
+            int mode = 0;
+            try {
+                mode = power_named(p->type == Json::TEXT ? p->text : "");
+            } catch (const std::exception& e) { throw Refusal{400, e.what()}; }
+            house.power(mode);
+            if (j.keys.size() == 1) return; // the model stays open
+        }
         Settings s = house.wanted();
         if (const Json* f = j.get("model")) {
             const auto all = weight_files(house.library.folder);
@@ -642,10 +676,38 @@ private:
             if (v && v->type != Json::TEXT) throw Refusal{400, std::string(k) + " must be text"};
             return v ? v->text : std::string();
         };
-        if (const std::string id = text("get"); !id.empty()) return house.library.get(id);
+        if (const std::string id = text("get"); !id.empty()) {
+            const int64_t disk = int64_t(number(j, "disk", 0, 0, 1e13));
+            const Offer* const o = house.library.find(id);
+            Settings s = house.wanted();
+            if (!o || !disk || disk >= o->bytes || s.model != house.library.folder + "/" + o->file || access(s.model.c_str(), F_OK))
+                return house.library.get(id, disk);
+            return house.change(s, [&] { house.library.get(id, disk); }); // it is open, and will be another file
+        }
+        if (const std::string id = text("light"); !id.empty()) {
+            Slim::Wish w;
+            w.bytes = int64_t(number(j, "bytes", 0, 1, 1e13));
+            if (!w.bytes) throw Refusal{400, "how many bytes?"};
+            if (const Json* k = j.get("kinds"))
+                for (const Json& x : k->list) {
+                    const int n = x.type == Json::TEXT ? Kinds::find(x.text) : -1;
+                    if (n < 0) throw Refusal{400, "there is no such kind of texts"};
+                    w.kind[n] = 1;
+                }
+            // A complete file can stay open until the copy takes its place. What has arrived of a download leaves the disk
+            // while the copy grows.
+            const Offer* const o = house.library.find(id);
+            Settings s = house.wanted();
+            if (o && s.model == house.library.folder + "/" + o->file && access(s.model.c_str(), F_OK)) {
+                s.model.clear();
+                s.skip = s.prefer = 0;
+                house.change(s);
+            }
+            return house.library.light(id, w);
+        }
         if (const std::string id = text("stop"); !id.empty()) return house.library.stop(id);
         const std::string file = text("remove");
-        if (file.empty()) throw Refusal{400, "get, stop or remove?"};
+        if (file.empty()) throw Refusal{400, "get, light, stop or remove?"};
         if (Settings s = house.wanted(); s.model == house.library.folder + "/" + file) { // it is open
             s.model.clear();
             s.skip = s.prefer = 0;
@@ -702,7 +764,7 @@ private:
         const int total = int(prompt.size());
         int64_t before[12], after[12];
         zd_stats(m, before);
-        const int64_t moved = bytes_read(*m);
+        const int64_t moved = zd_moved(m);
         const auto a = scheduler.ask(std::move(prompt), o, user && user->type == Json::TEXT ? user->text : "");
 
         struct Cancel {
@@ -727,7 +789,7 @@ private:
                           ",\"zerodram\":{\"first_ms\":%.1f,\"total_ms\":%.1f,\"passes\":%d,\"experts\":%lld,"
                           "\"experts_read\":%lld,\"bytes_read\":%lld}",
                           n.first * 1e3, n.total * 1e3, n.passes, (long long)(after[8] - before[8]),
-                          (long long)(after[9] - before[9]), (long long)(bytes_read(*m) - moved));
+                          (long long)(after[9] - before[9]), (long long)(zd_moved(m) - moved));
             return "\"usage\":{\"prompt_tokens\":" + std::to_string(n.prompt) +
                    ",\"completion_tokens\":" + std::to_string(n.written) +
                    ",\"total_tokens\":" + std::to_string(n.prompt + n.written) +

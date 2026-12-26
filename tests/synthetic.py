@@ -1,10 +1,24 @@
 """Small random models of all kinds, and an independent evaluation of them in NumPy."""
+import os
 import numpy as np
 
 from zerodram import convert as cv
 from zerodram.convert import NAMES
-from zerodram.large import expert, speeds, write_large
+from zerodram.large import expert, repack, speeds
+from zerodram.large import write_large as write_plain
 from zerodram.text import characters, named, section
+
+
+PACKED = os.environ.get('ZERODRAM_STORAGE') == '1'  # all test models with many experts have packed ones
+
+
+def write_large(path, m, experts=(), positions=32768, text=None):
+    write_plain(path, m, experts, positions, text)
+    if PACKED and m['top']:  # not in its place: the smallest experts get larger
+        plain = os.fspath(path) + '.plain'
+        os.replace(path, plain)
+        repack(plain, path)
+        os.remove(plain)
 
 
 def tokenizer(rng, vocab=1024, missing=5, modern=False, frames=()):

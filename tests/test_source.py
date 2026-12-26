@@ -39,7 +39,7 @@ def arrived(path):
 class Shelf(http.server.BaseHTTPRequestHandler):
     """Sends parts of files. way: what goes wrong."""
     protocol_version = 'HTTP/1.1'
-    files, asked, way, delay, spoil = {}, [], '', 0, set()
+    files, asked, way, delay, spoil, last = {}, [], '', 0, set(), 0
 
     def do_GET(self):
         content = self.files.get(self.path.strip('/'))
@@ -56,6 +56,8 @@ class Shelf(http.server.BaseHTTPRequestHandler):
         a, b = 0, len(content) - 1
         if self.way != 'whole' and 'Range' in self.headers:
             a, b = (int(x) for x in self.headers['Range'][6:].split('-'))
+            if self.way == 'cut' and a >= self.last:  # what lies there is missing
+                return self.send_error(404)
             self.send_response(206)
             self.send_header('Content-Range', f'bytes {a}-{b}/{len(content)}')
         else:
@@ -72,6 +74,9 @@ class Shelf(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         try:
             for i in range(0, len(body), 65536):
+                if self.way == 'dead':
+                    self.close_connection = True
+                    return
                 self.wfile.write(body[i:i + 65536])
                 if self.delay:
                     time.sleep(self.delay)
@@ -80,6 +85,25 @@ class Shelf(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+def outage(self, words, seconds=16):
+    """`zerodram get` while the network is away for some time, after a third of the file."""
+    Shelf.asked, Shelf.delay = [], .02
+    size = len(Shelf.files[words[0]])
+    p = subprocess.Popen([PROGRAM, 'get', *map(str, words)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+    try:
+        end = time.time() + 60
+        while sum(b - a for a, b in list(Shelf.asked)) < size / 3 and p.poll() is None and time.time() < end:
+            time.sleep(.01)
+        Shelf.way, Shelf.delay = 'dead', 0
+        time.sleep(seconds)
+        going = p.poll() is None
+        Shelf.way = ''
+        words = p.communicate(timeout=60)[1]
+    finally:
+        p.kill()
+    self.assertEqual((going, p.returncode), (True, 0), words)
 
 
 class Source(unittest.TestCase):
@@ -154,6 +178,70 @@ class Source(unittest.TestCase):
             with open(part, 'rb') as f:  # what is there is right
                 self.assertEqual(f.read(4096), data[:4096])
 
+    def test_shrink(self):
+        """A complete file gives a part of the disk back, the experts that this computer uses least."""
+        ids, usual = tokens(1, 215), tokens(9, 5)
+        for name, share in ('large', .6), ('deep', .75), ('hybrid', .9):
+            path, part, size = self.models / f'{name}.zdram', self.models / f'{name}.zdram.part', len(Shelf.files[name])
+            for learn in False, True:
+                self.assertEqual(self.bring(name).returncode, 0)
+                want = self.states(path, ids)
+                for _ in range(2):  # it goes on from what is known
+                    with zd.Model(path, 2, zd.LEARN if learn else 0, 1) as m:
+                        for _ in range(300):
+                            m.session(9).append(usual)
+                self.assertEqual((self.models / f'{name}.zdram.uses').exists(), learn)
+                r = self.bring(name, '--disk', size * .01 / 1e6)
+                self.assertEqual((r.returncode, 'too small' in r.stderr, path.exists()), (1, True, True), r.stderr)
+                Shelf.asked.clear()
+                r = self.bring(name, '--disk', size * share / 1e6)
+                self.assertEqual((r.returncode, path.exists()), (0, False), r.stderr)
+                here, total, limit = arrived(part)
+                self.assertEqual((total, limit), (size, int(size * share)))
+                self.assertTrue(limit * .8 < here <= limit, (here, limit))
+                self.assertLessEqual(part.stat().st_blocks * 512, limit + (4 << 20))
+                with zd.Model(path, 2, 0, 1) as m:
+                    m.session(9).append(usual)
+                if learn:  # what is usual here has stayed. A wrong forecast may still ask for others
+                    self.assertAlmostEqual(np.fromfile(f'{path}.uses', '<f8', 1, offset=24)[0], 3000, delta=99)
+                    uses = np.fromfile(f'{path}.uses', '<f4', offset=32)
+                    self.assertGreater((uses > 500).sum(), 9)
+                    places = self.table(name)[0][:, 0]
+                    self.assertFalse(set(places[uses > 0]) & {a for a, _ in Shelf.asked}, name)
+                self.assertTrue(same(self.states(path, ids, 1), want), name)
+                self.assertTrue(Shelf.asked)
+            self.assertEqual(self.bring(name).returncode, 0)  # and back
+            self.assertEqual(path.read_bytes(), Shelf.files[name])
+        # The computer has stopped in the middle of it.
+        size = len(Shelf.files['large'])
+        for more in b'', bytes(9999):
+            (self.models / 'large.zdram').write_bytes(Shelf.files['large'] + more)
+            self.assertIn('on this computer', self.bring().stdout)
+            self.assertEqual((self.models / 'large.zdram').stat().st_size, size)
+        self.assertEqual(self.bring('large', '--disk', size * .7 / 1e6).returncode, 0)
+        os.rename(self.models / 'large.zdram.part', self.models / 'large.zdram')
+        self.bring()
+        self.assertTrue((self.models / 'large.zdram.part').exists())
+
+    def test_uses(self):
+        """The file with the uses: with and without a limit for the memory, from several models at once, or damaged."""
+        path, ids = self.models / 'a.zdram', tokens(3, 60)
+        os.link(self.folder / 'large', path)
+        uses = self.models / 'a.zdram.uses'
+        count = lambda: np.fromfile(uses, '<f4', offset=32).sum()
+        known = lambda: np.fromfile(uses, '<f8', 1, offset=24)[0]
+        with zd.Model(path, 2, zd.LEARN) as a, zd.Model(path, 2, zd.LEARN, 1) as b:
+            want = a.session(99).append(ids)
+            self.assertTrue(same(b.session(99).append(ids), want))
+        self.assertAlmostEqual(known(), 120, delta=1)
+        self.assertTrue(60 * 4 < count() <= 120 * 4 * 4)
+        good = uses.read_bytes()
+        for bad in b'', good[:-1], b'X' + good[1:], good[:32] + b'\xff' * (len(good) - 32):
+            uses.write_bytes(bad)
+            with zd.Model(path, 2, zd.LEARN, 1) as m:
+                self.assertTrue(same(m.session(99).append(ids), want))
+            self.assertEqual((known(), len(uses.read_bytes())), (60, len(good)))
+
     def test_local(self):
         """Without the network the best ones of the experts that are there are asked, and nothing else changes."""
         ids = tokens(5, 120)
@@ -179,6 +267,11 @@ class Source(unittest.TestCase):
             error, change = (np.median(largest_error(got[0], x)) for x in (want, whole))
             self.assertLess(error, .06, name)
             self.assertGreater(change, 5 * error, name)
+
+    def test_outage(self):
+        """The network is away for longer than a program waits that has not got anything yet."""
+        outage(self, ['large'])
+        self.assertEqual((self.models / 'large.zdram').read_bytes(), Shelf.files['large'])
 
     def test_network(self):
         texts = [tokens(2 + i, n) for i, n in enumerate((60, 25, 80, 80))]
@@ -220,7 +313,7 @@ class Source(unittest.TestCase):
         experts, _, _ = struct.unpack_from('<3q', data, 256)
         at, = struct.unpack_from('<q', data, 304)
         x = np.frombuffer(data, '<i8,<u4,<u4', int(layers * (experts + (name != 'large'))), at)  # one more that all tokens use
-        return np.stack([x['f0'] & -UNIT, x['f1']], 1), len(data)
+        return np.stack([x['f0'] & (1 << 43) - UNIT, x['f1']], 1), len(data)
 
     def bits(self, part):
         size, (_, total, _) = part.stat().st_size, arrived(part)
@@ -287,6 +380,17 @@ class Source(unittest.TestCase):
         process = server.start()
         try:
             self.assertEqual([server.answer(a) for a in ask], early)
+            # The open model gives a part of the disk back, and takes it again.
+            size = len(Shelf.files['large'])
+            for share, state in (.7, 'part'), (.6, 'part'), (0, 'here'):
+                server.json(dict(get='large', disk=int(size * share)), path='/library')
+                while card()['state'] == 'loading' or card()['state'] == 'checking':
+                    time.sleep(.01)
+                now = card()
+                self.assertEqual((now['state'], now['ready'], now['limit']), (state, True, int(size * share)), now)
+                self.assertTrue(now['done'] <= size * (share or 1))
+                self.assertEqual(server.get('/engine')['model']['file'], 'large.zdram')
+                self.assertEqual([server.answer(a) for a in ask], early)
         finally:
             process.terminate()
             process.communicate(timeout=20)

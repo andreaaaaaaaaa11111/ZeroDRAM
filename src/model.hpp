@@ -3,8 +3,10 @@
 #include "../include/zerodram.h"
 #include "errands.hpp"
 #include "feed.hpp"
+#include "foresight.hpp"
 #include "math.hpp"
 #include "pool.hpp"
+#include "power.hpp"
 #include "text.hpp"
 #include <atomic>
 #include <cstring>
@@ -143,14 +145,21 @@ struct Likely {
     float chance;
 };
 
-// An expert in the file. check: CRC-32C of its bytes.
+// An expert in the file. check: CRC-32C of its bytes. With storage 1 these are packed, see tight.hpp.
 struct ExpertFile {
     int64_t place; // a multiple of 16384, plus how often the expert is used (version 7)
     uint32_t bytes, check;
 
-    int64_t at() const { return place & -PAGE; }
+    // Bits of a place. Above them, with storage 1: 13 bits, how many units of 16384 bytes the unpacked expert needs, and
+    // 8 bits, so many of 256 parts of the packed one come before the last bits of its weights.
+    static constexpr int FAR = 43;
+    int64_t at() const { return place & ((int64_t(1) << FAR) - PAGE); }
+    int64_t units() const { return int64_t(uint64_t(place) >> FAR & 8191); }
+    int64_t room() const { return units() ? units() * PAGE : bytes; } // of the expert in memory
+    int64_t most() const { return units() ? (int64_t(bytes) * int64_t(uint64_t(place) >> 56) + 255) / 256 : bytes; }
     // n for a share of 2^((n - 16383) / 1024) of all tokens. 0: this is not known, or nearly never.
     int often() const { return int(place & (PAGE - 1)); }
+    float usual() const { return often() ? std::exp2(float(often() - 16383) / 1024) : 0; }
 };
 
 // An expert starts with this. The means of its hidden units follow (float16), then the places of the panels of its two
@@ -160,6 +169,20 @@ struct ExpertHead {
 };
 
 constexpr int64_t HEAD = 4096; // the weights start here
+
+// At COPY in the first bytes of a lighter copy of another file, see slim.hpp. Everything else is as in other files.
+constexpr int64_t COPY = 3072;
+struct CopyFile {
+    char magic[8];      // "ZDLIGHT1"
+    int64_t bytes;      // of the original
+    uint8_t digest[32]; // of the original
+    int64_t size;       // that was asked for
+    float kind[16];     // how much every kind of texts has counted, see kinds.hpp
+    float harm;         // see Slim::Now
+    int32_t rest;
+
+    bool good() const { return !std::memcmp(magic, "ZDLIGHT1", 8) && bytes > 0; }
+};
 static_assert(sizeof(Header) == 320 && sizeof(LayerFile) == 112 && sizeof(Side) == 128 && sizeof(Names) == 256 &&
               sizeof(ExpertFile) == 16 && sizeof(ExpertHead) == 16 && sizeof(DeepFile) == 88 &&
               sizeof(DeepLayerFile) == 224 && sizeof(HybridFile) == 168 && sizeof(HybridLayerFile) == 136);
@@ -167,6 +190,7 @@ class Spill;
 class Store;
 struct HistoryShape;
 class Card;
+struct Aide;
 
 // Panels of a matrix that lie in one piece of the file.
 struct Part {
@@ -348,6 +372,7 @@ struct zd_model {
     zd::Header h{};
     float skip = 0;   // experts with a smaller share are left out
     float prefer = 0; // so much better must be one that is not in memory
+    float rough = 0;  // those with a smaller share do without the last bits of their weights
     std::vector<uint8_t> gone; // those that are not on this computer and are not asked, see ZD_LOCAL. Empty: there are none
 
     const uint8_t* without(int64_t layer) const {
@@ -370,6 +395,7 @@ struct zd_model {
     zd::Matrix first{}; // large models: the token table of the input, if it is another one. It stays in the file
     zd::Index seat;
     int hd = zd::HD;                  // dimensions of a head
+    std::unique_ptr<zd::Aide> aide;   // some of the experts, on a GPU
     std::unique_ptr<zd::Store> store; // the experts
     std::unique_ptr<zd::Codes> codes;
     zd::GuessFile guesses{};
@@ -383,6 +409,7 @@ struct zd_model {
     // For experts that must be read: n2 and z2 of all layers, or what the gates of a hybrid model usually let through. See
     // foresee().
     zd::Map ways;
+    zd::Foresight foresight; // how good these forecasts are
     size_t resident = 0;
     // The cache of 32 positions. Compact files: bytes of all layers, places of the layers. Both kinds: most bytes and
     // usual bytes of a layer.
@@ -435,14 +462,14 @@ struct zd_model {
     // The weights of the token at a place of a table. Returns its scale.
     float column(const zd::Matrix& w, int spot, int16_t* row) const;
     // Is this expert undamaged?
-    bool sound(int expert, const uint8_t* p) const;
+    bool sound(int expert, const uint8_t* p, int64_t bytes) const;
     // Guesses for the token after `count` tokens that end here. Chances up to `lowest` need not be right.
     int likely(const int64_t* end, int count, zd::Likely* out, int room, float lowest = 0) const;
     // Makes the vectors of a layer available.
     void enter(int layer);
     // Makes the sines and cosines of these positions available.
     void reach(int positions);
-    // graphics: the weights will be on a GPU, so only experts stay in memory.
+    // graphics: a GPU will compute. If it has all weights, files of kind 2, only experts stay in memory.
     void open(const char* path, int64_t memory, bool graphics = false);
     zd_model();
     ~zd_model();
@@ -466,6 +493,7 @@ inline size_t loan(const zd_model& m, int n) {
 
 // Scratch memory for one pass over the weights.
 class Lease {
+    Power::Guest guest;
     zd_model* m;
     std::unique_lock<std::mutex> turn;
     std::unique_ptr<Scratch> s;
