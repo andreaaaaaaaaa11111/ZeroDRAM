@@ -500,8 +500,7 @@ The original and the compressed model read the same texts, 1,024 tokens each, wh
 * The file has 114 GB, 3.2 bits for a weight. We have not measured other files of this size, so there is no comparison here.
 * **With little memory it is slow.** 3.3 GB always have to be in memory, and a token needs 258 experts of 10 MB; those that are not in
   memory come from the disk. On the virtual machine 434 tokens, prompts and single ones, took 124 seconds with the whole file in memory (8
-  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits. A Mac is not measured: the file did not fit on the disk of
-  our MacBook.
+  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits.
 
 Another virtual machine, 8 threads of an AMD EPYC 7B12, had a slow disk: 230 to 250 MB per second for one reader. A server answered two questions
 with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.jsonl), `bench/open.py`):
@@ -516,6 +515,20 @@ with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.json
 With two short answers and a rented disk that is not always equally fast, the differences between the limits say little. All of them are slow,
 and all work. The last column also counts parts of the file that Linux keeps copies of after it has read them. It gives them up as soon as a
 program needs the memory.
+
+**On a MacBook Air** (M4, 16 GB, no fan, the whole file on its own SSD) it is three times as fast, because this SSD delivers more than 2 GB per second
+([large-v4-mac-v3.2.0.jsonl](../results/raw/large-v4-mac-v3.2.0.jsonl)). A text goes on after a prompt that begins with an empty memory:
+
+| limit | text | prompt | milliseconds per token | experts read per token | read per token |
+| --- | --- | --- | --- | --- | --- |
+| 8 GB | an Italian README | 64 tokens in 17.6 s | 713 | 163 | 1.6 GB |
+| 11 GB | the same | 64 tokens in 21.8 s | 638 | 143 | 1.4 GB |
+| 8 GB | an answer that V4 has written | 27 tokens in 12.7 s | 790 | 165 | 1.8 GB |
+
+**With an NVIDIA GPU beside the computer** (L4 with 24 GB, 12 threads of a Xeon with 2.2 GHz,
+[large-card-v3.2.0.txt](../results/raw/large-card-v3.2.0.txt)): when everything that a token needs is in one of the two memories, it takes 197
+milliseconds without the GPU, 144 with 12 GB of it for experts and 136 with 21 GB. The states are the same, bit for bit. The rest of these times is
+work that the processor does alone. While experts still have to come from a disk, the room on the card counts like more memory.
 
 ## Qwen4 35B
 
@@ -541,7 +554,8 @@ read the same texts, which no decision has used:
 * The divergence is about four times that of Qwen3 30B, although the file has more bits for a weight. The original itself is less sure of
   these texts, and small errors move more of its probabilities. The loss says how much worse it predicts the texts: 1% on average.
 
-On the MacBook Air a server that stays open answers the eight questions of `bench/open.py`
+On the MacBook Air a server of version 3.0 that stays open answers the eight questions of `bench/open.py`. Version 3.2 writes 28.7 tokens per second
+with 8 GB, see [power and heat](#power-and-heat)
 ([mac-qwen4-v3.0.0.jsonl](../results/raw/mac-qwen4-v3.0.0.jsonl)):
 
 |   | limit | tokens per second | first token, s | memory | reported for the process | experts used per token | read per token | read per token, MB |
@@ -577,6 +591,37 @@ Version 3.1 reads long texts faster. The same text on one night, 3.0.1 and 3.1 w
 
 The speed of writing is the same: with the eight questions of `bench/open.py` 26.8 tokens per second with 8 GB and 15.1 with 4 GB, and 27.0 and
 14.9 with 3.0.1 ([large-open-v3.1.0.jsonl](../results/raw/large-open-v3.1.0.jsonl)).
+
+## Power and heat
+
+A MacBook Air has no fan, so what the processor draws makes it warm. With `--power auto` or `cool` the engine asks the 24 sensors of the chip once per
+second, reads from macOS how much energy its own threads have used, and chooses how many fast and slow cores the next passes get. It wants the hottest
+sensor at 58 °C (`auto`) or 52 °C (`cool`). It does not wait between the passes. A slow core needs about a third of the energy for the same work.
+
+Qwen4 35B read a text for two minutes, one token after the other as in an answer, with a limit of 8 GB, version 3.2 on battery
+([mac-power-v3.2.0.jsonl](../results/raw/mac-power-v3.2.0.jsonl), `bench/power.py`). Every mode began after a minute of rest:
+
+| `--power` | tokens per second, first 10 s | after one minute | on average | processor cores | energy per token | hottest sensor after one minute | hottest of all |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `auto` | 26.2 | 15 to 18 | 17.6 | 6.7 W | 0.38 J | 55 to 58 °C | 57.9 °C |
+| `cool` | 22.2 | 12 to 14 | 14.4 | 4.4 W | 0.31 J | 50 to 54 °C | 53.6 °C |
+| `full` | 32.4 | 29 to 30 | 30.3 | 12.9 W | 0.42 J | 75 to 76 °C | 75.7 °C |
+
+The eight questions of `bench/open.py`, one right after the other, with 1,120 tokens in all
+([mac-qwen4-v3.2.0.jsonl](../results/raw/mac-qwen4-v3.2.0.jsonl)). The modes ran in this order, so `cool` began on a hot chip:
+
+| `--power` | tokens per second | the first answer | first token, s |
+| --- | --- | --- | --- |
+| `auto` | 16.2 (13.3 to 26.5) | 26.5 | 0.8 |
+| `full` | 28.7 (25.4 to 30.7) | 27.9 | 0.7 |
+| `cool` | 11.0 (9.9 to 12.0) | 10.6 | 1.0 |
+
+* The answers are the same in all modes, bit for bit.
+* A chat answer mostly takes less than half a minute and is followed by a pause, so it is nearer to the first ten seconds. When the computer is warm already, or another program
+  works at the same time, less is left for the engine: with a second program computing all the time it was 9 tokens per second.
+* The watts are those of the processor cores in this process. Memory, disk and display are not in them.
+* On other computers, and where the sensors do not answer, `auto` goes by its own energy instead. Macs with a fan have not been measured.
+* The threads now let their cores sleep while they wait for each other. That alone saves 9% of the energy, at the same speed.
 
 ## Linux
 

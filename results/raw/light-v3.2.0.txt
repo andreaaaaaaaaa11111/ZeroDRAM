@@ -1,0 +1,22 @@
+Lighter copies, 2026-12-26, MacBook Air (M4, 16 GB). KL: divergence of the predicted probabilities from those of the original weight file, in
+nats per token. loss: of the text itself, original -> copy. same: how often both files find the same token most likely.
+
+Qwen4 35B, 17.8 GB. The first 512 tokens of six texts that no copy was chosen with, every third of them.
+
+15.4 GB, neutral:                                   KL 0.5508, loss 2.4261 -> 2.8737, same 0.723 | Italian 0.3794, English 0.8812, Python 0.5361, C++ 0.5002, Russian 0.3441, Chinese 0.6640
+15.4 GB, --for it,en,code,math:                     KL 0.5108, loss 2.4261 -> 2.7393, same 0.746 | Italian 0.3389, English 0.7929, Python 0.3833, C++ 0.1004, Russian 0.5582, Chinese 0.8915
+15.4 GB, for other parts of texts like these:       KL 0.1852, loss 2.4261 -> 2.4847, same 0.844 | Italian 0.0572, English 0.1893, Python 0.2229, C++ 0.0162, Russian 0.2151, Chinese 0.4108
+13.6 GB, for other parts of texts like these:       KL 0.3846, loss 2.4261 -> 2.5743, same 0.798 | Italian 0.1309, English 0.6234, Python 0.2857, C++ 0.0368, Russian 0.5581, Chinese 0.6729
+
+DeepSeek V4 Flash, 114.1 GB. The first 96 tokens of six texts without the first eight. A test with the 58% of the experts that were on the disk
+(they get 81% of the uses in the texts of the compressor), in the original as well as in the copies, so what is lost in all of them is not in these numbers.
+chosen: --for it,en,code,math.
+
+text                              114.1 GB                      85, chosen                      70, chosen                      60, chosen                      50, chosen                     70, neutral
+English 1     KL 0.000 same 100% loss 1.75    KL 0.133 same  90% loss 1.70    KL 0.335 same  84% loss 1.83    KL 0.603 same  80% loss 1.84    KL 0.993 same  67% loss 2.32    KL 0.291 same  86% loss 1.82
+English 2     KL 0.000 same 100% loss 4.62    KL 0.780 same  44% loss 5.14    KL 1.031 same  39% loss 5.36    KL 1.236 same  34% loss 5.58    KL 1.261 same  34% loss 5.62    KL 1.047 same  38% loss 5.39
+code 1        KL 0.000 same 100% loss 1.82    KL 0.189 same  89% loss 1.92    KL 0.456 same  85% loss 2.17    KL 0.685 same  82% loss 2.48    KL 0.770 same  72% loss 2.62    KL 0.436 same  85% loss 2.34
+code 2        KL 0.000 same 100% loss 1.56    KL 1.110 same  69% loss 2.26    KL 1.796 same  60% loss 3.06    KL 2.287 same  51% loss 3.58    KL 2.876 same  50% loss 4.01    KL 1.888 same  61% loss 3.24
+math          KL 0.000 same 100% loss 0.89    KL 0.105 same  85% loss 0.96    KL 0.251 same  86% loss 1.13    KL 0.514 same  75% loss 1.39    KL 0.982 same  67% loss 1.88    KL 0.252 same  81% loss 1.12
+Italian       KL 0.000 same 100% loss 2.92    KL 0.555 same  65% loss 3.18    KL 0.999 same  50% loss 3.38    KL 1.821 same  43% loss 3.96    KL 3.244 same  30% loss 5.06    KL 1.936 same  42% loss 4.21
+all           KL 0.000 same 100% loss 2.26    KL 0.479 same  74% loss 2.53    KL 0.811 same  67% loss 2.82    KL 1.191 same  61% loss 3.14    KL 1.688 same  53% loss 3.58    KL 0.975 same  66% loss 3.02

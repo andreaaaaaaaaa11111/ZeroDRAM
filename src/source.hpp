@@ -23,6 +23,7 @@ public:
         int64_t limit = 0;            // the most that may be here. 0: the whole file
         int64_t start = 0, begun = 0; // what every pass needs, and what is here of it. start 0: this is not known yet
         bool loading = false, checking = false, whole = false;
+        bool dry = false;  // nothing arrives at the moment. It tries again and again
         double speed = 0;  // bytes per second
         std::string error; // why it has stopped
 
@@ -126,13 +127,14 @@ private:
     std::deque<int> wanted, hoped;
     int rush = 0, calm = 0; // experts that a pass waits for, and workers with something else
     double rest = 0;        // until then only passes get something
+    bool dry = false;       // the last word of the network was a failure
     float unit = 1;
     bool front = false, loading = false, checking = false, whole = false, dead = false;
     int mended = 0;       // how often damage has been looked for
     int64_t seen = 0;     // checked bytes
     int64_t moved = 0;    // that have arrived
     uint64_t failures = 0, passes = 0;
-    std::string error;
+    std::string error, reason; // reason: why a pass did not get an expert
     std::deque<std::pair<double, int64_t>> times;
     std::atomic<bool> quit{false};
     std::mutex lock;

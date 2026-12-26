@@ -913,9 +913,9 @@ struct Hybrid : Branched {
                 }
                 const int i = (task - layers) / P, p = (task - layers) % P;
                 Early& e = early4[i];
-                for (int spin = 0; !e.ready.load(std::memory_order_acquire);)
-                    if (++spin < 5000)
-                        relax();
+                for (Moment moment; !e.ready.load(std::memory_order_acquire);)
+                    if (!moment.over())
+                        doze(e.ready, 0);
                     else
                         e.ready.wait(0, std::memory_order_acquire);
                 const Matrix& router = m.hybrid[size_t(l + i)].m[7]; // these weights stay in memory

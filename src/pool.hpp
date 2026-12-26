@@ -1,4 +1,4 @@
-// Threads that share the blocks of one job. They spin for a short time after a job, then they sleep.
+// Threads that share the blocks of one job. They wait for a short time after a job, then they sleep.
 //
 // The caller waits for blocks, not for threads: one that comes late, because another program has its core, costs
 // nothing. The cores of a computer can differ in speed. Every thread compares its time for a block with that of the
@@ -22,16 +22,15 @@ public:
                 int64_t seen = 0;
                 for (;;) {
                     int64_t e;
-                    int spin = 0;
-                    while ((e = epoch.load(std::memory_order_acquire)) == seen) {
-                        if (++spin < SPIN)
-                            relax();
+                    for (Moment moment; (e = epoch.load(std::memory_order_acquire)) == seen;) {
+                        if (!moment.over())
+                            doze(epoch, seen);
                         else
                             epoch.wait(seen, std::memory_order_acquire);
                     }
                     seen = e;
                     if (stop) return;
-                    Power::follow();
+                    Power::follow(i);
                     judge(own[size_t(i)]);
                     drain(i);
                 }
@@ -58,6 +57,7 @@ public:
             for (int b = 0; b < blocks; b++) f(b, 0);
             return;
         }
+        Power::look();
         const int64_t e = epoch.load(std::memory_order_relaxed) + 1;
         job = &f;
         several.store(small, std::memory_order_relaxed);
@@ -66,9 +66,10 @@ public:
         epoch.store(e, std::memory_order_release);
         epoch.notify_all();
         drain(0);
-        for (int v, spin = 0; (v = done.load(std::memory_order_acquire)) != blocks;) {
-            if (++spin < SPIN) {
-                relax();
+        Moment moment;
+        for (int v; (v = done.load(std::memory_order_acquire)) != blocks;) {
+            if (!moment.over()) {
+                doze(done, v);
                 continue;
             }
             tired = true;
@@ -79,7 +80,6 @@ public:
     }
 
 private:
-    static constexpr int SPIN = 20000;
     static constexpr float SLOW = 1.35f, SHARE = .7f; // both measured
 
     // The time for a block in the last job of a thread, with the number of that job (its last 8 bits), in one word.

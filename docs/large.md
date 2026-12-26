@@ -36,7 +36,8 @@ What is left is a buffer for experts.
   next three layers are asked early, with the state of now. For the next layer they name nine of ten experts correctly, three layers ahead
   eight of ten. These are read while the processor still works on the layers before, the surest first, and those that will hardly
   count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides. The states of Qwen4
-  change faster. There the forecast is for one layer, and the engine adds what its last forecasts have missed on average.
+  change faster. The forecasts learn while they are used: every layer remembers by how much its last ones were wrong, corrects the
+  next ones, and reads only those experts early that are sure enough. With 4 GB Qwen4 so reads 14% less, in the same time.
 * **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
   the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
   uses, so the first answer of a new process is not slower than the later ones.
@@ -100,6 +101,43 @@ time, even with a temperature of 0. That is why the option is off unless somebod
 Without `--memory`, a file that is larger than half of the memory of the computer gets a limit of that half. `--memory 0` maps the file
 and leaves everything to the system.
 
+## Lighter copies
+
+`zerodram get MODEL --light MB` makes a smaller file of a model with experts, on this computer, without a GPU, without samples of texts and
+without the room for the original. `zerodram light MODEL COPY --size MB` does the same with a file that is there. The copy is an ordinary
+weight file with all experts. Unlike a part of a file, it needs no network.
+
+* **Only experts change.** Their weights are rounded again, with a step that is 1.5 to 8 times as large, and are then packed without
+  a further loss. What every token uses stays as it is.
+* **Not all of them in the same way.** An expert that is used often, or that has few bits already, suffers more from a larger step. The
+  program knows from measurements with real experts what a step costs and what it saves, and distributes the steps so that the sum of the
+  harm is as small as it can be for the size.
+* **`--for it,en,code`** says what the copy is for. Then an expert counts by how much texts of these kinds use it. 40% of its weight in this
+  choice always comes from all kinds together, so that the model does not forget the rest. What this computer has done with the model
+  so far (see `MODEL.uses` above) counts like one more kind.
+* **It keeps up with the network.** One expert after the other arrives, is checked, rounded, packed and written. A quick core rounds 510 million
+  weights per second, an expert of DeepSeek V4 in 0.04 s, so two slow ones are enough and the computer stays cool. After an interruption it
+  goes on. All computers make the same file, byte for byte.
+
+**This costs quality, more than one would think.** The files of our list are close to the limit already, with two to three bits per weight.
+Measured against them, on texts that no copy was chosen with ([light-v3.2.0.txt](../results/raw/light-v3.2.0.txt)):
+
+| copy | size | divergence | same first word |
+| --- | --- | --- | --- |
+| Qwen4 35B | 15.4 instead of 17.8 GB | 0.55 | 72% |
+| the same, `--for it,en,code,math` | 15.4 GB | 0.51 | 75% |
+| the same, for other parts of texts like these | 15.4 GB | 0.19 | 84% |
+| DeepSeek V4 Flash, `--for it,en,code,math` | 85 instead of 114 GB | 0.48 | 74% |
+| the same | 70 GB | 0.81 | 67% |
+| the same | 60 GB | 1.19 | 61% |
+
+The numbers of V4 come from a smaller test, with those of its experts that were on our disk. The Italian text suffers more than the average, and
+mathematics less. A choice for one's own texts helps a lot if the later texts are like them, and little on a new subject. So the program does not offer such
+copies by itself. Who has little room gets more from a smaller model.
+
+**One copy costs nothing:** with `--light 104000` no weight of DeepSeek V4 is rounded. Its experts are only packed better, in 104 instead of 114 GB,
+and all answers are the same, bit for bit. The page offers this one. It also saves a tenth of what has to come from the disk.
+
 ## On a GPU
 
 `--gpu` runs all products and the conversations of Qwen3-30B-A3B, Nemotron and DeepSeek-R1 on an NVIDIA GPU. The library for it
@@ -125,6 +163,8 @@ nothing travels that is large. The memory of the GPU is a second home for expert
   and at most four go there after a token. In a simulation with real texts both together read as little from the disk as a single memory of
   the same size.
 * The results are added in the same order as always. So the GPU changes the speed and not a single bit of the answer.
+
+How fast it is: [results.md](results.md#deepseek-v4-flash).
 
 ## How the file is made
 

@@ -74,6 +74,9 @@ class Shelf(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         try:
             for i in range(0, len(body), 65536):
+                if self.way == 'dead':
+                    self.close_connection = True
+                    return
                 self.wfile.write(body[i:i + 65536])
                 if self.delay:
                     time.sleep(self.delay)
@@ -82,6 +85,25 @@ class Shelf(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+def outage(self, words, seconds=16):
+    """`zerodram get` while the network is away for some time, after a third of the file."""
+    Shelf.asked, Shelf.delay = [], .02
+    size = len(Shelf.files[words[0]])
+    p = subprocess.Popen([PROGRAM, 'get', *map(str, words)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+    try:
+        end = time.time() + 60
+        while sum(b - a for a, b in list(Shelf.asked)) < size / 3 and p.poll() is None and time.time() < end:
+            time.sleep(.01)
+        Shelf.way, Shelf.delay = 'dead', 0
+        time.sleep(seconds)
+        going = p.poll() is None
+        Shelf.way = ''
+        words = p.communicate(timeout=60)[1]
+    finally:
+        p.kill()
+    self.assertEqual((going, p.returncode), (True, 0), words)
 
 
 class Source(unittest.TestCase):
@@ -245,6 +267,11 @@ class Source(unittest.TestCase):
             error, change = (np.median(largest_error(got[0], x)) for x in (want, whole))
             self.assertLess(error, .06, name)
             self.assertGreater(change, 5 * error, name)
+
+    def test_outage(self):
+        """The network is away for longer than a program waits that has not got anything yet."""
+        outage(self, ['large'])
+        self.assertEqual((self.models / 'large.zdram').read_bytes(), Shelf.files['large'])
 
     def test_network(self):
         texts = [tokens(2 + i, n) for i, n in enumerate((60, 25, 80, 80))]

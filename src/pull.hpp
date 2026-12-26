@@ -6,6 +6,10 @@
 
 namespace zd {
 struct Pull {
+    // Failures in a row until it gives up: at the beginning, and later, when a network that comes back after some minutes is all
+    // that is missing.
+    static constexpr int TRIES = 6, PATIENT = 120;
+
     std::string url;
     int64_t bytes; // of the whole file. If the server has another size, it is another file
 
