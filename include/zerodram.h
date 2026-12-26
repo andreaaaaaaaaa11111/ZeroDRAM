@@ -64,7 +64,7 @@ int zd_rough(zd_model*, float share);
 
 /* How much power the engine draws, for the whole process and with the same results. ZD_FULL, as at the beginning: the fast cores
    of the computer. ZD_COOL: on a Mac with an Apple chip its threads work in a lower class, on slow cores or at a lower clock.
-   A token takes longer and costs a third to two thirds of the energy. ZD_AUTO: full power until the case of a notebook would
+   A token takes longer and costs 40 to 75 % of the energy. ZD_AUTO: full power until the case of a notebook would
    get warm, then the lower class until it has cooled down, and also while the system reports heat or saves energy.
    Returns whether the lower class is in use. Another number than these three changes nothing. */
 enum { ZD_FULL = 0, ZD_AUTO = 1, ZD_COOL = 2 };

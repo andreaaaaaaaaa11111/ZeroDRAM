@@ -59,7 +59,7 @@ MODEL             a weight file, or the name of a model that was downloaded with
                   more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
                   Japanese and Korean, ar other ones, code, math
 --power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
-                  lower clock: slower, with a third to three quarters of the energy) or auto (full until the
+                  lower clock: slower, with 40 to 75% of the energy) or auto (full until the
                   computer would get warm, then cool for a while). The answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)

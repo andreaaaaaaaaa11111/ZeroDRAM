@@ -2,7 +2,7 @@
 //
 // Somebody waits for the answer, so the threads of the engine ask the system for the fast cores. On a Mac with an Apple chip
 // these draw about 15 watts together, and a notebook without a fan is hot after a minute or two. In a lower class the system
-// uses the slow cores or a lower clock: a token takes longer, but costs between a third and two thirds of the energy. The
+// uses the slow cores or a lower clock: a token takes longer, but costs 40 to 75 % of the energy. The
 // results are the same, and the engine can change between two passes.
 //
 // ZD_AUTO: full power as long as the computer stays cool. A notebook takes in some heat before one feels it. So there is an

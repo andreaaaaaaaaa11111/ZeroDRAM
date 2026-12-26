@@ -226,7 +226,7 @@ class Light(unittest.TestCase):
                 Shelf.delay = .004
                 with subprocess.Popen([PROGRAM, 'get', name, '--light', str(size)], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                     try:
-                        p.wait(.25 + .05 * n)
+                        p.wait(.25 * 1.12**n)  # a busy computer gets more time
                     except subprocess.TimeoutExpired:
                         p.send_signal(signal.SIGKILL if n % 2 else signal.SIGINT)
                         times += 1

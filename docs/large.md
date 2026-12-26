@@ -40,6 +40,12 @@ What is left is a buffer for experts.
 * **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
   the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
   uses, so the first answer of a new process is not slower than the later ones.
+* **What this computer uses.** The program also remembers how often it has used every expert itself, in a small file next to the model
+  (`MODEL.uses`, one number for each expert, no text, readable only for you). After some hundred tokens this counts more than what
+  the model says, and old uses fade: after 30,000 tokens they count half. So the experts for your subjects are the ones that come first
+  after the start, and the ones that stay if only a part of the model is on the disk. With 8 GB and Qwen4 the first answer to an
+  Italian text began after 0.96 instead of 1.30 seconds, to a program after 0.95 instead of 1.31, and to an English one after 0.81 instead of
+  0.83. With 5 GB there is no room for a head start, and it makes no difference.
 * **Conversations come first.** A pass reads all of a conversation, but only a few experts. So every 32 tokens take their memory from the
   experts that are used least. Only when these have the least that they can work with, the rest of a conversation goes to the
   encrypted temporary file, as always with small models. DeepSeek V4 and Qwen4 change their states with every token, so they keep them

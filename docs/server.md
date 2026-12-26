@@ -38,7 +38,8 @@ zerodram get deepseek-v4-flash --disk 90000      # at most 90 GB of its 114 GB s
 zerodram chat deepseek-v4-flash
 ```
 
-The experts that are used least make room for those that are needed now. Without `--disk` this happens if the disk cannot take the whole file,
+The same command makes a complete file smaller: the experts that this computer uses least leave the disk. In the page it is the button with
+the sliders next to a model. The experts that are used least make room for those that are needed now. Without `--disk` this happens if the disk cannot take the whole file,
 but at least three quarters of it; then 10 GB of the disk stay free. How slow this is depends on the network and on how much is missing:
 [results](results.md#a-part-of-the-file). `zerodram get` without `--disk` completes the file later.
 
@@ -86,6 +87,12 @@ panel of the engine if it fits. All of it happens on the page, without another m
 * **Limits while it runs.** One slider sets the memory limit, from the smallest that is possible to all of the computer. The answers stay
   the same, only the speed changes. For models with experts a second one goes from precise to fast (`--prefer`, or `--skip` if all weights are on a GPU). The longest conversation
   can be changed below. The model is opened again for that, which takes a second or two.
+* **Power.** On a Mac with an Apple chip the panel also sets how much power the engine draws: *full*, *cool*, or *automatic* as in the app
+  on a notebook. Cool puts the threads on the slow cores or at a lower clock. Automatic keeps an account of the energy that goes into the
+  case: a short answer comes at full speed, and before the computer gets warm the engine goes on more slowly. The answers are the same.
+  [What it changes](results.md#power-and-heat).
+* **Preview.** A block of code with a page in HTML or a picture in SVG has a button that shows it. It runs in a frame without a network, without
+  the conversations and without access to the rest of the page.
 * **Several answers at once.** ×2 to ×4 answers to the same question share every pass over the weights and the memory of the question, so
   they take much less time than one after another. The arrows below an answer show them.
 * **Branches.** Another answer or an edited question starts a new branch, and the old one stays. The engine keeps what both have in common.
@@ -160,10 +167,11 @@ And there is the engine itself:
 | --- | --- |
 | `GET /health` | memory, sessions and work of the engine. In `memory`, `process` is what the process takes now, and `returned` what the engine has given back of its buffer because other programs needed it |
 | `GET /engine` | the same, with the model and the settings. `context`: the longest conversation in tokens, `longest`: the longest that the model and the memory allow |
-| `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `prefer`, `skip`, `threads`, `context`. The answer is that of `GET /engine` |
+| `POST /engine` | changes any of `model` (a file of the folder), `memory` in bytes (0: automatic), `prefer`, `skip`, `threads`, `context`, `power` (`full`, `auto`, `cool`). The answer is that of `GET /engine` |
 | `GET /engine/models` | the weight files in the folder |
-| `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are |
-| `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, `{"stop": …}` stops it, `{"remove": "qwen3-30b.zdram"}` deletes the file |
+| `GET /library` | the models that can be downloaded, the folder, its free space, and how far the downloads are. `copy`: this is a lighter copy with so many bytes, and `kinds` is what it is for |
+| `POST /library` | `{"get": "qwen3-30b"}` begins a download or goes on with it, with `"disk"` at most so many bytes stay on the disk. `{"light": "deepseek-v4-flash", "bytes": 70000000000, "kinds": ["it", "code"]}` makes a lighter copy. `{"stop": …}` stops both, `{"remove": "qwen3-30b.zdram"}` deletes the file |
+| `GET /view` | the empty frame for previews |
 | `POST /read` | the text of the document or picture in the body. The header `X-Name` has the name of the file, encoded as in an address. The answer is a line of JSON for each page, as soon as it is read: `{"page": 1, "pages": 3, "text": "…", "seen": true}`, with `seen` if the text was recognised in a picture |
 | `POST /engine/tokens` | how many tokens texts have: `{"texts": ["…", "…"]}` gives `{"tokens": [12, 7]}`. With `messages`, as for a chat, also `prompt_tokens`, the whole conversation as the model gets it |
 | `GET /engine/experts` | one byte for each expert, layer by layer. The highest bit: in memory. The others: how many passes used it, modulo 128 |
