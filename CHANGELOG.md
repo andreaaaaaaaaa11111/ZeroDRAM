@@ -19,6 +19,7 @@ format with a message.
 * **Forecasts learn from their errors with all models that have experts**, now also with Qwen3-30B and gpt-oss. gpt-oss then
   reads 46% less from the disk with 8 GB and 31% less with 6 GB. Its answers come 4 to 6% faster. Qwen3-30B has not been measured again.
 * `bench/open.py --pause` waits between the questions, so a computer without a fan does not get hot.
+* Corrected: if a lighter copy was interrupted between its last byte and its new name, the program crashed when it should go on.
 
 ## 3.2.0
 

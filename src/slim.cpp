@@ -195,7 +195,7 @@ bool Slim::ready(const std::string& path, Now& out) {
 }
 
 Slim::Slim(const std::string& p, const std::string& whole_file, const std::string& url, int64_t bytes, const Wish& w)
-    : path(p), pull{url, bytes}, wish(w) {
+    : path(p), pull{url, bytes}, wish(w), times(1, {clock(), 0}) {
     const std::string name = place(path);
     struct Guard {
         Slim* s;
@@ -242,7 +242,6 @@ Slim::Slim(const std::string& p, const std::string& whole_file, const std::strin
         if (f >= 0) fcntl(f, F_NOCACHE, 1);
 #endif
     if (cache) cache->load(false);
-    times.assign(1, {clock(), 0});
     guard.s = nullptr;
     thread = std::thread([this] { run(); });
 }
