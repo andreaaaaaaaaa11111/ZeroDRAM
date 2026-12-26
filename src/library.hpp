@@ -36,7 +36,8 @@ public:
     ~Library(); // stops the downloads. What has arrived stays, and the next time goes on from there
 
     // Begins a download, or goes on with it. disk: at most so many bytes of the file stay on the disk. 0: all of them, or as
-    // many as there is room for. Throws std::invalid_argument if there is no such model.
+    // many as there is room for. With a limit, a complete file loses the experts that are used least; nobody may have it
+    // open. Throws std::invalid_argument if there is no such model.
     void get(const std::string& id, int64_t disk = 0);
     void stop(const std::string& id);
     // Deletes a weight file, or the part of it that has arrived. file: without the folder

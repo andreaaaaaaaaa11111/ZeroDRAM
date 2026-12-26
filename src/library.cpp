@@ -1,5 +1,6 @@
 // The list, and where its files are. source.cpp does the downloads.
 #include "library.hpp"
+#include "habits.hpp"
 #include "json.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -86,6 +87,7 @@ Library::Library(std::string f) : folder(std::move(f)) {
             if (v.type == Json::TEXT || v.type == Json::NUMBER)
                 o.card += (o.card.empty() ? "" : ",") + quote(x.keys[i]) + ":" + (v.type == Json::TEXT ? quote(v.text) : s);
         }
+        Source::recover(folder + "/" + o.file, o.bytes);
         offers.push_back(std::move(o));
     }
 }
@@ -104,10 +106,15 @@ void Library::get(const std::string& id, int64_t disk) {
     const Offer* const o = find(id);
     if (!o) throw std::invalid_argument("there is no model with the name " + id);
     const std::string path = folder + "/" + o->file;
-    if (size_of(path) == o->bytes) return;
+    const bool whole = size_of(path) == o->bytes;
     std::lock_guard<std::mutex> g(lock);
     errors.erase(o->file);
+    if (whole && (!disk || disk >= o->bytes)) return;
     try {
+        if (whole) {
+            jobs[o->file] = Source::shrink(path, o->url, o->bytes, o->sha, disk);
+            return;
+        }
         make_folder(folder);
         Source::Now before;
         const int64_t done = Source::look(path, before) ? before.done : 0, room = free_bytes(folder);
@@ -146,19 +153,21 @@ void Library::remove(const std::string& file) {
     const std::string path = folder + "/" + file;
     Source::discard(path);
     const bool a = !unlink(path.c_str()), b = !unlink((path + ".part").c_str());
+    unlink(Habits::place(path).c_str());
     if (!a && !b) throw std::invalid_argument("there is no such file, or it cannot be deleted");
 }
 
 Library::Now Library::now(const Offer& o) {
     const std::string path = folder + "/" + o.file;
     Now n;
+    std::lock_guard<std::mutex> g(lock);
     if (size_of(path) == o.bytes) {
         n.state = HERE;
         n.done = o.bytes;
         n.ready = true;
+        if (const auto it = errors.find(o.file); it != errors.end()) n.error = it->second; // it could not get smaller
         return n;
     }
-    std::lock_guard<std::mutex> g(lock);
     if (Source::Now s; Source::look(path, s)) {
         n.done = s.done;
         n.speed = s.loading ? s.speed : 0;

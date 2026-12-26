@@ -12,18 +12,13 @@
 #include <thread>
 #include <vector>
 #include "port.hpp"
-#if defined(__APPLE__)
-#include <pthread/qos.h>
-#endif
+#include "power.hpp"
 namespace zd {
 class Pool {
 public:
     explicit Pool(int n) : own(size_t(n)) {
         for (int i = 1; i < n; i++)
             workers.emplace_back([this, i] {
-#if defined(__APPLE__)
-                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#endif
                 int64_t seen = 0;
                 for (;;) {
                     int64_t e;
@@ -36,6 +31,7 @@ public:
                     }
                     seen = e;
                     if (stop) return;
+                    Power::follow();
                     judge(own[size_t(i)]);
                     drain(i);
                 }

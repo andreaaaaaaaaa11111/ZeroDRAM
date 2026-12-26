@@ -489,6 +489,34 @@ class Engine(Tools):
                     with zd.Model(path, 1 + i, zd.DISK, limit) as b:
                         self.history(np.random.default_rng(200 + 10 * seed + i), a, b)
 
+    def test_power(self):
+        """With less power the results stay the same. By itself the engine changes when it has used much energy, and again after
+        a pause."""
+        warm, apple = zd.core.library().zd_warm, sys.platform == 'darwin' and platform.machine() == 'arm64'
+        self.addCleanup(zd.power, 'full')
+        ids, want = tokens(9, 60), set()
+        with zd.Model(self.model('large', seed=60, **synthetic.SHAPES[2]), 4, memory=1) as m, m.session(100) as s:
+
+            def low(joules=0):
+                warm(joules)
+                time.sleep(.25)
+                s.rewind(0)
+                want.add(s.append(ids[:-4]).tobytes() + b''.join(s.append([i]).tobytes() for i in ids[-4:]))
+                self.assertEqual(len(want), 1)
+                return zd.power()
+
+            self.assertFalse(low())
+            for mode, expected in (('cool', apple), ('full', False), ('cool', apple)):
+                zd.power(mode)
+                self.assertEqual(low(), expected)
+            zd.power('auto')
+            at_rest = low(-1e6)  # True if the system is hot or saves energy
+            self.assertEqual(low(150), at_rest)
+            self.assertEqual([low(150), low()], [apple, apple])
+            self.assertEqual(low(-150), at_rest)
+            with self.assertRaises(ValueError):
+                zd.power('much')
+
     def test_pressure(self):
         """When the system needs memory, the buffer for experts gets smaller, down to what a pass needs. Later it grows
         again. The results stay the same."""

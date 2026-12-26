@@ -7,9 +7,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <utility>
-#if defined(__APPLE__)
-#include <pthread/qos.h>
-#endif
 
 namespace zd {
 static std::atomic<int64_t> feigned{0}, passed{0}; // see zd_press
@@ -25,10 +22,10 @@ struct Store::Desk {
 
 Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int perLayer, size_t size, size_t least,
              size_t views, size_t rows, std::function<bool(int, const uint8_t*, size_t)> test, std::shared_ptr<Source> origin,
-             const Tight::Form* packed)
+             const Tight::Form* packed, std::unique_ptr<Habits> own)
     : source(std::move(origin)), file(fd), base(packed ? nullptr : mapped), view(packed ? mapped : nullptr), files(f),
       form(packed ? new Tight::Form(*packed) : nullptr), layer(perLayer), entry(size_t(count)), check(std::move(test)),
-      use(size_t(count)) {
+      use(size_t(count)), habits(std::move(own)) {
     if (!size) return;
     size_t sum = 0;
     for (int i = 0; i < count; i++) {
@@ -53,11 +50,15 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
         if (!base) Map::renew(place(int(i)), width * size_t(PAGE));
         idle.push_back(int(i));
     }
-    std::vector<float> worth(entry.size());
-    for (int i = 0; i < count; i++)
-        worth[size_t(i)] = std::exp2(float(files[i].often()) / 1024) / float(entry[size_t(i)].size);
     rate.resize(entry.size());
-    for (int i = 0; i < count; i++) rate[size_t(i)] = files[i].often() ? std::exp2(float(files[i].often() - 16383) / 1024) : 0;
+    std::vector<float> worth(entry.size());
+    for (int i = 0; i < count; i++) {
+        float& r = rate[size_t(i)];
+        r = files[i].usual();
+        if (habits) r = habits->share(i, r);
+        worth[size_t(i)] = r / float(entry[size_t(i)].size);
+        use.add(i, FIRST * r);
+    }
     usual.resize(size_t(count));
     std::iota(usual.begin(), usual.end(), 0);
     std::stable_sort(usual.begin(), usual.end(), [&](int a, int b) { return worth[size_t(a)] > worth[size_t(b)]; });
@@ -69,6 +70,7 @@ Store::Store(int fd, const uint8_t* mapped, const ExpertFile* f, int count, int 
 }
 
 Store::~Store() {
+    if (habits) habits->save();
     {
         std::lock_guard<std::mutex> g(lock);
         stop = true;
@@ -81,6 +83,8 @@ Store::~Store() {
 }
 
 void Store::plan(const int* expert, const int* rows, int count, const uint8_t* rough) {
+    if (habits)
+        for (int i = 0; i < count; i++) habits->add(expert[i], rows ? float(rows[i]) : 1.f);
     if (!buffer.n) {
         std::lock_guard<std::mutex> g(lock);
         for (int i = 0; i < count; i++) {
@@ -218,6 +222,7 @@ void Store::drop(int id, bool more) {
 }
 
 void Store::clear(int tokens, bool more) {
+    if (habits) habits->pass(tokens);
     if (!buffer.n) return;
     if (source) source->clear(tokens);
     std::lock_guard<std::mutex> g(lock);
@@ -851,9 +856,6 @@ bool Store::next(int& id, bool& extra) {
 }
 
 void Store::read(Desk& own) {
-#ifdef __APPLE__
-    if (form) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); // it computes, too
-#endif
     std::unique_lock<std::mutex> g(lock);
     for (;;) {
         int id = -1;
@@ -864,6 +866,7 @@ void Store::read(Desk& own) {
                 loosen(g);
                 const bool found = next(id, extra);
                 if (found) entry[size_t(id)].state = COMING;
+                if (found) Power::follow();
                 if (found && (base || form)) {
                     Entry& e = entry[size_t(id)];
                     // One that no pass has asked for comes completely.

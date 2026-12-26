@@ -1003,7 +1003,8 @@ void zd_model::open(const char* path, int64_t memory, bool graphics) {
         store.reset(new Store(copy, whole ? base : distant.p, expert, int(h.layers * each1), int(each1), whole ? 0 : buffer,
                               Store::least(size_t(largest), threads, size_t(packed)), windows, rows,
                               [this](int e, const uint8_t* p, size_t n) { return sound(e, p, int64_t(n)); }, std::move(source),
-                              h.storage ? &form : nullptr));
+                              h.storage ? &form : nullptr,
+                              flags & ZD_LEARN ? std::make_unique<Habits>(path, h.bytes, size_t(h.layers * each1)) : nullptr));
     }
     // The feed closes it.
     if (!whole) {
@@ -1046,7 +1047,7 @@ const char* zd_error(void) { return message.c_str(); }
 zd_model* open_model(const char* path, int threads, int flags, int64_t memory, int talks, int gpu, int64_t gpu_memory) {
     zd_model* out = nullptr;
     guard([&] {
-        need(path && threads >= 0 && threads <= 64 && !(flags & ~31) && memory >= 0 && gpu_memory >= 0,
+        need(path && threads >= 0 && threads <= 64 && !(flags & ~63) && memory >= 0 && gpu_memory >= 0,
              "invalid arguments");
         need(gpu < 0 || !(flags & ZD_DISK), "conversations cannot be on the disk and on a GPU");
         std::unique_ptr<zd_model> m(new zd_model);

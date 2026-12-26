@@ -36,6 +36,12 @@ public:
     // FILE.part for `path`, new or with what has arrived before. A limit of 0: the disk gets the whole file.
     static std::shared_ptr<Source> make(const std::string& path, const std::string& url, int64_t bytes, const std::string& sha,
                                         int64_t limit);
+    // A complete file becomes such a part with a limit: the experts that are used least leave the disk, and come back from the
+    // network when they are needed. Nobody may have it open.
+    static std::shared_ptr<Source> shrink(const std::string& path, const std::string& url, int64_t bytes, const std::string& sha,
+                                          int64_t limit);
+    // Finishes this if the computer has stopped in the middle of it.
+    static void recover(const std::string& path, int64_t bytes);
     // The same for a file that has begun to arrive, or null.
     static std::shared_ptr<Source> of(const std::string& path);
     // What is there of such a file. False: nothing.
@@ -87,6 +93,8 @@ private:
 
     void want(int e);
     void lose(int e);
+    void keep(int64_t most);
+    bool tight() const;
     void study();
     bool gap(int64_t from, int64_t to, int64_t most, Task& t) const;
     bool room(int64_t units, bool others);

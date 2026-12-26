@@ -6,6 +6,8 @@
 //   ZeroDRAM --picture FILE.png [SCRIPT [WIDTH HEIGHT]]   for tests: starts everything, runs a script in the page (or takes its
 //                                 text), writes the result, saves a picture and ends
 #import <Cocoa/Cocoa.h>
+#import <IOKit/ps/IOPSKeys.h>
+#import <IOKit/ps/IOPowerSources.h>
 #import <WebKit/WebKit.h>
 
 #include <arpa/inet.h>
@@ -19,6 +21,18 @@ constexpr int FIRST = 47381, PORTS = 40; // the chats belong to the address of t
 NSString* words(NSString* english, NSString* italian) {
     static const bool it = [NSLocale.preferredLanguages.firstObject hasPrefix:@"it"];
     return it ? italian : english;
+}
+
+bool portable() { // has this computer a battery?
+    const CFTypeRef all = IOPSCopyPowerSourcesInfo();
+    if (!all) return false;
+    bool yes = false;
+    for (id one in (NSArray*)CFBridgingRelease(IOPSCopyPowerSourcesList(all))) {
+        NSDictionary* const what = (__bridge NSDictionary*)IOPSGetPowerSourceDescription(all, (__bridge CFTypeRef)one);
+        yes |= [what[@kIOPSTypeKey] isEqual:@kIOPSInternalBatteryType];
+    }
+    CFRelease(all);
+    return yes;
 }
 
 bool vacant(int port) {
@@ -120,7 +134,7 @@ int icon(NSString* folder) {
 
     task = [NSTask new];
     task.executableURL = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/zerodram"];
-    task.arguments = @[@"serve", @"--tied", @"--port", @(port).stringValue];
+    task.arguments = @[@"serve", @"--tied", @"--port", @(port).stringValue, @"--power", portable() ? @"auto" : @"full"];
     NSMutableDictionary* const all = [NSProcessInfo.processInfo.environment mutableCopy];
     all[@"ZERODRAM_KEY"] = key;
     task.environment = all;

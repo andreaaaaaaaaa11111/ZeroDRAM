@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-NEON, SCALAR, FAULT, DISK, LOCAL = 1, 2, 4, 8, 16  # flags of Model
+NEON, SCALAR, FAULT, DISK, LOCAL, LEARN = 1, 2, 4, 8, 16, 32  # flags of Model
 
 
 class Error(RuntimeError):
@@ -24,15 +24,15 @@ class Lane(C.Structure):
 
 
 # The functions of include/zerodram.h without zd_: result, then arguments.
-# p pointer, i int, l int64, f float, s string, - nothing
+# p pointer, i int, l int64, f float, d double, s string, - nothing
 FUNCTIONS = dict(
     error='s', open='psiil', open_gpu='psiilil', close='-p', skip='ipf', prefer='ipf', rough='ipf', info='ipp', tier='sp', names='ippp',
     note='sp', stats='ipp', moved='lp',
     session_open='ppi', session_close='-p', fork='pp', length='ip', size='lp', filed='lp', truncate='ipi',
     append='ippiipp', run='ipi', run_tree='ippi', keep='ippi', select='ippiiipp', scores='ippip', guess='ipplipp', export_kv='ipiip',
     encode='lpslipl', decode='lpplpl', chat='lpppipl',
-    unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', tight='llliiplpl', checksum='upl', press='-ll', round='-piipppip')
-KINDS = {'p': C.c_void_p, 'i': C.c_int, 'u': C.c_uint32, 'l': C.c_int64, 'f': C.c_float, 's': C.c_char_p, '-': None}
+    unfold='ipiip', pack='lpiiiipppilppp', blocks='lppiipilpp', tight='llliiplpl', checksum='upl', press='-ll', power='ii', warm='-d', round='-piipppip')
+KINDS = {'p': C.c_void_p, 'i': C.c_int, 'u': C.c_uint32, 'l': C.c_int64, 'f': C.c_float, 'd': C.c_double, 's': C.c_char_p, '-': None}
 
 _library = None
 
@@ -60,6 +60,12 @@ def check(status):
     if status:
         message = last_error()
         raise (Cancelled if message == 'cancelled' else Error)(message)
+
+
+def power(mode=None):
+    """How much power the engine draws in this process: 'full' as at the beginning, 'cool' or 'auto', see zd_power in
+    zerodram.h. The results stay the same. Returns whether it works with less power now."""
+    return bool(library().zd_power(-1 if mode is None else ('full', 'auto', 'cool').index(mode)))
 
 
 class Cancel:

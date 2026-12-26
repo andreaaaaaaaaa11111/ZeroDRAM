@@ -2,6 +2,7 @@
 #include "source.hpp"
 #include "child.hpp"
 #include "experts.hpp"
+#include "habits.hpp"
 #include "sha.hpp"
 #include <algorithm>
 #include <bit>
@@ -15,13 +16,14 @@
 #include <numeric>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace zd {
 namespace {
 constexpr int TRIES = 6, URGENT = 5;       // without any progress, and if a pass waits
 constexpr int64_t RUN = 1024;              // units that one worker gets
-constexpr float USUAL = 300, HALF = 2000;  // tokens: weight of the usual uses, and after so many a use counts half
+constexpr float HALF = 2000, MOST = 3000;  // tokens: after so many a use counts half, and the weight of all earlier ones
 constexpr char MAGIC[8] = {'Z', 'D', 'P', 'A', 'R', 'T', '0', '1'};
 
 // The last unit of FILE.part. The map lies before it, and before that the file with zeros up to a whole unit.
@@ -62,6 +64,19 @@ void put(int file, const char* p, int64_t n, int64_t at) {
     }
 }
 
+// How many experts a file has, and where their table is.
+std::pair<int64_t, int64_t> outline(int file, int64_t bytes) {
+    Header h;
+    const bool good = pread(file, &h, sizeof h, 0) == ssize_t(sizeof h) && !std::memcmp(h.magic, "ZDARBOR", 8) && h.bytes == bytes;
+    const bool large = good && h.kind >= 2 && h.experts > 0;
+    const int64_t n = large && h.layers > 0 && h.layers <= 128 && h.experts <= 1024 ? h.layers * (h.experts + (h.kind >= 3)) : 0;
+    if (!good || (large && (!n || h.expert < HEAD || h.expert > bytes - n * int64_t(sizeof(ExpertFile)))))
+        throw std::runtime_error("this is not a weight file");
+    return {n, h.expert};
+}
+
+const char* const TIGHT = "the limit for the disk is too small for this model";
+
 std::mutex shelf;
 std::map<std::string, std::weak_ptr<Source>>& all() {
     static std::map<std::string, std::weak_ptr<Source>> m;
@@ -80,7 +95,7 @@ std::shared_ptr<Source> Source::make(const std::string& path, const std::string&
     if (auto s = find(path)) {
         std::lock_guard<std::mutex> k(s->lock);
         if (!s->dead) {
-            s->limit = limit;
+            s->keep(limit);
             return s;
         }
         flock(s->file, LOCK_UN);
@@ -88,6 +103,63 @@ std::shared_ptr<Source> Source::make(const std::string& path, const std::string&
     std::shared_ptr<Source> s(new Source(path, &url, bytes, sha, limit, false));
     all()[path] = s;
     return s;
+}
+
+std::shared_ptr<Source> Source::shrink(const std::string& path, const std::string& url, int64_t bytes, const std::string& sha,
+                                       int64_t limit) {
+    // The map and the end are added first. The new name comes last, so that the file is always one or the other.
+    const int64_t units = up(bytes) / UNIT, wide = up((units + 7) / 8);
+    std::string more(size_t(up(bytes) - bytes + wide + UNIT), '\0');
+    char* const map = more.data() + (up(bytes) - bytes);
+    std::memset(map, 255, size_t(units / 8));
+    if (units % 8) map[units / 8] = char((1 << (units % 8)) - 1);
+    Tail t{};
+    if (url.size() >= sizeof t.url || sha.size() != 64) throw std::runtime_error("this model cannot be downloaded");
+    std::memcpy(t.magic, MAGIC, 8);
+    t.bytes = bytes;
+    t.limit = limit;
+    std::memcpy(t.sha, sha.c_str(), 65);
+    std::memcpy(t.url, url.c_str(), url.size());
+    std::memcpy(map + wide, &t, sizeof t);
+    const int file = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (file < 0) throw std::runtime_error("cannot write to " + path);
+    try {
+        struct stat s;
+        if (fstat(file, &s) || s.st_size != bytes) throw std::runtime_error("this is not the whole file: " + path);
+        const auto [n, table] = outline(file, bytes);
+        std::vector<ExpertFile> f(static_cast<size_t>(n));
+        if (!n || pread(file, f.data(), f.size() * sizeof f[0], table) != ssize_t(f.size() * sizeof f[0]))
+            throw std::runtime_error("this model needs its whole file");
+        int64_t least = bytes, largest = 0;
+        for (const ExpertFile& e : f) {
+            least -= up(e.bytes);
+            largest = std::max(largest, up(e.bytes));
+        }
+        if (least + 2 * WORKERS * largest > limit) throw std::runtime_error(TIGHT);
+        put(file, more.data(), int64_t(more.size()), bytes);
+        if (fsync(file)) throw std::runtime_error("cannot write to the disk");
+    } catch (const std::exception&) {
+        if (ftruncate(file, bytes)) {} // it is as before, or the next start repairs it
+        close(file);
+        throw;
+    }
+    close(file);
+    discard(path);
+    if (rename(path.c_str(), (path + ".part").c_str())) throw std::runtime_error("cannot write to the disk");
+    return make(path, url, bytes, sha, limit);
+}
+
+void Source::recover(const std::string& path, int64_t bytes) {
+    const int64_t units = up(bytes) / UNIT, all = up(bytes) + up((units + 7) / 8) + UNIT;
+    struct stat s;
+    if (stat(path.c_str(), &s) || s.st_size <= bytes || s.st_size > all) return;
+    Tail t{};
+    const int file = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (file < 0) return;
+    const bool good = s.st_size == all && pread(file, &t, sizeof t, all - UNIT) == ssize_t(sizeof t) && !std::memcmp(t.magic, MAGIC, 8) &&
+                      t.bytes == bytes;
+    if (good ? rename(path.c_str(), (path + ".part").c_str()) : ftruncate(file, bytes)) {} // it is tried again at the next start
+    close(file);
 }
 
 std::shared_ptr<Source> Source::of(const std::string& path) {
@@ -194,6 +266,7 @@ Source::Source(const std::string& p, const std::string* from, int64_t size, cons
     times.assign(1, {clock(), 0});
     guard.s = nullptr;
     if (only) return;
+    if (step == KNOWN && !tight()) room(0, true); // the limit may be a new one
     for (int i = 0; i < WORKERS; i++) worker.emplace_back([this] { work(); });
 }
 
@@ -345,13 +418,7 @@ bool Source::gap(int64_t from, int64_t to, int64_t most, Task& t) const {
 void Source::study() {
     if (step == TOP) {
         if (!bit(0)) return;
-        Header h;
-        const bool good = pread(file, &h, sizeof h, 0) == ssize_t(sizeof h) && !std::memcmp(h.magic, "ZDARBOR", 8) && h.bytes == bytes;
-        const bool large = good && h.kind >= 2 && h.experts > 0;
-        count = large && h.layers > 0 && h.layers <= 128 && h.experts <= 1024 ? h.layers * (h.experts + (h.kind >= 3)) : 0;
-        table = h.expert;
-        if (!good || (large && (!count || table < HEAD || table > bytes - count * int64_t(sizeof(ExpertFile)))))
-            throw std::runtime_error("this is not a weight file");
+        std::tie(count, table) = outline(file, bytes);
         step = TABLE;
     }
     Task t;
@@ -362,13 +429,15 @@ void Source::study() {
     item.resize(size_t(count));
     std::vector<int> place(item.size());
     std::vector<float> worth(item.size());
+    const Habits habits(path, bytes, item.size());
+    const float usual = Habits::USUAL + std::min(habits.known(), MOST);
     for (size_t i = 0; i < item.size(); i++) {
         Item& x = item[i];
         x.from = f[i].at() / UNIT;
         x.to = up(f[i].at() + f[i].bytes) / UNIT;
         if (f[i].at() < HEAD || !f[i].bytes || x.to > units) throw std::runtime_error("this is not a weight file");
         for (int64_t u = x.from; u < x.to; u++) x.lack += !bit(u);
-        x.prior = f[i].often() ? USUAL * std::exp2(float(f[i].often() - 16383) / 1024) : 0;
+        x.prior = usual * habits.share(int(i), f[i].usual());
         worth[i] = x.prior / float(x.to - x.from);
         place[i] = int(i);
     }
@@ -390,6 +459,22 @@ void Source::study() {
         }
     if (!base.empty()) cursor = base[0].first;
     step = KNOWN;
+}
+
+// From now on at most so many bytes stay on the disk. Called with the lock.
+void Source::keep(int64_t most) {
+    if (limit != most) {
+        limit = most;
+        put(file, reinterpret_cast<const char*>(&limit), sizeof limit, up(bytes) + int64_t(wide) + int64_t(offsetof(Tail, limit)));
+    }
+    if (step == KNOWN && !tight()) room(0, true);
+}
+
+// Is the limit too small?
+bool Source::tight() const {
+    int64_t largest = 0;
+    for (const Item& x : item) largest = std::max(largest, x.to - x.from);
+    return limit && (need + 2 * WORKERS * largest) * UNIT > limit;
 }
 
 // Is there room for so many units? others: experts that are used least may go. Called with the lock.
@@ -443,10 +528,8 @@ bool Source::pick(Task& t) {
         return gap(from, to, units, t) && (front = begin());
     }
     if (!item.empty() && !lack && calm >= WORKERS - 1) return false;
-    int64_t largest = 0;
-    for (const Item& x : item) largest = std::max(largest, x.to - x.from);
-    if (limit && (need + 2 * WORKERS * largest) * UNIT > limit) {
-        error = "the limit for the disk is too small for this model";
+    if (tight()) {
+        error = TIGHT;
         return loading = false;
     }
     for (; part < base.size(); cursor = ++part < base.size() ? base[part].first : 0)

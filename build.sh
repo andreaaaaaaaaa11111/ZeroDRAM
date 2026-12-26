@@ -46,7 +46,7 @@ compile() { # NAME FLAGS. NAME: of the source file, and maybe of the object
     "$cxx" "${flags[@]}" "${@:2}" -c "src/${1%:*}.cpp" -o "$obj/${1#*:}.o" &
     jobs+=($!)
 }
-for f in card engine experts source grid tight head neon exact round pack system text scheduler host child library server main; do compile $f "${wide[@]}"; done
+for f in card engine experts power source grid tight head neon exact round pack system text scheduler host child library server main; do compile $f "${wide[@]}"; done
 compile sme "${matrix[@]}"
 compile cipher "${crypto[@]}" # used only if the CPU has these instructions
 if [[ $arch = x86_64 ]]; then # the same file for three kinds of CPUs, chosen when the program starts

@@ -227,6 +227,19 @@ class Server(unittest.TestCase):
         self.assertEqual([about['work']['tokens'] > 0, about['opening'], about['fixed']], [True, False, False])
         self.assertIn(dict(file=Path(self.model).name, bytes=os.path.getsize(self.model)), self.get('/engine/models')['models'])
 
+    def test_view(self):
+        """Pages that a model has written run in a frame that cannot reach anything."""
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=20)
+        self.addCleanup(c.close)
+        c.request('GET', '/view')
+        r = c.getresponse()
+        self.assertEqual((r.status, b'document.write' in r.read()), (200, True))
+        policy = r.getheader('Content-Security-Policy')
+        for rule in ('sandbox allow-scripts;', "default-src 'none'", "form-action 'none'", "frame-ancestors 'self'"):
+            self.assertIn(rule, policy)
+        self.assertNotIn('connect-src', policy)
+        self.assertEqual(self.call({}, '/view')[0], 405)
+
     def test_refused_requests(self):
         body = lambda **k: dict(body=self.ask('a', **k))
         message = lambda **m: dict(body=dict(messages=[m]))
@@ -400,6 +413,12 @@ class Exchange(unittest.TestCase):
                 self.change(status, **k)
                 self.assertEqual(Server.get('/engine')['model']['file'], 'b.zdram')
                 self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])
+        for power in ('cool', 'auto', 'full'):  # this needs no other model
+            about = self.change(power=power)
+            self.assertIn(about['settings']['power'], (power, ''))
+            self.assertGreater(about['work']['answers'], 0)
+            self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])
+        self.change(400, power='much')
         settings = self.change(memory=10**6)['settings']
         self.assertEqual(settings['memory'], settings['least'])
         self.assertEqual(json.loads(self.answer()[1])['choices'][0]['message']['content'], self.want['b'])

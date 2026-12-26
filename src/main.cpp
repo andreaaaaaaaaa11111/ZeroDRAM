@@ -48,6 +48,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --disk MB         get, for models with experts: at most so much of the file stays on the disk. The experts that are
                   used least are missing, and come from the network when they are needed. This happens without
                   this option, too, if the disk has not enough room for all of a file but for three quarters of it
+--power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
+                  lower clock: slower, with a third to three quarters of the energy) or auto (full until the
+                  computer would get warm, then cool for a while). The answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -158,6 +161,8 @@ struct Arguments {
                 settings.prefer = number(k, x, 0, 3);
             else if (k == "--rough")
                 settings.rough = number(k, x, 0, 1);
+            else if (k == "--power")
+                settings.power = power_named(x);
             else if (k == "--threads")
                 settings.threads = int(number(k, x, 1, 64));
             else if (k == "--context")
@@ -534,13 +539,13 @@ int get(const Arguments& a) {
     for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
         const auto n = library.now(o);
         if (person) std::fputs("\r\033[K", stderr);
-        if (n.state == Library::HERE) break;
+        if (n.state == Library::HERE && n.error.empty()) break;
         if (n.state == Library::PART && n.ready && n.limit) {
             std::fprintf(stderr, "%s of %s are on this computer. What is missing comes from the network when it is needed.\n",
                          Library::size(n.done).c_str(), Library::size(o.bytes).c_str());
             break;
         }
-        if (n.state == Library::FAILED) throw std::runtime_error(n.error);
+        if (!n.error.empty()) throw std::runtime_error(n.error);
         if (stopped) {
             library.stop(o.id);
             std::fputs("zerodram: stopped. The same command goes on from here\n", stderr);
@@ -616,6 +621,7 @@ int main(int n, char** v) {
         find(a.settings.draft, false);
         if (serves) return server(a);
         if (a.command == "info") a.settings.gpu = -1;
+        a.settings.learn = a.command != "bench"; // its text says nothing about what is usual
         a.settings.limits.sessions = 1;
         const int64_t asked = a.settings.memory;
         Host h(a.settings, 1);

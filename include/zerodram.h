@@ -23,8 +23,10 @@ const char* zd_error(void);
    TMPDIR), encrypted with a key that exists only in memory. Models with experts and a memory limit do so only with what
    has no room inside of the limit. ZD_LOCAL is for files of which only a part is on this computer: the experts that are
    missing are not asked, the best ones of the others take their place. So nothing comes from the network, but the results
-   are not those of the whole model. The others are for tests: use certain kernels, fail once in layer 1. */
-enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8, ZD_LOCAL = 16 };
+   are not those of the whole model. ZD_LEARN remembers in FILE.uses how much this computer uses every expert: next time those
+   that are usual here are in memory first, and stay on the disk if it has a limit. The file has a number for every expert and
+   nothing else. The others are for tests: use certain kernels, fail once in layer 1. */
+enum { ZD_NEON = 1, ZD_SCALAR = 2, ZD_FAULT = 4, ZD_DISK = 8, ZD_LOCAL = 16, ZD_LEARN = 32 };
 
 /* threads: used by one call. 0: up to 8, but not all cores of the computer, and at most 4 if weights are read again.
    memory: 0 maps the file, so the system manages its pages, and all processes share them. Otherwise a limit in bytes
@@ -59,6 +61,14 @@ int zd_prefer(zd_model*, float margin);
    is read without the last bit of its weights, a third less, if it is not in memory. Not in passes with more than eight tokens.
    As with zd_prefer, the results depend on what is in memory. 0: always all bits. */
 int zd_rough(zd_model*, float share);
+
+/* How much power the engine draws, for the whole process and with the same results. ZD_FULL, as at the beginning: the fast cores
+   of the computer. ZD_COOL: on a Mac with an Apple chip its threads work in a lower class, on slow cores or at a lower clock.
+   A token takes longer and costs a third to two thirds of the energy. ZD_AUTO: full power until the case of a notebook would
+   get warm, then the lower class until it has cooled down, and also while the system reports heat or saves energy.
+   Returns whether the lower class is in use. Another number than these three changes nothing. */
+enum { ZD_FULL = 0, ZD_AUTO = 1, ZD_COOL = 2 };
+int zd_power(int mode);
 
 /* Sessions keep the model alive until the last one is closed. */
 void zd_close(zd_model*);
@@ -176,6 +186,8 @@ uint32_t zd_checksum(const void*, int64_t bytes);
 /* For tests: as if the system had packed so many bytes of this process because it needs memory, and as if so much time had
    passed for the buffer that holds the experts of a model. */
 void zd_press(int64_t bytes, int64_t milliseconds);
+/* For tests: as if the process had used so many joules more. */
+void zd_warm(double joules);
 
 #ifdef __cplusplus
 }

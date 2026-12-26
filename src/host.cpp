@@ -31,6 +31,14 @@ bool travels(const std::string& path) {
 }
 } // namespace
 
+const char* const POWER_NAME[3] = {"full", "auto", "cool"};
+
+int power_named(const std::string& name) {
+    const int i = int(std::find(POWER_NAME, POWER_NAME + 3, name) - POWER_NAME);
+    need(i < 3, "power must be full, auto or cool");
+    return i;
+}
+
 const char* const KIND_NAME[5] = {"exact", "compact", "large", "deep", "hybrid"};
 
 int64_t installed() {
@@ -40,12 +48,13 @@ int64_t installed() {
 
 Host::Host(const Settings& s, int talks) : settings(s) {
     Settings& a = settings;
+    zd_power(a.power);
     if (const int64_t half = installed() / 2; !a.memory && half && file_size(a.model) > half && (a.gpu < 0 || !travels(a.model))) {
         a.memory = half;
         a.ram |= !Cipher::usable();
         chosen = true;
     }
-    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0);
+    const int flags = (a.memory && !a.ram && a.gpu < 0 ? ZD_DISK : 0) | (a.local ? ZD_LOCAL : 0) | (a.learn ? ZD_LEARN : 0);
     int64_t large = a.memory ? std::max<int64_t>(1, a.memory - OWN) : 0, small = 0;
     // What is left goes to the draft model first, which reads its weights for every token of a guess.
     if (large && !a.draft.empty()) {
@@ -132,7 +141,8 @@ std::string memory_and_work(Host& h) {
            "},\"work\":{" + n("answers", t.answers) + "," + n("tokens", t.written) + "," + n("passes", t.passes) + "," +
            n("guessed", t.guessed) + "," + n("right", t.right) + "," + n("drafted", t.drafted) + "," +
            n("drafted_right", t.drafted_right) + "," + n("reused", t.reused) + "," + n("experts", v[8]) + "," +
-           n("experts_read", v[9]) + "," + n("bytes_read", zd_moved(m) + (h.draft ? zd_moved(h.draft.get()) : 0)) + "}";
+           n("experts_read", v[9]) + "," + n("bytes_read", zd_moved(m) + (h.draft ? zd_moved(h.draft.get()) : 0)) + "," +
+           n("millijoules", int64_t(Power::joules() * 1e3)) + "}";
 }
 
 std::string describe(const zd_model& m, const std::string& file) {

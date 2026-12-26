@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "power.hpp"
 
 namespace zd {
 class Errands {
@@ -97,6 +98,7 @@ private:
         for (;;) {
             work.wait(g, [&] { return stop || next < piece.size(); });
             if (stop) return;
+            Power::follow();
             some(g);
         }
     }

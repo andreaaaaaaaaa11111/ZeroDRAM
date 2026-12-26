@@ -272,6 +272,7 @@ private:
         for (;;) {
             wake.wait(g, [&] { return stop || busy; });
             if (stop) return;
+            Power::follow();
             for (int l = 0; l < L + 2; l++) {
                 if (l > 1) {
                     wake.wait(g, [&] { return freed > l - 2; });

@@ -17,6 +17,7 @@
 #pragma once
 #include "feed.hpp"
 #include "gpu.hpp"
+#include "habits.hpp"
 #include "model.hpp"
 #include "source.hpp"
 #include "tight.hpp"
@@ -35,9 +36,10 @@ public:
     // it is mapped. Else the buffer has copies. least, views, rows: bytes of it that must stay, and those that only
     // these may borrow. test: is this expert with so many bytes undamaged? origin: of a file that is not complete, else null.
     // Then there must be a buffer with copies. packed: the shape of packed experts, else null. They need a buffer, too.
+    // own: what this computer has used so far, else null.
     Store(int fd, const uint8_t* mapped, const ExpertFile* files, int count, int layer, size_t size, size_t least,
           size_t views, size_t rows, std::function<bool(int, const uint8_t*, size_t)> test, std::shared_ptr<Source> origin,
-          const Tight::Form* packed);
+          const Tight::Form* packed, std::unique_ptr<Habits> own);
     ~Store();
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -205,6 +207,7 @@ private:
     std::vector<Entry> entry;
     std::function<bool(int, const uint8_t*, size_t)> check;
     Uses use;
+    const std::unique_ptr<Habits> habits;
     Map buffer;
     std::vector<Frame> frame;
     std::vector<int> idle; // frames without an expert
@@ -227,6 +230,7 @@ private:
     int64_t seen = -1;                   // displaced() at the time `since`
     size_t before = 0;                   // and `used`
     Clock::time_point since{};
+    static constexpr float FIRST = 4; // tokens: the usual uses count so much at the start
     static constexpr int QUIET = 10;
     static constexpr std::chrono::minutes PAUSE{5};
     static constexpr uint32_t RECENT = 250; // ms: the system does not take pages that were used just now

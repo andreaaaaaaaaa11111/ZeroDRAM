@@ -6,6 +6,7 @@
 #include "foresight.hpp"
 #include "math.hpp"
 #include "pool.hpp"
+#include "power.hpp"
 #include "text.hpp"
 #include <atomic>
 #include <cstring>
@@ -158,6 +159,7 @@ struct ExpertFile {
     int64_t most() const { return units() ? (int64_t(bytes) * int64_t(uint64_t(place) >> 56) + 255) / 256 : bytes; }
     // n for a share of 2^((n - 16383) / 1024) of all tokens. 0: this is not known, or nearly never.
     int often() const { return int(place & (PAGE - 1)); }
+    float usual() const { return often() ? std::exp2(float(often() - 16383) / 1024) : 0; }
 };
 
 // An expert starts with this. The means of its hidden units follow (float16), then the places of the panels of its two
@@ -477,6 +479,7 @@ inline size_t loan(const zd_model& m, int n) {
 
 // Scratch memory for one pass over the weights.
 class Lease {
+    Power::Guest guest;
     zd_model* m;
     std::unique_lock<std::mutex> turn;
     std::unique_ptr<Scratch> s;
