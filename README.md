@@ -221,6 +221,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
 --think           models that leave the choice: the answer begins with thoughts
+--thoughts N      after so many tokens of thoughts the answer begins (0: no limit)
+--no-emoji        only the emojis that you write yourself
 --temperature X   0: always the best token (0.2)      --top-p X (0.9)   --top-k N (40)
 --seed N          same seed, same answer              --max-tokens N    --stop TEXT
 --raw             run: continue the text instead of answering

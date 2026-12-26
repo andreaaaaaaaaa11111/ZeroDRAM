@@ -55,6 +55,10 @@ class Gpu(Tools):
     def test_same_bits(self):
         for seed, shape in enumerate(SHAPES):
             path, ids = self.model('large', seed=seed, **shape), tokens(seed, 75)
+            if shape.get('ways'):  # like gpt-oss: only the experts of these can be there, see SomeExperts
+                with self.assertRaisesRegex(zd.Error, 'cannot run this model'):
+                    self.opened(path)
+                continue
             with zd.Model(path, 3) as m:
                 _, h, want = results(m, ids)
             for memory, chunks in ((0, None), (seed % 2, 40)):
