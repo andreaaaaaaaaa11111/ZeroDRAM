@@ -38,8 +38,8 @@ On a MacBook Air (M4, 16 GB, no fan), a server that stays open answers eight que
 
 | limit | tokens per second | first token after |
 | --- | --- | --- |
-| 8 GB | 17 to 36, on average 31 | 0.8 s |
-| 6 GB | 8 to 23, on average 13 | 1.5 s |
+| 8 GB | 17 to 36, median 31 | 0.8 s |
+| 6 GB | 8 to 23, median 13 | 1.5 s |
 | 4 GB | about 6 | 1.8 s |
 
 An expert has 13 MB, so this model is quick with 8 GB and slow with less. With little memory [Qwen3 30B](https://huggingface.co/dgjy/Qwen3-30B-A3B-Instruct-2507-ZeroDRAM) and [Qwen4 35B](https://huggingface.co/dgjy/Qwen4-35B-A3B-ZeroDRAM) are quicker. The limit changes the speed and never the answer. The file has to lie on a fast SSD inside of the computer.

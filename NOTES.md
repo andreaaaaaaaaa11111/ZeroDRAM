@@ -712,6 +712,6 @@ Ideas of the user: a "fingerprint" of every expert, prediction of whole groups 5
 * **Forecasts that learn** (`walk.py`, one token after the other, a fixed text): 8 GB 38.7 -> 33.2 ms and 5.8 -> 3.0 reads per token, 6 GB 84.3 -> 68.4 and 16.0 -> 10.5, 4 GB 173 -> 151 and
   35 -> 27. In **whole answers of the server** only 6 % (8 GB) and 4 % (6 GB), with 46 % and 31 % less reading: the misses come later, so the processor waits for more of them.
   Measure answers, not only tokens. What could bring more: read the sure ones earlier, not fewer.
-* **The same file on a free Colab machine** without a GPU (2 cores, 12 GB): `colab.sh`, 14 minutes; on the MacBook Air 2.5. `hf download --include A B` takes B for a file name: write
+* **The same file on a free Colab machine** without a GPU (2 cores, 12 GB): `colab.sh`, 15 minutes and the same SHA-256; on the MacBook Air 2.3 minutes. `hf download --include A B` takes B for a file name: write
   `--include` before every pattern. A `git pull` in the terminal is quick, but tmux still shows its name while the next command runs.
 * The tests on GitHub took 46 minutes on the Mac with an Intel processor, 2,380 seconds of them tests. In shares (`tests/share.py`) three machines need about 20.
