@@ -592,6 +592,44 @@ Version 3.1 reads long texts faster. The same text on one night, 3.0.1 and 3.1 w
 The speed of writing is the same: with the eight questions of `bench/open.py` 26.8 tokens per second with 8 GB and 15.1 with 4 GB, and 27.0 and
 14.9 with 3.0.1 ([large-open-v3.1.0.jsonl](../results/raw/large-open-v3.1.0.jsonl)).
 
+## gpt-oss-20b
+
+gpt-oss-20b by OpenAI has 20.9 billion weights: 24 layers with 32 experts each, of which a token asks four. Its experts have 4 bits in the original, and
+the same numbers are in the file ([large.md](large.md#gpt-oss)). So only the attention, the routers and the token tables can make a difference. The original
+(13.8 GB) in FP32 and the engine with the file (11.45 GB) read the same texts. Raw results: [gptoss-v3.3.0.txt](../results/raw/gptoss-v3.3.0.txt).
+
+| texts | tokens | divergence | loss | same best token |
+| --- | --- | --- | --- | --- |
+| answers in 16 conversations | 2,435 | 0.007 | 1.306 → 1.306 | 97.2% |
+| the questions and marks before them | 1,133 | 0.055 | 5.180 → 5.219 | 88.3% |
+| six texts without a conversation: Italian, English, Russian, Chinese, Python, C++ | 1,146 | 0.017 | | 92.5% |
+
+* The conversations are questions and answers in many languages, about mathematics and with programs, two of each of eight kinds. Qwen4 35B has written the
+  answers. None of them was used to measure the inputs of the matrices.
+* What a model expects in the question of somebody else is hardly trained, and nobody sees it. In answers the file is as good as the original.
+* This is a small test. There was no exam as for the other models.
+* The reference is `large/gptoss.py`, which computes what the published code computes ([test](../tests/test_gptoss.py)).
+
+On the MacBook Air a server that stays open answers the eight questions of `bench/open.py` at full power, with 8 seconds between them as in a chat, so that the
+computer does not get hot ([mac-gptoss-v3.3.0.jsonl](../results/raw/mac-gptoss-v3.3.0.jsonl)):
+
+| limit | tokens per second | first token, s | memory | experts used per token | read per token | read per token, MB |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 GB | 17.2 to 36.2, median 30.8 | 0.5 to 1.2 | 8.0 GB | 99.7 | 2.9 | 38 |
+| 8 GB, `--power auto` | 17.0 to 33.7, median 26.5 | 0.5 to 1.2 | 7.5 GB | 99.8 | 2.9 | 38 |
+| 6 GB | 7.7 to 23.1, median 13.5 | 1.1 to 1.8 | 5.9 GB | 99.5 | 10.4 | 134 |
+| 8 GB, forecasts of 3.2 | 15.2 to 35.6, median 29.1 | 0.5 to 1.1 | 7.9 GB | 99.8 | 5.5 | 70 |
+| 6 GB, forecasts of 3.2 | 7.1 to 21.3, median 13.5 | 1.1 to 1.6 | 6.0 GB | 99.5 | 15.2 | 196 |
+| 4 GB, forecasts of 3.2 | 4.1 to 9.0, median 5.8 | 1.5 to 2.1 | 4.0 GB | 99.3 | 35.6 | 458 |
+| 3 GB, forecasts of 3.2 | 3.0 to 5.5, median 3.9 | 1.7 to 2.4 | 2.9 GB | 99.6 | 51.8 | 666 |
+
+* An expert has 12.9 MB, eleven times as many as one of Qwen4. So a token that misses ten of them waits for 60 ms, and little memory costs more speed than with the
+  other models.
+* Before version 3.3 the forecasts of this kind of model did not learn. Now it reads 46% less with 8 GB and 31% less with 6 GB. Question by question the
+  answers came 6% and 4% faster, although the SSD gave 1.9 instead of 2.2 GB per second in the later measurement.
+* With a fixed text, one token after the other, the same change brought more: 33 instead of 39 ms per token with 8 GB, 68 instead of 84 with 6 GB, 151
+  instead of 173 with 4 GB. So this is not what an answer gains.
+
 ## Power and heat
 
 A MacBook Air has no fan, so what the processor draws makes it warm. With `--power auto` or `cool` the engine asks the 24 sensors of the chip once per

@@ -101,7 +101,9 @@ gpt-oss 20B on the same computer, with version 3.3. Its experts are large, so it
 
 | limit | memory it takes | tokens per second | first token after | read from the SSD per token |
 | --- | --- | --- | --- | --- |
-@@table
+| 8 GB | 8.0 GB | 17 to 36 | 0.5 to 1.2 s | 38 MB |
+| 6 GB | 5.9 GB | 8 to 23 | 1.1 to 1.8 s | 134 MB |
+| 4 GB | 4.0 GB | 4 to 9 | 1.5 to 2.1 s | 458 MB |
 
 DeepSeek V4 Flash always needs 3.3 GB, and reads 10 MB for every expert that is not in memory. On a virtual machine with an Intel Xeon a token
 took 0.75 seconds with a limit of 24 GB, and 0.23 with the whole file in memory. On another one with a slow disk, 250 MB per second, it took

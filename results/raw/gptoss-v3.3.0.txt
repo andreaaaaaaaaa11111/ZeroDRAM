@@ -1,0 +1,49 @@
+gpt-oss-20b on a MacBook Air M4, December 26, 2026. The engine with gpt-oss-20b.zdram (11,451,482,112 bytes, limit 6 GB) against the original in FP32
+(large/gptoss.py). KL: divergence of the predicted probabilities, same: share of the tokens after which both expect the same one most.
+
+large/gptoss.py check: six texts, four answers of the model itself (chat_..), and sixteen conversations that Qwen4 35B has written, every token
+it3: 192 tokens, KL 0.03390, same first word 0.906
+en4: 192 tokens, KL 0.02322, same first word 0.885
+py3: 192 tokens, KL 0.01912, same first word 0.969
+cpp: 192 tokens, KL 0.00551, same first word 0.932
+ru2: 192 tokens, KL 0.01191, same first word 0.927
+zh2: 192 tokens, KL 0.00995, same first word 0.932
+chat_it: 192 tokens, KL 0.02397, same first word 0.953
+chat_en: 192 tokens, KL 0.02682, same first word 0.938
+chat_py: 192 tokens, KL 0.02474, same first word 0.948
+chat_math: 192 tokens, KL 0.02576, same first word 0.911
+it_8: 192 tokens, KL 0.03254, same first word 0.958
+it_9: 192 tokens, KL 0.02282, same first word 0.948
+en_8: 192 tokens, KL 0.02552, same first word 0.938
+en_9: 192 tokens, KL 0.02108, same first word 0.943
+eu_8: 192 tokens, KL 0.02233, same first word 0.953
+eu_9: 192 tokens, KL 0.02198, same first word 0.932
+ru_8: 192 tokens, KL 0.02429, same first word 0.932
+ru_9: 192 tokens, KL 0.02744, same first word 0.932
+zh_8: 192 tokens, KL 0.02285, same first word 0.943
+zh_9: 192 tokens, KL 0.02558, same first word 0.927
+ar_8: 192 tokens, KL 0.02559, same first word 0.927
+ar_9: 192 tokens, KL 0.02867, same first word 0.922
+code_8: 192 tokens, KL 0.02132, same first word 0.953
+code_9: 192 tokens, KL 0.02101, same first word 0.953
+math_8: 192 tokens, KL 0.02640, same first word 0.927
+math_9: 192 tokens, KL 0.02253, same first word 0.927
+
+The conversations again, longer, divided into what stands before the answer (marks, system message, question) and the answer. loss: of the original -> of the engine, (tokens)
+it_8      prompt KL 0.0687 same 0.900 loss 5.358 -> 5.492 (70) | answer KL 0.0108 same 0.987 loss 1.643 -> 1.614 (153)
+it_9      prompt KL 0.0544 same 0.894 loss 5.532 -> 5.548 (66) | answer KL 0.0061 same 0.975 loss 1.281 -> 1.281 (157)
+en_8      prompt KL 0.0598 same 0.864 loss 5.246 -> 5.364 (66) | answer KL 0.0080 same 0.981 loss 1.215 -> 1.201 (157)
+en_9      prompt KL 0.0527 same 0.881 loss 5.132 -> 5.194 (67) | answer KL 0.0040 same 0.981 loss 1.172 -> 1.181 (156)
+eu_8      prompt KL 0.0547 same 0.896 loss 5.407 -> 5.455 (67) | answer KL 0.0050 same 0.987 loss 1.483 -> 1.502 (156)
+eu_9      prompt KL 0.0514 same 0.896 loss 5.294 -> 5.326 (67) | answer KL 0.0071 same 0.955 loss 1.129 -> 1.125 (156)
+ru_8      prompt KL 0.0509 same 0.875 loss 5.254 -> 5.312 (72) | answer KL 0.0091 same 0.954 loss 2.639 -> 2.625 (151)
+ru_9      prompt KL 0.0588 same 0.901 loss 4.891 -> 4.834 (71) | answer KL 0.0083 same 0.954 loss 1.075 -> 1.094 (152)
+zh_8      prompt KL 0.0531 same 0.897 loss 5.303 -> 5.305 (68) | answer KL 0.0070 same 0.961 loss 1.661 -> 1.653 (155)
+zh_9      prompt KL 0.0546 same 0.853 loss 4.933 -> 4.958 (75) | answer KL 0.0061 same 0.973 loss 1.281 -> 1.257 (148)
+ar_8      prompt KL 0.0519 same 0.875 loss 5.261 -> 5.236 (72) | answer KL 0.0088 same 0.960 loss 1.454 -> 1.470 (151)
+ar_9      prompt KL 0.0519 same 0.903 loss 5.322 -> 5.350 (72) | answer KL 0.0127 same 0.947 loss 1.370 -> 1.396 (151)
+code_8    prompt KL 0.0504 same 0.893 loss 5.025 -> 5.059 (75) | answer KL 0.0022 same 0.993 loss 0.674 -> 0.672 (148)
+code_9    prompt KL 0.0499 same 0.878 loss 5.203 -> 5.230 (74) | answer KL 0.0028 same 1.000 loss 0.624 -> 0.627 (149)
+math_8    prompt KL 0.0591 same 0.861 loss 4.817 -> 4.883 (79) | answer KL 0.0028 same 0.979 loss 0.942 -> 0.941 (144)
+math_9    prompt KL 0.0519 same 0.875 loss 5.012 -> 5.072 (72) | answer KL 0.0055 same 0.967 loss 1.206 -> 1.210 (151)
+all       prompt KL 0.0546 same 0.883 loss 5.180 -> 5.219 (1133) | answer KL 0.0067 same 0.972 loss 1.306 -> 1.306 (2435)

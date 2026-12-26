@@ -38,8 +38,8 @@ What is left is a buffer for experts.
   count are not read early at all. A wrong guess costs a read, never a wrong result: the real router decides. The states of Qwen4
   change faster. The forecasts learn while they are used: every layer remembers by how much its last ones were wrong, corrects the
   next ones, and reads only those experts early that are sure enough. With 4 GB Qwen4 so reads 14% less, in the same time. The experts of
-  gpt-oss are eight times as large, so the disk decides its speed. There it reads 10.7 instead of 16 experts per token with 6 GB, and a
-  token takes 69 instead of 84 ms.
+  gpt-oss are eight times as large, so the disk decides its speed. In whole answers with 6 GB it reads 10.4 instead of 15.2 experts per
+  token, and writes 4% faster.
 * **A head start.** While nobody asks anything, the engine fills the free part of the buffer with the experts that most texts need,
   the most used per byte first. The file says which ones these are. Five eighths of all experts, chosen like that, cover 77% of the
   uses, so the first answer of a new process is not slower than the later ones.

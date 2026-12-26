@@ -102,6 +102,14 @@ Qwen3 30B sullo stesso computer:
 | 2 GB | 2,0 GB | 6,9 | 1,8 s | 304 MB |
 | 1 GB | 1,0 GB | 2,9 | 1,9 s | 694 MB |
 
+gpt-oss 20B sullo stesso computer, con la versione 3.3. I suoi esperti sono grandi, quindi è veloce con 8 GB e lento con meno:
+
+| limite | memoria occupata | token al secondo | primo token dopo | letti dall’SSD per ogni token |
+| --- | --- | --- | --- | --- |
+| 8 GB | 8,0 GB | da 17 a 36 | da 0,5 a 1,2 s | 38 MB |
+| 6 GB | 5,9 GB | da 8 a 23 | da 1,1 a 1,8 s | 134 MB |
+| 4 GB | 4,0 GB | da 4 a 9 | da 1,5 a 2,1 s | 458 MB |
+
 DeepSeek V4 Flash ha sempre bisogno di 3,3 GB, e legge 10 MB per ogni esperto che non è in memoria. Su una macchina virtuale con un Intel
 Xeon un token ha richiesto 0,75 secondi con un limite di 24 GB, e 0,23 con tutto il file in memoria. Su un'altra con un disco lento, 250 MB
 al secondo, 3,6 secondi con un limite di 8 GB e 4,2 con 4 GB. Sul MacBook Air richiede da 0,7 a 0,8 secondi con 8 GB.
