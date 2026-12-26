@@ -63,10 +63,10 @@ int zd_prefer(zd_model*, float margin);
 int zd_rough(zd_model*, float share);
 
 /* How much power the engine draws, for the whole process and with the same results. ZD_FULL, as at the beginning: the fast cores
-   of the computer. ZD_COOL: on a Mac with an Apple chip its threads work in a lower class, on slow cores or at a lower clock.
-   A token takes longer and costs 40 to 75 % of the energy. ZD_AUTO: full power until the case of a notebook would
-   get warm, then the lower class until it has cooled down, and also while the system reports heat or saves energy.
-   Returns whether the lower class is in use. Another number than these three changes nothing. */
+   of the computer. ZD_COOL: on a Mac with an Apple chip it keeps the chip at about 52 degrees Celsius. It asks its sensors all
+   the time, and uses as many fast and slow cores as they allow. ZD_AUTO: full power until the chip has about 58 degrees, then
+   just enough to keep it there; and as ZD_COOL while the system reports heat or saves energy. There are no pauses.
+   Returns whether threads work in a lower class now. Another number than these three changes nothing. */
 enum { ZD_FULL = 0, ZD_AUTO = 1, ZD_COOL = 2 };
 int zd_power(int mode);
 
@@ -189,8 +189,9 @@ uint32_t zd_checksum(const void*, int64_t bytes);
 /* For tests: as if the system had packed so many bytes of this process because it needs memory, and as if so much time had
    passed for the buffer that holds the experts of a model. */
 void zd_press(int64_t bytes, int64_t milliseconds);
-/* For tests: as if the process had used so many joules more. */
-void zd_warm(double joules);
+/* For tests: as if the process had used so many joules more, and as if the hottest place in the chip had this temperature.
+   0: what its sensors say. Less: as if there were none. */
+void zd_warm(double joules, float degrees);
 
 #ifdef __cplusplus
 }

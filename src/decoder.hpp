@@ -684,11 +684,11 @@ struct Decoder {
             } while (now(i) != OPEN); // it came in between, and who made it has gone
         };
         const auto patient = [&](auto&& enough) { // waits until `due` is enough
-            for (int spin = 0;; spin++) {
+            for (Moment moment;;) {
                 const int v = due.load(std::memory_order_acquire);
                 if (enough(v)) return v;
-                if (spin < 4000)
-                    relax();
+                if (!moment.over())
+                    doze(due, v);
                 else
                     due.wait(v, std::memory_order_acquire);
             }
