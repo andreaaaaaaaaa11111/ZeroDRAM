@@ -230,12 +230,32 @@ class Light(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         p.send_signal(signal.SIGKILL if n % 2 else signal.SIGINT)
                         times += 1
+                    else:
+                        self.assertEqual(p.returncode, 0, p.stderr.read().decode())
                     p.communicate()
                 if path.exists():
                     break
             self.assertGreater(times, 1)
             self.assertEqual(path.read_bytes(), (self.models / 'want').read_bytes())
             self.assertFalse(Path(f'{path}.light').exists())
+
+    def test_behind_the_experts(self):
+        """The experts are there, but not the table behind them: later only this comes. A page of it arrives damaged."""
+        size = self.size('hybrid', .7)
+        self.program('light', self.folder / 'hybrid', self.models / 'want', '--size', size)
+        path, want = self.models / 'hybrid.zdram', (self.models / 'want').read_bytes()
+        gram = struct.unpack_from('<q', Shelf.files['hybrid'], struct.calcsize(HEADER + MORE) + struct.calcsize('<q2Q5i2i5i'))[0]
+        for way in 'cut', 'spoilt':
+            with self.subTest(way):
+                Shelf.last, Shelf.way, Shelf.spoil = gram, way, {gram + 5000} if way == 'spoilt' else set()
+                self.program('get', 'hybrid', '--light', size, good=way != 'cut')
+                self.assertEqual(path.exists(), way != 'cut')
+                if way == 'cut':
+                    Shelf.way, Shelf.asked = '', []
+                    self.program('get', 'hybrid', '--light', size)
+                    self.assertGreaterEqual(min(Shelf.asked)[0], gram)
+                self.assertEqual(path.read_bytes(), want)
+                path.unlink()
 
     def test_wish(self):
         """Another wish begins the experts again, and what the user has done with the model counts."""

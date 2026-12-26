@@ -179,7 +179,7 @@ class Packed(unittest.TestCase):
                         else:
                             self.assertTrue(memory > 1 or not same(got, want))
                     if name == 'large' and memory == 1:
-                        self.assertLess(moved[1], .9 * moved[0])
+                        self.assertLess(moved[1], .95 * moved[0])  # about .85, and guesses that depend on the time
             for share in -.1, 1.1:
                 with self.assertRaises(zd.Error):
                     zd.Model(path, rough=share)

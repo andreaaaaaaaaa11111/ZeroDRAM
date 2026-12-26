@@ -300,10 +300,10 @@ void Slim::run() {
 }
 
 // Bytes of the original.
-void Slim::get(int64_t at, int64_t n, uint8_t* to) {
+void Slim::get(int64_t at, int64_t n, uint8_t* to, bool again) {
     if (quit) throw Quit{};
     if (original >= 0) return whole_read(original, to, n, at);
-    if (cache && cache->read(at, n, to)) return;
+    if (cache && !again && cache->read(at, n, to)) return;
     std::string why;
     const int64_t from = at;
     if (pull(at, from + n, [&] { return !quit; }, [&](const char* p, int64_t k) { std::memcpy(to + (at - from), p, size_t(k)); },
@@ -411,9 +411,10 @@ void Slim::front() {
              put(file, m.data.data(), int64_t(m.data.size()), note.front);
              note.front += int64_t(m.data.size());
              done(int64_t(m.data.size()));
-             if ((written += int64_t(m.data.size())) >= SETTLE) settle();
+             if ((written += int64_t(m.data.size())) >= SETTLE && note.front < first) settle();
          });
-    // The checksum tells whether all of it has arrived as it should.
+    // The checksum tells whether all of it has arrived as it should. Until then its last byte does not count.
+    note.front = first - 1;
     Seal seal(true);
     std::vector<uint8_t> b(4 << 20), top(note.top, note.top + HEAD);
     std::memset(top.data() + offsetof(Header, digest), 0, sizeof h.digest);
@@ -428,6 +429,7 @@ void Slim::front() {
         note.front = 0;
         fail("the model has arrived damaged: its checksum is wrong");
     }
+    note.front = first;
     settle();
 }
 
@@ -538,7 +540,7 @@ Slim::Made Slim::make(int64_t from, int64_t to, const std::vector<uint8_t>& step
         uint8_t* const p = all.data() + (f.at() - start);
         if (!good(i) && original < 0) { // once more
             if (cache) cache->forget(e);
-            get(f.at(), f.bytes, p);
+            get(f.at(), f.bytes, p, true);
         }
         if (!good(i)) fail("an expert of the model is damaged");
         if (quit) throw Quit{};
@@ -580,6 +582,7 @@ void Slim::experts() {
         // The same steps also after an interruption.
         const auto end = [&](int64_t i) { return up(fresh[size_t(order[size_t(i)])].at() + fresh[size_t(order[size_t(i)])].bytes); };
         const int64_t start = e ? end(e - 1) : first, stop = std::min(n, e + EPOCH), from = std::max(e, note.done);
+        if (from == stop) break; // only what comes behind the experts was missing
         const std::vector<uint8_t> steps = plan(e, start);
         if (from == e) note.at = start;
         std::vector<int64_t> part{from}; // experts that come together
@@ -623,11 +626,24 @@ void Slim::tail() {
     if (h.kind == 4) std::memcpy(&y, note.top + sizeof h, sizeof y);
     if (h.kind != 4 || y.gram < last) return;
     const int64_t from = y.gram + note.tail, n = h.bytes - from, to = note.at + note.tail;
+    // Every page has a checksum, but the zeros after the last one have none.
+    constexpr int64_t SHEET = 4096;
+    const auto wrong = [&](const uint8_t* p) {
+        uint32_t check;
+        std::memcpy(&check, p + SHEET - 4, 4);
+        return checksum(p, size_t(SHEET - 4)) != check && std::any_of(p, p + SHEET, [](uint8_t b) { return b; });
+    };
     each((n + PIECE - 1) / PIECE,
          [&](int64_t i) {
              Made m;
-             m.data.resize(size_t(std::min(PIECE, n - i * PIECE)));
-             get(from + i * PIECE, int64_t(m.data.size()), m.data.data());
+             const int64_t at = from + i * PIECE, bytes = std::min(PIECE, n - i * PIECE);
+             m.data.resize(size_t(bytes));
+             get(at, bytes, m.data.data());
+             for (int64_t k = 0; k + SHEET <= bytes; k += SHEET) {
+                 uint8_t* const p = m.data.data() + k;
+                 if (wrong(p) && original < 0) get(at + k, SHEET, p, true);
+                 if (wrong(p)) fail("a part of the model is damaged");
+             }
              return m;
          },
          [&](int64_t i, Made& m) {

@@ -39,7 +39,7 @@ def arrived(path):
 class Shelf(http.server.BaseHTTPRequestHandler):
     """Sends parts of files. way: what goes wrong."""
     protocol_version = 'HTTP/1.1'
-    files, asked, way, delay, spoil = {}, [], '', 0, set()
+    files, asked, way, delay, spoil, last = {}, [], '', 0, set(), 0
 
     def do_GET(self):
         content = self.files.get(self.path.strip('/'))
@@ -56,6 +56,8 @@ class Shelf(http.server.BaseHTTPRequestHandler):
         a, b = 0, len(content) - 1
         if self.way != 'whole' and 'Range' in self.headers:
             a, b = (int(x) for x in self.headers['Range'][6:].split('-'))
+            if self.way == 'cut' and a >= self.last:  # what lies there is missing
+                return self.send_error(404)
             self.send_response(206)
             self.send_header('Content-Range', f'bytes {a}-{b}/{len(content)}')
         else:

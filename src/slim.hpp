@@ -75,7 +75,7 @@ private:
 
     static bool read(int file, int64_t size, Note&);
     void run();
-    void get(int64_t at, int64_t n, uint8_t* to);
+    void get(int64_t at, int64_t n, uint8_t* to, bool again = false); // again: what is on this disk was wrong
     void begin();
     void front();
     void experts();
