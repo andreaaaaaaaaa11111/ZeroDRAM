@@ -12,7 +12,7 @@ in 8 GB, 15 in 4 GB e 5,5 in 2 GB. DeepSeek V4 in così poca memoria è lento, c
 
 ![L'app: una risposta di Qwen4 35B, e una mappa che mostra quali esperti sono in memoria](docs/app.jpg)
 
-Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 1 MB di C++ senza dipendenze.
+Il limite di memoria cambia la velocità e mai la risposta, nemmeno di un bit. Il programma è 2 MB di C++ senza dipendenze.
 
 ## I modelli
 
@@ -198,9 +198,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
                   more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
                   Japanese and Korean, ar other ones, code, math
---power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
-                  lower clock: slower, with 40 to 75% of the energy) or auto (full until the
-                  computer would get warm, then cool for a while). The answers are the same
+--power X         on a Mac with an Apple chip: full (as without this option), auto (full until the chip has 58 degrees
+                  Celsius, then as much as keeps it there) or cool (the same with 52 degrees). There are
+                  no pauses, and the answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -216,8 +216,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 ```
 
 **La pagina.** `zerodram serve` la mostra su `http://localhost:8080`. È la stessa dell'app: chat che si ramificano, fino a quattro risposte
-insieme, messaggi in coda, ragionamenti, codice, tabelle, formule, file, e un pannello che mostra il motore al lavoro. Il limite di memoria e
-il modello si possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
+insieme, messaggi in coda, ragionamenti, codice, tabelle, formule, file, l'anteprima delle pagine e delle immagini scritte da un modello, e un
+pannello che mostra il motore al lavoro. Il limite di memoria e il modello si possono cambiare mentre lavora. Funziona senza rete, e le conversazioni restano nel tuo browser. I dettagli sono in
 [docs/server.md](docs/server.md) (in inglese).
 
 **Per i programmi** risponde a `/v1/chat/completions`, `/v1/completions` e `/v1/models` come l'API di OpenAI, anche in streaming. Ascolta solo

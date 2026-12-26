@@ -12,7 +12,7 @@ computer, without a graphics card, without the internet after the download. On a
 
 ![The app: an answer of Qwen4 35B, and a map that shows which of its experts are in memory](docs/app.jpg)
 
-The memory limit changes the speed and never the answer, not by one bit. The program is 1 MB of C++ without dependencies.
+The memory limit changes the speed and never the answer, not by one bit. The program is 2 MB of C++ without dependencies.
 
 ## The models
 
@@ -51,6 +51,10 @@ a program that is ready to run, in the [releases](https://github.com/andreaaaaaa
 ZeroDRAM reads the file for them, with the text recognition of macOS, or with Tesseract on Linux. That also happens on your computer. A model
 does not see the picture itself: it knows the words in it, and on a Mac a few words about what it shows. It reads the file while you write
 your question. Of a file that is too long, such as a book, it gets the passages that have to do with the question, and the page shows them.
+
+**A cool Mac.** @@COOL@@
+
+**Little room on the disk.** @@ROOM@@
 
 **Long chats.** A chat never gets full. When it has used 70% of its room, the model writes notes about the old messages, by itself and while
 nobody waits. Then it goes on with the notes and the last messages, and what a question needs of the old ones comes back word for word. You
@@ -194,9 +198,9 @@ MODEL             a weight file, or the name of a model that was downloaded with
 --for KINDS       with --light and for light: what the copy is for, for example it,en,code. The other kinds of texts lose
                   more. it Italian, en English, eu other languages of western Europe, ru Slavic ones, zh Chinese,
                   Japanese and Korean, ar other ones, code, math
---power X         on a Mac with an Apple chip: full (as without this option), cool (the threads work on slow cores or at a
-                  lower clock: slower, with 40 to 75% of the energy) or auto (full until the
-                  computer would get warm, then cool for a while). The answers are the same
+--power X         on a Mac with an Apple chip: full (as without this option), auto (full until the chip has 58 degrees
+                  Celsius, then as much as keeps it there) or cool (the same with 52 degrees). There are
+                  no pauses, and the answers are the same
 --threads N       threads that work on a pass (4 to 8, by the cores and the memory)
 --context N       longest conversation in tokens (what the model allows)
 --system TEXT     instruction for the model
@@ -212,8 +216,8 @@ MODEL             a weight file, or the name of a model that was downloaded with
 ```
 
 **The page.** `zerodram serve` shows it at `http://localhost:8080`. It is the same as in the app: chats that branch, up to four answers at once,
-messages that wait in line, thoughts, code, tables, formulas, files, and a panel that shows the engine at work. The memory limit and the model
-can be changed while it runs. It works without a network, and conversations stay in your browser. [docs/server.md](docs/server.md) has the
+messages that wait in line, thoughts, code, tables, formulas, files, a preview of pages and pictures that a model has written, and a panel
+that shows the engine at work. The memory limit and the model can be changed while it runs. It works without a network, and conversations stay in your browser. [docs/server.md](docs/server.md) has the
 details.
 
 **For programs** it answers `/v1/chat/completions`, `/v1/completions` and `/v1/models` like the OpenAI API, with streaming. It listens on

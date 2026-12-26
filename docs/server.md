@@ -98,8 +98,9 @@ panel of the engine if it fits. All of it happens on the page, without another m
   the same, only the speed changes. For models with experts a second one goes from precise to fast (`--prefer`, or `--skip` if all weights are on a GPU). The longest conversation
   can be changed below. The model is opened again for that, which takes a second or two.
 * **Power.** On a Mac with an Apple chip the panel also sets how much power the engine draws: *full*, *cool*, or *automatic* as in the app
-  on a notebook. Cool puts the threads on the slow cores or at a lower clock. Automatic keeps an account of the energy that goes into the
-  case: a short answer comes at full speed, and before the computer gets warm the engine goes on more slowly. The answers are the same.
+  on a notebook. The engine asks the sensors of the chip for its temperature, and uses as many fast and slow cores as keep it at about 58 °C
+  (automatic) or 52 °C (cool). Automatic runs at full speed until the chip is that warm. So a short answer is fast, a long one does not
+  heat the computer, and there are no pauses. The answers are the same.
   [What it changes](results.md#power-and-heat).
 * **Preview.** A block of code with a page in HTML or a picture in SVG has a button that shows it. It runs in a frame without a network, without
   the conversations and without access to the rest of the page.

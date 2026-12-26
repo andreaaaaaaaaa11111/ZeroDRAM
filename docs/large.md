@@ -119,7 +119,24 @@ weight file with all experts. Unlike a part of a file, it needs no network.
   weights per second, an expert of DeepSeek V4 in 0.04 s, so two slow ones are enough and the computer stays cool. After an interruption it
   goes on. All computers make the same file, byte for byte.
 
-**This costs quality, and how much depends on the model.** @@LIGHT@@
+**This costs quality, more than one would think.** The files of our list are close to the limit already, with two to three bits per weight.
+Measured against them, on texts that no copy was chosen with ([light-v3.2.0.txt](../results/raw/light-v3.2.0.txt)):
+
+| copy | size | divergence | same first word |
+| --- | --- | --- | --- |
+| Qwen4 35B | 15.4 instead of 17.8 GB | 0.55 | 72% |
+| the same, `--for it,en,code,math` | 15.4 GB | 0.51 | 75% |
+| the same, for other parts of texts like these | 15.4 GB | 0.19 | 84% |
+| DeepSeek V4 Flash, `--for it,en,code,math` | 85 instead of 114 GB | 0.48 | 74% |
+| the same | 70 GB | 0.81 | 67% |
+| the same | 60 GB | 1.19 | 61% |
+
+The numbers of V4 come from a smaller test, with those of its experts that were on our disk. The Italian text suffers more than the average, and
+mathematics less. A choice for one's own texts helps a lot if the later texts are like them, and little on a new subject. So the program does not offer such
+copies by itself. Who has little room gets more from a smaller model.
+
+**One copy costs nothing:** with `--light 104000` no weight of DeepSeek V4 is rounded. Its experts are only packed better, in 104 instead of 114 GB,
+and all answers are the same, bit for bit. The page offers this one. It also saves a tenth of what has to come from the disk.
 
 ## On a GPU
 
@@ -146,6 +163,8 @@ nothing travels that is large. The memory of the GPU is a second home for expert
   and at most four go there after a token. In a simulation with real texts both together read as little from the disk as a single memory of
   the same size.
 * The results are added in the same order as always. So the GPU changes the speed and not a single bit of the answer.
+
+How fast it is: [results.md](results.md#deepseek-v4-flash).
 
 ## How the file is made
 

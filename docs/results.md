@@ -500,8 +500,7 @@ The original and the compressed model read the same texts, 1,024 tokens each, wh
 * The file has 114 GB, 3.2 bits for a weight. We have not measured other files of this size, so there is no comparison here.
 * **With little memory it is slow.** 3.3 GB always have to be in memory, and a token needs 258 experts of 10 MB; those that are not in
   memory come from the disk. On the virtual machine 434 tokens, prompts and single ones, took 124 seconds with the whole file in memory (8
-  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits. A Mac is not measured: the file did not fit on the disk of
-  our MacBook.
+  threads) and 325 seconds with a limit of 24 GB (5 threads), with the same bits.
 
 Another virtual machine, 8 threads of an AMD EPYC 7B12, had a slow disk: 230 to 250 MB per second for one reader. A server answered two questions
 with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.jsonl), `bench/open.py`):
@@ -516,6 +515,20 @@ with 32 tokens each ([large-v4-v3.0.0.jsonl](../results/raw/large-v4-v3.0.0.json
 With two short answers and a rented disk that is not always equally fast, the differences between the limits say little. All of them are slow,
 and all work. The last column also counts parts of the file that Linux keeps copies of after it has read them. It gives them up as soon as a
 program needs the memory.
+
+**On a MacBook Air** (M4, 16 GB, no fan, the whole file on its own SSD) it is three times as fast, because this SSD delivers more than 2 GB per second
+([large-v4-mac-v3.2.0.jsonl](../results/raw/large-v4-mac-v3.2.0.jsonl)). A text goes on after a prompt that begins with an empty memory:
+
+| limit | text | prompt | milliseconds per token | experts read per token | read per token |
+| --- | --- | --- | --- | --- | --- |
+| 8 GB | an Italian README | 64 tokens in 17.6 s | 713 | 163 | 1.6 GB |
+| 11 GB | the same | 64 tokens in 21.8 s | 638 | 143 | 1.4 GB |
+| 8 GB | an answer that V4 has written | 27 tokens in 12.7 s | 790 | 165 | 1.8 GB |
+
+**With an NVIDIA GPU beside the computer** (L4 with 24 GB, 12 threads of a Xeon with 2.2 GHz,
+[large-card-v3.2.0.txt](../results/raw/large-card-v3.2.0.txt)): when everything that a token needs is in one of the two memories, it takes 197
+milliseconds without the GPU, 144 with 12 GB of it for experts and 136 with 21 GB. The states are the same, bit for bit. The rest of these times is
+work that the processor does alone. While experts still have to come from a disk, the room on the card counts like more memory.
 
 ## Qwen4 35B
 
