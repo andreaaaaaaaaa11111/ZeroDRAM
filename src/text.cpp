@@ -436,7 +436,20 @@ void Text::open(const uint8_t* p, int64_t bytes, int64_t vocab) {
     };
     begins = called("<|start|>"), channel = called("<|channel|>"), says = called("<|message|>"), ends = called("<|end|>");
     if (channel < 0 || says < 0 || ends < 0) begins = -1;
-    thoughts = called(THOUGHT) >= 0 || begins >= 0;
+    opens = called(THINK), closes = called(THOUGHT);
+    thoughts = closes >= 0 || begins >= 0;
+    for (auto& v : over) v.clear();
+    if (begins >= 0) {
+        over[1] = {ends, begins};
+        encode("assistant", false, over[1]);
+        over[1].push_back(channel);
+        encode("final", false, over[1]);
+        over[1].push_back(says);
+    } else if (closes >= 0) {
+        // The words that the makers of Qwen recommend.
+        over[0] = tokens("Considering the limited time by the user, I have to give the solution based on the thinking directly now.\n");
+        over[1] = tokens(std::string(THOUGHT) + "\n\n");
+    }
     for (int i = 0; i < 3; i++) {
         const std::string_view a = around[1 + 2 * i], b = around[2 + 2 * i];
         size_t last = 0, next = b.size();
@@ -628,6 +641,15 @@ int Text::place(const std::vector<int64_t>& prompt) const {
     state = 2;
     for (auto i = at.base(); i != prompt.end(); ++i) next(*i, state, text);
     return state;
+}
+
+bool Text::musing(const std::vector<int64_t>& prompt) const {
+    if (begins >= 0) return place(prompt) == 1;
+    for (size_t i = prompt.size(); i && i + 8 > prompt.size(); i--) {
+        if (prompt[i - 1] == closes) return false;
+        if (prompt[i - 1] == opens) return opens >= 0;
+    }
+    return false;
 }
 
 void Text::decode(int64_t t, std::string& out) const {

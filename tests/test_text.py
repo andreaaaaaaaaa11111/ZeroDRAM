@@ -446,6 +446,12 @@ class Tokens(unittest.TestCase):
                 self.assertEqual(run('--max-tokens', '40', '--think', 'hi'), 'xy</think>xy')
                 self.assertEqual(run('--max-tokens', '7', '--think', 'hi'), 'xy')  # not yet at the answer
                 self.assertEqual(json.loads(run('--max-tokens', '40', '--think', '--json', 'hi'))['tokens'], 11)
+            synthetic.harmonic(d + '/m.zdram', np.random.default_rng(1), more=[*'abc', 'd\n', *'efgh'])
+            self.assertEqual(run('--think', '--thoughts', '3', 'hi'), 'xyabcd\n</think>xyabcd\nefgh')
+            synthetic.harmonic(d + '/m.zdram', np.random.default_rng(1), more=['\U0001F600'])
+            self.assertEqual(run('hi'), 'xy\U0001F600')
+            self.assertEqual(run('--no-emoji', 'hi \U0001F600'), 'xy\U0001F600')
+            self.assertNotIn('\U0001F600', run('--no-emoji', '--max-tokens', '9', 'hi'))
 
     def test_hostile_texts(self):
         """Long texts that would take minutes if every mark or name were compared with all others."""

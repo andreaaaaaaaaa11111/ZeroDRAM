@@ -56,15 +56,18 @@ def tokenizer(rng, vocab=1024, missing=5, modern=False, frames=()):
     return section(texts, merges, set(range(first)), 1, 2, template), texts, merges
 
 
-def harmonic(path, rng, vocab=1024):
-    """A model with the chat of gpt-oss. After every message it writes `xy`, first as thoughts and then as the answer."""
+def harmonic(path, rng, vocab=1024, more=()):
+    """A model with the chat of gpt-oss. After every message it writes `xy` and the tokens `more`, no token twice, first as
+    thoughts and then as the answer."""
+    code = {b: c for c, b in characters().items()}
+    more = [''.join(code[b] for b in w.encode()) for w in more]
     single = sorted(characters(), key=characters().get)
-    words = [*'xy', 'assistant', 'final']
+    words = [*'xy', 'assistant', 'final', *(w for w in more if len(w) > 1)]
     names = ['<|return|>', '<|channel|>', '<|start|>', '<|end|>', '<|message|>']
-    texts, merges = single + words[2:], [None, None]
+    texts, merges = single + words[2:], [None] * len(words[2:])
     names = [(len(texts) + i, x, True) for i, x in enumerate(names)]
     number = {x: i for i, x in enumerate(texts)} | {x: i for i, x, _ in names}
-    after, way = np.arange(vocab), [number[x] for x in ('<|message|>', *'xy', '<|end|>', '<|start|>', 'assistant', '<|channel|>', 'final')]
+    after, way = np.arange(vocab), [number[x] for x in ('<|message|>', *'xy', *more, '<|end|>', '<|start|>', 'assistant', '<|channel|>', 'final')]
     after[way] = np.roll(way, -1)
     large(path, seed=int(rng.integers(99)), layers=1, experts=0, calm=True, after=after, vocab=vocab,
           text=named(texts, merges, names, frames=harmony(), rules=4))

@@ -440,6 +440,47 @@ class Exchange(unittest.TestCase):
                 parts = [p['choices'][0]['delta'] for p in parts]
                 self.assertEqual(tuple(''.join(p.get(k, '') for p in parts) for k in ('reasoning_content', 'content')), want)
 
+    def test_long_thoughts(self):
+        """After some tokens of thoughts the answer begins: at the end of a line, later at that of a sentence, and then anywhere."""
+        some = [*'abcdefghijklmnopqrstuvwABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789']
+        plain, talk = ['x', 'y', *some], [dict(role='user', content='hi')]
+        for name, i, new, cases in (('d', 20, '!\n', ((16, 21), (21, 21), (22, 56), (0, 61))), ('e', 40, '5.', ((16, 50), (8, 41))),
+                                       ('f', 40, 'k.', ((16, 41), (24, 41), (25, 60), (2, 34)))):
+            tokens = plain[:i] + [new] + plain[i + 1:]
+            synthetic.harmonic(self.dir / f'{name}.zdram', np.random.default_rng(1), more=tokens[2:])
+            self.change(model=f'{name}.zdram')
+            for budget, count in cases:
+                with self.subTest(new=new, budget=budget):
+                    body = dict(messages=talk, temperature=0, reasoning_effort='high', thinking_budget=budget)
+                    got = json.loads(Server.call(body)[1])
+                    text = got['choices'][0]['message']
+                    self.assertEqual((text['reasoning_content'].rstrip('\n'), text['content']), (''.join(tokens[:count]).rstrip('\n'), ''.join(tokens)))
+                    self.assertEqual(got['choices'][0]['finish_reason'], 'stop')
+                    parts = [json.loads(e[6:]) for e in Server.call(body | dict(stream=True))[1].decode().split('\n\n')[:-2]]
+                    self.assertEqual(''.join(p['choices'][0]['delta'].get('content', '') for p in parts), text['content'])
+
+    def test_emojis(self):
+        """A model that wants to write one: the best other token follows, unless the user has written this emoji."""
+        smile, talk = '\U0001F600', [dict(role='user', content='hi')]
+        number = synthetic.harmonic(self.dir / 'd.zdram', np.random.default_rng(1), more=[smile])
+        self.change(model='d.zdram')
+
+        def answer(messages=talk, **k):
+            return json.loads(Server.call(dict(messages=messages, max_tokens=12) | k)[1])['choices'][0]['message']['content']
+        for k in ({}, dict(emoji=True)):
+            self.assertEqual(answer(temperature=0, **k), 'xy' + smile)
+        with zd.Model(self.dir / 'd.zdram') as m, m.session(300) as s:
+            h = s.append(m.chat(talk).tolist() + [number['x'], number['y']])
+            best = [t for t in m.select(h, 9, True)[0][0].tolist() if smile not in m.decode([t])][0]
+            want = 'xy' + m.decode([best] * 10)
+        self.assertNotIn(smile, want)
+        self.assertEqual(answer(temperature=0, emoji=False), want)
+        for seed in range(20):
+            self.assertNotIn(smile, answer(temperature=1.5, seed=seed, emoji=False))
+        self.assertEqual(answer([dict(role='user', content='what is \u2705 and ' + smile + '?')], temperature=0, emoji=False), 'xy' + smile)
+        self.assertNotIn(smile, answer([dict(role='user', content='what is \u2705?')], temperature=0, emoji=False))
+        self.assertNotIn(smile, answer([*talk, dict(role='assistant', content=smile), *talk], temperature=0, emoji=False))
+
     def test_experts(self):
         about = self.change(model='c.zdram')['model']
         for _ in range(100):

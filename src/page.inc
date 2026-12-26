@@ -348,7 +348,7 @@ const WORDS = {
     chats: 'Chats', new: 'New chat', find: 'Search chats', today: 'Today', week: 'Last 7 days', older: 'Older', rename: 'Rename',
     remove: 'Delete', export: 'Save as Markdown', look: 'Light or dark', wipe: 'Delete all chats', side: 'Chat list', motor: 'Engine',
     temporary: 'Temporary chat: it is not kept', write: 'Write a message', send: 'Send', stop: 'Stop', broken: 'This document cannot be opened.', attach: 'Add files',
-    settings: 'Settings of the answers', think: 'Think first', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
+    settings: 'Settings of the answers', think: 'Think first', briefly: 'Think: briefly', deeply: 'Think: in depth', variants: 'Answers at once', hint: 'Everything stays on this computer. Answers can be wrong.',
     waits: 'Waits for the end of the answer', line: 'Send after this answer', copy: 'Copy', copied: 'Copied', again: 'Another answer', aloud: 'Read aloud', edit: 'Edit', before: 'Previous version', next: 'Next version',
     thoughts: 'Thoughts', thinking: 'Thinking', reading: 'Reading the text: {0} of {1} tokens', cut: 'The answer reached its longest length.', halted: 'You stopped this answer.', goon: 'Go on',
     ahead: 'the model reads it: {0}%', known: 'read already', advised: 'Recommended for this computer', rated: 'here about {0} tokens per second', news: 'What is new',
@@ -359,7 +359,7 @@ const WORDS = {
     rate: 'Tokens per second', precise: 'more precise', fast: 'faster', trade: 'Precision or speed', tradehint: 'Faster: it mostly uses the group of experts that is in memory already and waits less for the disk. Answers can change a bit.', kept: 'Chats in memory', filed: 'Chats on the disk, encrypted', returned: 'Left to other programs', hits: 'Found in memory',
     read: 'Read from the disk', guesses: 'Right guesses', context: 'Longest conversation', kernels: 'Kernels', licence: 'Licence', origin: 'Original', threads: 'Threads', others: 'For other programs', othershint: 'Programs that know the interface of OpenAI can use the open model at this address.',
     fixed: 'Other computers can reach this server, so its settings are fixed.', busy: 'Possible when no answer is being written.', offline: 'The server does not answer.', system: 'Instruction for the model',
-    temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens)', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
+    temperature: 'Temperature', nucleus: 'Top p', candidates: 'Top k', length: 'Longest answer (tokens, empty: no limit)', emoji: 'Emojis in the answers', seed: 'Seed (empty: random)', save: 'Save', key: 'Key of this server', keyhint: 'This server asks for a key.',
     sure: 'Delete all chats on this computer?', billion: '{0} billion', ofweights: '{0} weights', million: '{0} million',
 
     space: 'Room of the chat', free: 'Free', rules: 'Instructions', brief: 'Summary', papers: 'Files', yours: 'Your messages', theirs: 'Answers', press: 'Compress now', pressing: 'Compressing the old messages', wordsof: '{0} words',
@@ -422,7 +422,7 @@ const WORDS = {
     chats: 'Conversazioni', new: 'Nuova chat', find: 'Cerca nelle chat', today: 'Oggi', week: 'Ultimi 7 giorni', older: 'Prima', rename: 'Rinomina',
     remove: 'Elimina', export: 'Salva in Markdown', look: 'Chiaro o scuro', wipe: 'Elimina tutte le chat', side: 'Elenco delle chat', motor: 'Motore',
     temporary: 'Chat temporanea: non viene conservata', write: 'Scrivi un messaggio', send: 'Invia', stop: 'Ferma', broken: 'Non riesco ad aprire questo documento.', attach: 'Aggiungi file',
-    settings: 'Impostazioni delle risposte', think: 'Ragiona prima', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
+    settings: 'Impostazioni delle risposte', think: 'Ragiona prima', briefly: 'Ragiona: breve', deeply: 'Ragiona: a fondo', variants: 'Risposte insieme', hint: 'Tutto resta su questo computer. Le risposte possono essere sbagliate.',
     waits: 'Aspetta la fine della risposta', line: 'Invia dopo questa risposta', copy: 'Copia', copied: 'Copiato', again: 'Un\'altra risposta', aloud: 'Leggi ad alta voce', edit: 'Modifica', before: 'Versione precedente', next: 'Versione successiva',
     thoughts: 'Ragionamento', thinking: 'Sta ragionando', reading: 'Leggo il testo: {0} di {1} token', cut: 'La risposta ha raggiunto la lunghezza massima.', halted: 'Hai fermato questa risposta.', goon: 'Continua',
     ahead: 'il modello lo legge: {0}%', known: 'già letto', advised: 'Consigliato per questo computer', rated: 'qui circa {0} token al secondo', news: 'Novità',
@@ -433,7 +433,7 @@ const WORDS = {
     rate: 'Token al secondo', precise: 'più preciso', fast: 'più veloce', trade: 'Precisione o velocità', tradehint: 'Più veloce: usa soprattutto il gruppo di esperti già in memoria e aspetta meno il disco. Le risposte possono cambiare un po’.', kept: 'Chat in memoria', filed: 'Chat sul disco, cifrate', returned: 'Lasciata agli altri programmi', hits: 'Trovati in memoria',
     read: 'Letti dal disco', guesses: 'Previsioni giuste', context: 'Conversazione più lunga', kernels: 'Istruzioni', licence: 'Licenza', origin: 'Originale', threads: 'Thread', others: 'Per altri programmi', othershint: 'I programmi che conoscono l\'interfaccia di OpenAI possono usare il modello aperto a questo indirizzo.',
     fixed: 'Altri computer possono raggiungere questo server, quindi le sue impostazioni sono bloccate.', busy: 'Possibile quando nessuna risposta è in corso.', offline: 'Il server non risponde.', system: 'Istruzioni per il modello',
-    temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token)', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
+    temperature: 'Temperatura', nucleus: 'Top p', candidates: 'Top k', length: 'Risposta più lunga (token, vuoto: senza limite)', emoji: 'Emoji nelle risposte', seed: 'Seme (vuoto: casuale)', save: 'Salva', key: 'Chiave di questo server', keyhint: 'Questo server chiede una chiave.',
     sure: 'Eliminare tutte le chat su questo computer?', billion: '{0} miliardi', ofweights: '{0} di pesi', million: '{0} milioni',
 
     space: 'Spazio della chat', free: 'Libero', rules: 'Istruzioni', brief: 'Riassunto', papers: 'File', yours: 'I tuoi messaggi', theirs: 'Risposte', press: 'Comprimi adesso', pressing: 'Comprimo i messaggi vecchi', wordsof: '{0} parole',
@@ -1001,8 +1001,9 @@ function recall(old, question, most, given) { // the passages of them that have 
 
 // -------------------------------------------------------------------------------------------------------------- server
 let key = sessionStorage.getItem('key') || '', engine = null;
-const settings = {system: '', press: .7, temperature: .6, top_p: .95, top_k: 40, max_tokens: 4096, seed: '', think: true, count: 1, look: '', side: true, panel: false, // the two panels
+const settings = {system: '', press: .7, temperature: .6, top_p: .95, top_k: 40, max_tokens: 0, seed: '', think: true, deep: false, emoji: false, count: 1, look: '', side: true, panel: false, // the two panels
   ...JSON.parse(localStorage.getItem('settings') || '{}')};
+if (!settings.since) Object.assign(settings, {since: 3.3, max_tokens: settings.max_tokens === 4096 ? 0 : settings.max_tokens}); // this was the limit before, thoughts included
 const keep = () => localStorage.setItem('settings', JSON.stringify(settings));
 const app = window.webkit?.messageHandlers?.app; // the app for the Mac does what a page cannot do itself
 
@@ -1105,7 +1106,7 @@ async function seek(x, n, signal) { // the passages of all this that go with a q
   const most = engine.settings.context, own = n.files || [], {gone, old, given, looks, few} = far(x, n.up, own), last = path(x, n.up).filter(o => o.role === 'user').at(-1)?.text;
   let words = '';
   // The model knows other words for the same thing, and those of another language.
-  if (looks && engine.model.thoughts !== 'always' && stems(n.text).some(w => !VAGUE.has(w))) try {
+  if (looks && engine.model.thoughts !== 'own' && stems(n.text).some(w => !VAGUE.has(w))) try {
     const r = await call('/v1/chat/completions', {messages: [{role: 'user', content: `A text begins like this:\n"""\n${[...own, ...old].filter(long)[0].text.slice(0, 600)}\n"""\n\n${last ? `A question about it was: ${last.slice(0, 300)}\n\nThe next question` : 'A question about it'
       }: ${n.text.slice(0, 1000)}\n\nWrite up to 12 single words that a passage with the answer probably contains, in the language of the text. Only the words, separated by commas.`}], max_tokens: 60, temperature: 0, user: x.id, ...(engine.model.thoughts && {reasoning_effort: 'none'})}, signal);
     words = (await r.json()).choices[0].message.content;
@@ -1130,6 +1131,9 @@ const history = (x, up) => {
   })];
 };
 const effort = () => engine?.model?.thoughts === 'choice' && {reasoning_effort: settings.think ? 'high' : 'none'};
+const THOUGHTS = {brief: 1000, deep: 8000}; // after so many tokens of thoughts the answer begins
+const ASKS = /emoji|emoticon|faccin[ae]|smil(ey|ie)/i, REFUSES = /\b(non?|senza|niente|togli|without|never|not|don.?t|remove)\b[^.!?\n]{0,30}(emoji|emoticon|faccin|smil)/i;
+const sober = (x, up) => !settings.emoji && ![settings.system, ...path(x, up).filter(o => o.role === 'user').map(o => o.text)].some(s => ASKS.test(s) && !REFUSES.test(s)); // no emojis, except for those that somebody wrote
 async function* events(r) { // the pieces of a stream
   const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
   for (let rest = ''; ;) {
@@ -1295,7 +1299,7 @@ async function answer(x, up, first, more) { // more: this answer goes on
     const r = await call('/v1/chat/completions', {
       messages: more ? [...messages, {role: 'assistant', content: n.text}] : messages, continue_final_message: !!more,
       stream: true, stream_options: {include_usage: true, include_progress: true}, user: x.id, temperature: settings.temperature, top_p: settings.top_p,
-      top_k: settings.top_k, max_tokens: settings.max_tokens, ...seed, ...effort(),
+      top_k: settings.top_k, ...(settings.max_tokens && {max_tokens: settings.max_tokens}), thinking_budget: settings.deep ? THOUGHTS.deep : THOUGHTS.brief, ...(sober(x, up.id) && {emoji: false}), ...seed, ...effort(),
     }, stop.signal);
     for await (const j of events(r)) {
       const delta = j.choices?.[0]?.delta;
@@ -2189,8 +2193,10 @@ function buttons() {
   go.title = go.ariaLabel = t(busy ? 'stop' : talk && writing(talk).length ? 'line' : 'send');
   go.disabled = !busy && !ready();
   $('hint').textContent = long ? t('lengthy', number(own.reduce((n, f) => n + tokens(f.text), 0))) : t('hint');
-  $('think').hidden = engine?.model?.thoughts !== 'choice';
-  $('think').setAttribute('aria-pressed', settings.think);
+  const choice = engine?.model?.thoughts === 'choice', thinks = settings.think || !choice; // some always do
+  $('think').hidden = !choice && engine?.model?.thoughts !== 'own';
+  $('think').setAttribute('aria-pressed', thinks);
+  $('think').lastChild.textContent = t(!thinks ? 'think' : settings.deep ? 'deeply' : 'briefly');
   $('count').lastChild.textContent = '×' + settings.count;
   $('count').hidden = settings.count < 2;
   $('ghost').setAttribute('aria-pressed', !!talk?.temporary);
@@ -2266,7 +2272,7 @@ function options() {
   };
   const field = (name, label, more) => {
     const x = h('input', {type: 'number', name, ...more});
-    x.value = settings[name];
+    x.value = settings[name] || (name === 'max_tokens' ? '' : settings[name]);
     return h('label', {}, h('span', {}, label), x);
   };
   const system = h('textarea', {name: 'system'});
@@ -2274,12 +2280,12 @@ function options() {
   show(t('settings'), h('form', {class: 'in', onsubmit: e => {
     e.preventDefault();
     const f = e.target.elements;
-    Object.assign(settings, {system: f.system.value, temperature: +f.temperature.value, top_p: +f.top_p.value, top_k: Math.max(1, +f.top_k.value || 40), max_tokens: Math.max(1, +f.max_tokens.value || 4096), seed: f.seed.value === '' ? '' : +f.seed.value, count: Math.min(4, Math.max(1, +f.count.value || 1))});
+    Object.assign(settings, {system: f.system.value, temperature: +f.temperature.value, top_p: +f.top_p.value, top_k: Math.max(1, +f.top_k.value || 40), max_tokens: Math.max(0, +f.max_tokens.value || 0), emoji: f.emoji.checked, seed: f.seed.value === '' ? '' : +f.seed.value, count: Math.min(4, Math.max(1, +f.count.value || 1))});
     keep();
     $('box').close();
     buttons();
   }}, h('label', {}, h('span', {}, t('system')), system), h('div', {class: 'pair'}, range('temperature', t('temperature'), 0, 2, .05), range('top_p', t('nucleus'), .05, 1, .05),
-    field('top_k', t('candidates'), {min: 1, max: 1000}), field('max_tokens', t('length'), {min: 1, max: 1048576}), field('count', t('variants'), {min: 1, max: 4}), field('seed', t('seed'), {min: 0, max: 4294967295})), h('button', {class: 'main'}, t('save'))));
+    field('top_k', t('candidates'), {min: 1, max: 1000}), field('max_tokens', t('length'), {min: 1, max: 1048576}), field('count', t('variants'), {min: 1, max: 4}), field('seed', t('seed'), {min: 0, max: 4294967295})), h('label', {class: 'check'}, h('input', {type: 'checkbox', name: 'emoji', checked: settings.emoji}), t('emoji')), h('button', {class: 'main'}, t('save'))));
 }
 
 // --------------------------------------------------------------------------------------------------------------- start
@@ -2327,7 +2333,8 @@ const picker = h('input', {type: 'file', multiple: true, hidden: true, onchange:
 }});
 $('ask').append(h('div', {id: 'chosen', class: 'files'}), h('textarea', {id: 'text', rows: 1, placeholder: t('write'), 'aria-label': t('write')}), picker, h('div', {class: 'row'}, tool('clip', t('attach'), () => picker.click()), tool('tune', t('settings'), options),
   h('button', {type: 'button', id: 'think', class: 'pill words', title: t('think'), hidden: true, onclick: () => {
-    settings.think = !settings.think;
+    const off = engine?.model?.thoughts === 'choice'; // off, briefly, in depth
+    [settings.think, settings.deep] = !settings.think && off ? [true, false] : !settings.deep ? [settings.think, true] : [off ? false : settings.think, false];
     keep();
     buttons();
   }}, icon('mind'), h('span', {}, t('think'))), h('button', {type: 'button', id: 'count', class: 'pill', title: t('variants'), 'aria-label': t('variants'), onclick: () => {

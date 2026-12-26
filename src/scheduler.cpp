@@ -15,6 +15,7 @@ constexpr double SURE = .97;   // highest chance that the table gives
 constexpr int LONG = 1024; // tokens of a prompt that is alone in a pass
 constexpr double SOON = .35; // a row whose token is needed with this chance is looked up together with others
 constexpr double MORE = .2;  // time for another row of a pass in memory, against the first one, before it is measured
+constexpr int MOST = 1024;   // tokens to choose from
 
 double uniform(uint64_t seed, uint64_t n) {
     uint64_t z = seed + 0x9E3779B97F4A7C15ull * (n + 1);
@@ -23,13 +24,13 @@ double uniform(uint64_t seed, uint64_t n) {
     return double((z ^ z >> 31) >> 11) * 0x1p-53;
 }
 
-// Draws the next token. id, score: the best tokens, in order.
-int64_t choose(const uint32_t* id, const float* score, const Options& o, uint64_t position) {
+// Draws the next token. id, score: the k best tokens, in order.
+int64_t choose(const uint32_t* id, const float* score, int k, const Options& o, uint64_t position) {
     if (o.temperature <= 0) return id[0];
-    double w[1024], sum = 0, part = 0;
+    double w[MOST], sum = 0, part = 0;
     int n = 0;
-    for (int i = 0; i < o.top_k; i++) sum += w[i] = std::exp((double(score[i]) - double(score[0])) / o.temperature);
-    while (n < o.top_k && (!n || part < o.top_p * sum))
+    for (int i = 0; i < k; i++) sum += w[i] = std::exp((double(score[i]) - double(score[0])) / o.temperature);
+    while (n < k && (!n || part < o.top_p * sum))
         part += w[n++]; // the fewest tokens with this share of the weight
     double u = uniform(o.seed, position) * part;
     for (int i = 0; i < n - 1; i++)
@@ -139,12 +140,13 @@ std::shared_ptr<Answer> Scheduler::ask(std::vector<int64_t> prompt, Options o, s
         if (t < 0 || t >= m->h.vocab) throw std::invalid_argument("invalid token");
     if (!(o.temperature >= 0 && o.temperature <= 100 && o.top_p >= 0 && o.top_p <= 1) || o.limit < 0)
         throw std::invalid_argument("invalid sampling options");
-    o.top_k = o.top_k <= 0 ? 1024 : std::min(o.top_k, 1024);
+    o.top_k = o.top_k <= 0 ? MOST : std::min(o.top_k, MOST);
     o.top_k = int(std::min<int64_t>(o.top_k, m->h.vocab));
     std::erase_if(o.stop, [](const std::string& s) { return s.empty(); });
     auto a = std::make_shared<Answer>();
     a->numbers.prompt = int(prompt.size());
     a->place = m->text.place(prompt);
+    a->musing = m->text.musing(prompt);
     a->tokens = std::move(prompt);
     a->o = std::move(o);
     a->owner = std::move(owner);
@@ -500,8 +502,8 @@ void Scheduler::write_ahead(std::vector<Plan>& plan) {
         size_t left = 0;
         for (size_t i = 0; i < on.size(); i++) {
             Plan& p = *on[i];
-            const int64_t t = choose(&id[i * size_t(k)], &score[i * size_t(k)], p.s->answer->o,
-                                     p.s->tokens.size() + p.guess.size());
+            const Options& o = p.s->answer->o;
+            const int64_t t = choose(&id[i * size_t(k)], &score[i * size_t(k)], o.top_k, o, p.s->tokens.size() + p.guess.size());
             if (m->text.special(t)) continue;
             const double right = p.s->chance(1, .7), before = p.guess.empty() ? 1 : p.guess.back().all;
             p.guess.push_back({t, 1, int(p.guess.size()) - 1, right, before * right});
@@ -728,20 +730,21 @@ void Scheduler::pass() {
                 const int last = p->way.back();
                 const int row = p->spot[size_t(last)];
                 const size_t j = size_t(std::min(row, quick)) * size_t(k) + size_t(std::max(0, row - quick));
-                const int64_t t = choose(&found[j], &scores[j], s.answer->o, s.tokens.size());
-                int next = 0;
+                const int64_t t = next(s, x + size_t(row) * D, &found[j], &scores[j]);
+                int hit = 0;
                 for (int g = last; g < tried; g++) {
                     const Guess& y = p->plan->guess[size_t(g)];
                     if (y.after != last - 1) continue;
-                    if (y.token == t) next = g + 1;
+                    if (y.token == t) hit = g + 1;
                     double& e = s.ease[y.kind];
                     e = std::clamp(e + .25 * ((y.token == t) - y.right), -4., 4.);
                 }
+                const size_t had = s.tokens.size();
                 add(s, t);
                 written++;
-                more = next && s.answer;
+                more = hit && s.answer && s.tokens.size() == had + 1; // or its thoughts are over
                 if (!more) break;
-                p->way.push_back(next);
+                p->way.push_back(hit);
                 s.fed++;
             }
             if (more) {
@@ -774,6 +777,34 @@ void Scheduler::pass() {
     sum.drafted_right += right[1];
 }
 
+int64_t Scheduler::next(const Seat& s, const float* x, const uint32_t* id, const float* score) {
+    const Answer& a = *s.answer;
+    const int k = a.o.temperature <= 0 ? 1 : a.o.top_k;
+    if (!a.o.plain) return choose(id, score, k, a.o, s.tokens.size());
+    uint32_t good[MOST];
+    float best[MOST];
+    std::string text;
+    int n = 0;
+    const auto sift = [&](const uint32_t* v, const float* w, int count) {
+        for (int i = n = 0; i < count && n < k; i++) {
+            text.clear();
+            m->text.decode(v[i], text);
+            if (!a.o.plain->fits(a.text, text)) continue;
+            good[n] = v[i];
+            best[n++] = w[i];
+        }
+        return n > 0;
+    };
+    if (!sift(id, score, k)) { // rare
+        const int most = int(std::min<int64_t>(MOST, m->h.vocab));
+        std::vector<uint32_t> more(static_cast<size_t>(most));
+        std::vector<float> value(more.size());
+        need(!zd_select(m, x, 1, most, a.o.temperature <= 0, more.data(), value.data()), zd_error());
+        if (!sift(more.data(), value.data(), most)) return id[0];
+    }
+    return choose(good, best, n, a.o, s.tokens.size());
+}
+
 void Scheduler::add(Seat& s, int64_t t) {
     Answer& a = *s.answer;
     if (!a.numbers.written++) a.numbers.first = now() - a.start;
@@ -790,6 +821,30 @@ void Scheduler::add(Seat& s, int64_t t) {
         a.text.resize(cut);
         finish(s, Answer::STOP);
         return;
+    }
+    a.musing = m->text.musing(a.musing, t, a.place);
+    a.mused += a.musing;
+    if (const int most = a.o.thoughts; a.musing && most && a.mused >= most) {
+        // At the end of a line, soon also at the end of a sentence, and then anywhere.
+        const std::string& x = a.text;
+        const size_t n = x.size();
+        const bool line = n && x[n - 1] == '\n', full = n > 1 && std::strchr(".!?", x[n - 1]) && !std::isdigit(uint8_t(x[n - 2]));
+        const int late = a.mused - most;
+        if (line || (full && late >= most / 16 + 16) || late >= most / 8 + 32) {
+            const auto write = [&](const std::vector<int64_t>& v) {
+                for (int64_t i : v) s.push(i);
+                a.numbers.written += int(v.size());
+            };
+            if (!line && !m->text.hint().empty()) {
+                std::vector<int64_t> gap;
+                m->text.encode("\n\n", false, gap);
+                write(gap);
+            }
+            write(m->text.hint());
+            write(m->text.finish());
+            for (int64_t i : m->text.finish()) m->text.next(i, a.place, a.text);
+            a.musing = false;
+        }
     }
     if (a.numbers.written >= a.o.limit || s.tokens.size() >= size_t(limits.context)) {
         finish(s, Answer::LENGTH);

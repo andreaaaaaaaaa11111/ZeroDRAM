@@ -8,6 +8,12 @@ format with a message.
 * **gpt-oss-20b by OpenAI**, 20.9 billion weights in 11.5 GB. Its experts are those of the original, bit by bit, and in the answers of 16 conversations it
   predicts the texts as well as the original: the most likely token is the same for 97%. It thinks first or answers at once.
   With a limit of 8 GB it writes 31 tokens per second on a MacBook Air, with 6 GB 13. [Results](docs/results.md#gpt-oss-20b).
+* **Answers are not cut any more.** The page had a limit of 4,096 tokens, and thoughts counted: long ones left nothing for the answer. Now there is no limit for
+  the answer, and thoughts have one of their own. After 1,000 tokens, or 8,000 if you choose *in depth*, the engine ends them with the line, and the model answers.
+  Programs say `thinking_budget`, on the command line it is `--thoughts`.
+* **No emojis**, unless you write or ask for one: where the model wants an emoji, the best other token follows. A switch in the settings brings them back.
+  Programs say `"emoji": false`, on the command line it is `--no-emoji`.
+* `run` and `chat` have no limit of 1,024 tokens any more, except with `--raw`.
 * **Its file can be made on any computer**, in minutes and without a GPU: `large/gptoss.py`. It should also work for gpt-oss-120b, but that has not
   been tried.
 * **Forecasts learn from their errors with all models that have experts**, now also with Qwen3-30B and gpt-oss. gpt-oss then

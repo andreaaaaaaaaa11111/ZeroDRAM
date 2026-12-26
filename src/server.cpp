@@ -746,8 +746,10 @@ private:
             if (const Json* v = j.get(k);
                 v && !(v->type == Json::BOOL && !v->yes) && !(v->type == Json::LIST && v->list.empty()))
                 throw Refusal{400, std::string(k) + " is not supported"};
-        const Json *so = j.get("stream_options"), *user = j.get("user");
+        const Json *so = j.get("stream_options"), *user = j.get("user"), *emoji = j.get("emoji");
         const auto yes = [](const Json* v) { return v && v->yes; };
+        o.thoughts = int(number(j, "thinking_budget", o.thoughts, 0, 1e9));
+        if (emoji && emoji->type == Json::BOOL) emoji->yes ? o.plain.reset() : void(o.plain.emplace());
         const bool stream = yes(j.get("stream")), usage = so && yes(so->get("include_usage")),
                    progress = so && yes(so->get("include_progress")), think = thinks(j);
         bool more = chat && yes(j.get("continue_final_message"));
@@ -755,6 +757,8 @@ private:
         if (chat) {
             const std::vector<Message> talk = conversation(j);
             more = more && talk.back().role == "assistant";
+            for (const Message& x : talk)
+                if (o.plain && x.role != "assistant") o.plain->allow(x.text);
             prompt = m->text.prompt(talk, think, more);
         } else {
             const Json* p = j.get("prompt");

@@ -267,7 +267,8 @@ class Engine(Tools):
                     self.assertTrue(ok, 'splits')
                     want = want or got
                     self.assertEqual([i for i, (a, b) in enumerate(zip(got, want)) if a != b], [])
-                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or synthetic.PACKED and m.experts > 0)
+                    packed = synthetic.PACKED and m.experts > 0 and not shape.get('ways', 0) & synthetic.FOURS
+                    self.assertEqual(m.stats()['weights_held'] > 0, memory > 0 or packed)
                     if memory != 1:
                         self.selections(m, h)
 

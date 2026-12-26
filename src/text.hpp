@@ -110,6 +110,18 @@ public:
     bool next(int64_t token, int& place, std::string& out) const;
     int place(const std::vector<int64_t>& prompt) const;
 
+    // Is an answer inside of its thoughts, after the prompt and after its next token?
+    bool musing(const std::vector<int64_t>& prompt) const;
+
+    bool musing(bool was, int64_t token, int state) const {
+        return begins >= 0 ? state == 1 : token == opens || (was && token != closes);
+    }
+
+    // Tokens that end the thoughts, so that the answer follows. The first ones say to the model that its time is over.
+    // They are no part of the text.
+    const std::vector<int64_t>& hint() const { return over[0]; }
+    const std::vector<int64_t>& finish() const { return over[1]; }
+
     // Tokens that are not text. All but the first `names` tokens after the merges are unused.
     bool special(int64_t t) const {
         return t >= named && (t < named + int64_t(names.size()) ? !spoken[size_t(t - named)] : t >= first + merges);
@@ -136,6 +148,9 @@ private:
 
     // Tokens around the messages with channels. begins is -1 if the model has none.
     int64_t begins = -1, channel = -1, says = -1, ends = -1;
+
+    int64_t opens = -1, closes = -1; // THINK and THOUGHT
+    std::vector<int64_t> over[2];
 
     // Hash table of the merges and then the other pairs, 1 + number of the merge or 0: the low 16 bits, and the high ones if there are that many
     // merges.
